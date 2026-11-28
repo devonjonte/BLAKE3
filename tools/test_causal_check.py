@@ -170,6 +170,34 @@ class CausalCheckControls(unittest.TestCase):
             self.assertIn("fn three()", split["test_patch"])
             self.assertNotIn("x * 2", split["test_patch"])
 
+    def test_nextest_invocation_uses_ignore_default_filter(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "Cargo.toml").write_text('[package]\nname = "dummy"\nversion = "0.1.0"\n')
+            split = {"rust_tests": {".": ["test_alpha"]}, "rust_doctests": [], "py_tests": []}
+            seen = []
+
+            def fake_run(cmd, **kwargs):
+                seen.append(cmd)
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout="",
+                    stderr="     Summary [   0.010s] 1 test run: 1 passed, 0 skipped\n",
+                )
+
+            with mock.patch.object(cc.subprocess, "run", side_effect=fake_run):
+                res = cc.run_targets(root, split, target_dir=None, use_nextest=True)
+            self.assertEqual(res["outcome"], "green", res)
+            self.assertEqual(len(seen), 1)
+            self.assertIn("--ignore-default-filter", seen[0])
+            self.assertNotIn("--no-default-filter", seen[0])
+            if cc.has_nextest():
+                help_out = subprocess.run(["cargo", "nextest", "run", "--help"], capture_output=True, text=True, check=True)
+                self.assertIn("--ignore-default-filter", help_out.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

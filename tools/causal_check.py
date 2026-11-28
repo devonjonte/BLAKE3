@@ -444,7 +444,7 @@ def run_targets(workdir, split, target_dir, use_nextest):
             continue
         if use_nextest:
             expr = " | ".join(f"test(/{re.escape(n)}$/)" for n in names)
-            cmd = ["cargo", "nextest", "run", "--no-fail-fast", "--no-default-filter", "-E", expr]
+            cmd = ["cargo", "nextest", "run", "--no-fail-fast", "--ignore-default-filter", "-E", expr]
         else:
             cmd = ["cargo", "test", "--no-fail-fast", "--", *names]
         proc = subprocess.run(cmd, cwd=crate_dir, env=env, capture_output=True, text=True)
@@ -452,7 +452,12 @@ def run_targets(workdir, split, target_dir, use_nextest):
         outcomes.append(oc)
         total_ran += ran
         total_failed += failed
-        details.append({"kind": "rust_tests", "crate": crate, "tests": names, "outcome": oc, "ran": ran, "failed": failed})
+        entry = {"kind": "rust_tests", "crate": crate, "tests": names, "outcome": oc, "ran": ran, "failed": failed}
+        if oc != "green":
+            tail = [ln for ln in (proc.stderr or "").splitlines() if ln.strip()][-8:]
+            if tail:
+                entry["stderr_tail"] = tail
+        details.append(entry)
 
     # 2. Rust doctests (catches compile_fail API retirements!)
     for crate in split["rust_doctests"]:
@@ -654,6 +659,12 @@ def main(argv=None):
             if res["py_tests"]:
                 parts.append(f"py={','.join(res['py_tests'])}")
             print(f"causal: targets: {' ; '.join(parts)}")
+        if not res["ok"]:
+            for key in ("head_run", "base_run"):
+                run_info = res.get(key) or {}
+                for det in run_info.get("details") or []:
+                    for ln in det.get("stderr_tail") or []:
+                        print(f"causal: {key} stderr: {ln}")
     return 0 if res["ok"] else 1
 
 
