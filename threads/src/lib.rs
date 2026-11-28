@@ -234,12 +234,16 @@
 //! calls calls [`initialize_multithreaded`]**: a multithreaded call
 //! before it panics (one load per call).
 //!
-//! `initialize` checks the build and the CPU before the process first
-//! hashes, in well under a millisecond. It runs the assembly kernels built
-//! for this machine on fixed inputs and compares the outputs with fixed
-//! values official BLAKE3 generated (on ARM64, all but the kernels for
-//! batches of short messages of unequal lengths). A mismatch stops the
-//! process, which no caller can catch: it attempts a best-effort diagnostic
+//! `initialize` runs a minimal "outside-the-box" self-test before the process
+//! first hashes, well under a millisecond: one unified six-case chained pass
+//! (~5.5 KiB total input, shared across x86-64 and AArch64) exercises the
+//! scalar ALU, `.rodata` IV, active SIMD vector unit (NEON+SHA-3 / SSE4.1 /
+//! AVX2 / AVX-512), and on SME2 hosts the 512-bit streaming matrix unit plus
+//! live `rdsvl` check, comparing each folded result with reference values from
+//! official BLAKE3 1.8.7 (and checking compiled x86-64 `LZCNT`/`BMI1` features
+//! on the host CPU). Individual unrolled static assembly variants are proved by
+//! Z3 and verified by unit tests rather than exercised on every process start.
+//! A mismatch stops the process, which no caller can catch: it attempts a best-effort diagnostic
 //! directly to file descriptor 2 (bypassing Rust's stderr lock, arming a
 //! best-effort `alarm(1)` watchdog around `poll(0)` and `write`, skipping
 //! already-full or already-closed pipes, and disarming `alarm(0)` before
