@@ -457,7 +457,7 @@ jobs:
       run: |
         set -eu
         ${{ matrix.python }} --version
-        for d in tools tools/runner tools/mutants tools/tests; do
+        for d in tools tools/runner tools/tests; do
           echo "=== $d ==="
           ${{ matrix.python }} -W default -m unittest discover -s "$d" -t "$d" -p 'test_*.py' -v
         done

@@ -5,7 +5,7 @@
 **We aspire to create software that serves its users reliably and loyally.** That is easy to say and hard to do. Start with **[Servil Software Factory Manual — Chapter 1: Philosophy, Strategy, Style](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md)** (our short, trigger-first engineering compass) and [the Servil Software Factory's standard](https://github.com/servil-software-factory) (the practices its projects share, which projects it supports from version 1.0, and what a project needs before it is supported). Five principles govern every change here:
 
 1. **Loyalty to the user:** minimize what the user has to trust — small owned code over sprawling dependency trees, hash-verified build inputs, and byte-for-byte reproducible releases.
-2. **Reliability by construction:** make invalid states unrepresentable, keep critical invariant checks active in release builds, fail closed, prove critical kernels, and test the tests with mutation testing and planted faults.
+2. **Reliability by construction:** make invalid states unrepresentable, keep critical invariant checks active in release builds, fail closed, prove critical kernels, and verify causality between code and tests with **Causal Testing** and planted-fault controls.
 3. **Radical honesty:** document what every check covers *and* what remains outside it (`QUALITY.md`), disclose AI authorship and lack of independent human audits plainly, never hide a slowdown, and publish frank after-action reports when serious bugs slip through.
 4. **Evidence over claims:** a commit lands only with every gate recorded on that exact commit (`tools/land.py`); speed is measured on quiet native machines kept for timing, and a virtual machine's timing never decides a landing or a release; an AI auditor counts toward a release once its recall has been measured on a tree of ours with known defects.
 5. **Clear boundaries:** support only the platforms we build and test natively, stop the build on any other with a message that names an alternative, and call a project supported from version 1.0.
@@ -62,8 +62,9 @@ The README lists what BLAKE3-Servil adds for callers; the code is laid out so:
 - `capi/`: the C API, `b3.h`, a thin layer over the core
   (`capi/src/lib.rs`), tested from Rust against the official test vectors
   and from C and C++ on Unix (`capi/tests/`).
-- `tools/verify/`: the proofs (docs/quality-manual.md, "Proofs"); `tools/mutants/`:
-  mutation testing and the list of mutants known to survive.
+- `tools/verify/`: the proofs (docs/quality-manual.md, "Proofs");
+  `tools/causal_check.py`: Causal Testing red→green split commit check
+  ([Servil Software Factory Manual, Chapter 2](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
 
 Each part's design, the measurements behind it, and the ideas tried and
 set aside sit in its own documentation: the module's, the generator's
@@ -96,7 +97,7 @@ cargo nextest run --release --manifest-path test_vectors/Cargo.toml
 cargo nextest run --release --manifest-path capi/Cargo.toml   # the C API
 sh tools/check-builds.sh            # the builds the suites leave out
 (cd threads && RUSTFLAGS="--cfg shuttle" cargo test --release --test shuttle_finish --test shuttle_park)   # the pool's handshakes, every schedule a model checker tries
-python3 tools/mutants/check.py        # the change since origin/next, each crate in turn, a minute; --whole for every mutant (an hour)
+python3 tools/causal_check.py --base origin/next  # Causal Testing: verify changed tests flip RED on BASE -> GREEN on HEAD (~10-20 s)
 ```
 
 Each crate is built from its own folder: there is no workspace, so a
@@ -119,29 +120,15 @@ lines once (a minute); `check` keeps the map current from its own runs.
 It replaces no suite above: the suites run before a landing; `reach`
 makes the cycle between landings fast.
 
-A change that makes a mutant survive, or lets a listed one be caught,
-fails `tools/mutants/check.py`: add a test for the new survivor, or list
-it in `tools/mutants/known-<arch>.txt` with the reason it survives (an
-equivalent change, a choice between equally correct paths, another
-machine's code; `--write` rewrites the list, each new row's reason
-`UNCLASSIFIED` until you write one). The crate with the pool has lists
-of its own, in `tools/mutants/threads/`, and `--crate threads` runs it
-alone. A mutant whose tests the clock stops
-(no test fails: a hang, or a wait that never ends) times out, an outcome
-of its own, on `tools/mutants/timeouts-<arch>.txt` with its reason; the
-check runs them every time, so one that a new test catches, or a change
-in the code sets loose, is seen. A time-out is a bug the tests see only
-by hanging: where a loop's variant or a wait's end can be asserted, make
-it a failure instead (`CvStack::merge`, `update_turn`, `ensure_slow`
-were made so), and the row goes.
-
-A row whose reason claims speed alone ("speed", "equally correct
-paths") is a claim a benchmark can test. `python3 tools/mutants/bench.py
-[--since REV]` applies each surviving place alone and runs `bench-hashes
-check` on it, about ten minutes a place. Slower: the path earns its
-place. No cell runs it: a benchmark cell to write, or code to delete.
-No cell slower, or faster: read it again at `--layouts 24`, then a
-candidate to delete, or an improvement.
+**Causal Testing (`tools/causal_check.py`):** splits `origin/next..HEAD`
+into test changes (`tests/`, `#[cfg(test)]` hunks, doctests, `tools/test_*.py`)
+and production code changes, applies only the test changes onto `origin/next`,
+and runs only the affected tests to verify they fail (**RED**) on `origin/next`
+and flip **GREEN** on `HEAD`. For pure refactors or pure speedups (where
+behavior is intentionally unchanged), declare `Causal-Mode: refactor` or
+`Causal-Mode: perf` in the commit message instead of writing fake tests. See
+[Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)
+for the five TDD blind-spot rules and cross-family semantic fault planting.
 
 A survivor no test can kill is first a line to consider removing: an
 unreachable branch goes (Task::run's batch branch did), and a pure
@@ -266,10 +253,11 @@ message or pull request body where relevant):
    one idea (two lockfiles, two readers, two formats) or add a mode that
    could be eliminated instead? Is anything now vestigial so it should
    be deleted in this same commit?
-2. **Control proof (for non-Rust tools, CI steps, or new planted-fault
-   controls where `cargo-mutants` does not run):** Temporarily disable
-   the safeguard or plant the fault your new check guards against, run
-   it, and record the observed failure.
+2. **Control proof (Causal Testing & planted-fault controls):** For bug
+   fixes and behavior changes, verify `tools/causal_check.py --base origin/next`
+   sees the changed tests fail on `origin/next` and flip green on `HEAD`.
+   For new tools or safeguards, plant the fault your check guards against
+   and record the observed failure.
 3. **Non-default modes:** Exercise any optional-feature or
    stamped-release branch your change touches rather than relying only
    on default/`+dev` runs.
@@ -292,17 +280,10 @@ found complete. A candidate lands once:
   multi-tenant vCPU scheduling while keeping clockless fairness tests
   (`lanes::sources::test`) on every CI job and `pool_fairness` on our
   dedicated fleet hosts;
-- mutation testing passes on fast native hosts for a change to the Rust
-  (`python3 tools/mutants/check.py` on x86-64 Linux [~1.5 min] and Apple
-  Silicon arm64+SME2 [~1.7 min]; `tools/mutants/cargo-nextest` runs fast
-  `--lib` unit tests before `--tests` integration tests so mutants killed
-  by unit tests fail in milliseconds instead of hanging behind blocking
-  integration tests). Slow VM mutation runs (`arm-vm` `mutants aarch64`,
-  which averaged 22.4 min/run and cost 7.1 hours across 19 Nov 23 runs
-  with 8 timeout failures and 0 unique defects) are no longer a
-  per-landing gate and remain available on demand for pre-release runs,
-  while `arm-vm`'s Linux/AArch64 test suites (`tests aarch64`) stay a
-  mandatory landing gate;
+- **Causal Testing** passes (`python3 tools/causal_check.py --base origin/next`,
+  ~10–20 s): verifies red→green causality for fixes/behavior changes and
+  clean execution for `api`/`perf`/`refactor` commits without checked-in
+  survivor lists;
 - its commit message says what it adds to the library or removes, with
   `python3 tools/size.py BASE REV`'s output where it changes the
   library's code (a few minutes: it counts and builds);
@@ -311,7 +292,8 @@ found complete. A candidate lands once:
   `threads/Cargo.toml`, `threads/Cargo.lock`, `version/`), the regression
   check (`cells`) finds no slowdown natively on the timing Mac (a Mac
   Mini M6 that runs timing jobs alone), over every cell (`--cells all`:
-  about twenty minutes there, queued in parallel with CI and tests).
+  about twenty-five minutes there, queued **after** fast gates and Rule 2
+  review pass so superseded drafts never waste timing-host hours).
   Changes outside benchmarked library code (`capi/`, tests,
   tools, CI, docs) do not require `cells` in `tools/land.py`. The Mac
   check is a job queued through the shared exchange
@@ -354,16 +336,14 @@ and assign the person who makes it. Close the item when nothing is left.
 A workflow assigns the author to an item left with no assignee and asks
 when there are several.
 
-A change to a tool that runs for hours (`tools/mutants/check.py`,
-`tools/verify/long-proofs.sh`, `bench-hashes regress` and `check`) lands
-after a short run of it, start to finish, on each kind of machine that
-runs it (the VM, the Mac, x86-64 Linux): a fault in its setup or
-teardown otherwise costs a whole run, found at its end. For check.py
-that run is `python3 tools/mutants/smoke.py`, about a minute.
+A change to a tool that runs for hours (`tools/verify/long-proofs.sh`,
+`bench-hashes regress` and `check`) lands after a short run of it, start
+to finish, on each kind of machine that runs it (the VM, the Mac,
+x86-64 Linux): a fault in its setup or teardown otherwise costs a whole
+run, found at its end.
 
-Jobs of hours run on `next` overnight: the whole mutation run, and the
-long proofs (`sh tools/verify/long-proofs.sh next`, which posts the
-commit's "long proofs" status). The proofs' inputs are the kernels
+Long proofs run on `next` overnight (`sh tools/verify/long-proofs.sh next`,
+which posts the commit's "long proofs" status). The proofs' inputs are the kernels
 (`c/`), the specification (`c2sp/`), the proof tools (`tools/verify/`)
 and the checked generators. The script hashes these and the executing
 driver's contents. A commit with matching inputs reuses a passed run
@@ -413,7 +393,7 @@ it takes and ticks each step:
    runner's `old_bench_commit`) and record the bench difference beside
    the result. The older bench must build beside BLAKE3-Servil, as every
    bench from 1f4dfd63 on does.
-4. The long proofs, every kernel; the full mutation run.
+4. The long proofs, every kernel.
 5. The packages' dry-run (below), all three library crates together: the core
    needs its version crate, and the thread library needs the core, at versions
    crates.io does not have yet.

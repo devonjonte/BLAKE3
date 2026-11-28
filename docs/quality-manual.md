@@ -1067,19 +1067,22 @@ BLAKE3-Servil's concrete checks and measured numbers:
   repository enforces its own matching gate with a single registry
   dependency, `libc`). Reproducible release verification runs via
   `tools/release_artifacts.py TAG --published --rebuilt`.
-- **Wall-clock gate calibration (Nov 23, 2026):** across all 7 `#499`
-  commits, cross-family GPT Astra landing reviews averaged 14 min (78
-  pre-landing findings), `check-builds.sh` ~2–3 min, `x86-workhorse`
-  mutants 1.5 min, and `mac-m6-build` arm64+SME2 mutants 1.7 min — while
-  `arm-vm` AArch64 mutants averaged 22.4 min (7.1 hours across 19 runs,
-  8/19 timeout failures, 0 unique defects) and shared-runner
-  `ubuntu-24.04-arm` `pool_fairness` flaked 4 of 5 runs. Consequently,
-  `tools/land.py` keeps fast native `mutants x86_64` + `mutants arm64`
-  and `arm-vm` `tests aarch64` per landing (reserving `arm-vm` mutants
-  for pre-release), `tools/mutants/cargo-nextest` runs `--lib` unit tests
-  before `--tests` integration tests, `.config/nextest.toml` `[profile.ci]`
-  skips the shared-runner wall-clock ratio test, and `cells` auto-scopes
-  to benchmarked library code.
+- **Wall-clock gate calibration & Causal Testing transition (Nov 23 & Nov 28, 2026):**
+  Across 79 days of BLAKE3-Servil (2,016 commits, 4 published GHSAs),
+  cross-family AI reviews/audits caught 3 of 4 GHSAs and 42 Critical/High
+  pre-landing issues, and `#499`'s stateful types cut blinded audit findings
+  82.7% (`168 → 29`) — whereas blind per-landing `cargo-mutants` + 12
+  `known-*.txt`/`timeouts-*.txt` survivor lists cost 5,225 lines of custom
+  tooling, 238 list-churn commits, 81 Mac list-mismatch failures, and 7.1h
+  of `arm-vm` runs while catching ~0 important bugs. On Nov 28, 2026 we
+  retired `tools/mutants/` and replaced per-landing mutation lists with
+  **Causal Testing** (`tools/causal_check.py`: fast deterministic red→green
+  split commit check + cross-family AI semantic fault planting in Rule 2;
+  see [Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)),
+  kept our low-daily-cost 1-in-10,000 tail-risk shields (kernel-only Z3
+  proofs, Shuttle concurrency models + 17 planted faults, guard pages, zero
+  runtime deps + reproducible builds, minimal startup self-test), and moved
+  heavy 26-min M6 `cells` runs behind fast gates + 1-round Rule 2 review.
 
 ## Not yet done
 
