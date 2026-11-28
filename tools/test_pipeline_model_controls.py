@@ -369,30 +369,17 @@ class Controls(unittest.TestCase):
         self.assertNotIn("MISSED  ", run.stdout)
         self.assert_untouched()
 
-    def test_each_faults_run_is_kept_whole_and_unrelated_allocator_stop_is_no_verdict(self):
-        # An allocator stop is admissible ONLY for the five independent
-        # storage-lifetime faults (asserted by explicit name, not derived from
-        # FAULTS), NOT for wake/digest/epoch faults (which must report NO VERDICT).
-        expected_allocator_faults = {
-            "a storage is freed while a Room still holds it",
-            "a worker reads PipeSlot from storage after publishing completion",
-            "a worker loads a storage atomic after publishing completion",
-            "Room::drop reads storage after releasing its credits",
-            "a non-last multi-piece worker reads storage after tasks_left decrement",
-        }
+    def test_each_faults_run_is_kept_whole_and_allocator_abort_without_panic_is_no_verdict(self):
+        # All five storage-lifetime faults trip `PipeStorage used after release`
+        # directly; an uncorroborated allocator abort (no model panic/stop) is
+        # classified as `signal` and reports NO VERDICT for every fault (#592).
         run = self.run_script("allocator")
         self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
-        caught_names = {
-            line[len("caught  "):].split(" (", 1)[0]
-            for line in run.stdout.splitlines()
-            if line.startswith("caught  ")
-        }
-        other = len(faults()) - len(expected_allocator_faults)
-        self.assertEqual(caught_names, expected_allocator_faults, run.stdout)
-        self.assertEqual(run.stdout.count("NO VERDICT  "), other, run.stdout)
-        self.assertIn(f"no verdict on {other} planted faults (unrelated failure)", run.stderr)
+        self.assertEqual(run.stdout.count("caught  "), 0, run.stdout)
+        self.assertEqual(run.stdout.count("NO VERDICT  "), len(faults()), run.stdout)
+        self.assertIn(f"no verdict on {len(faults())} planted faults (unrelated failure)", run.stderr)
         self.assertIn(
-            "NO VERDICT  a finished task wakes no one (unrelated failure: in messages_through_rooms_complete_with_their_own_digests: the allocator stopped the process: free(): invalid pointer)",
+            "NO VERDICT  a finished task wakes no one (unrelated failure: in messages_through_rooms_complete_with_their_own_digests: the process ended with no word of the model's (signal: 6, SIGABRT: process abort signal))",
             run.stdout,
         )
         logs = os.path.join(os.path.dirname(self.copy), "logs")
@@ -774,10 +761,10 @@ class Controls(unittest.TestCase):
         )
         self.assertFalse(controls.matches_expected(fail_msg, batch_fault_expected))
 
-        # Tighter deadlock & allocator checks (#591): reject non-runtime Shuttle
-        # paths, empty task lists, fake panic paths inside single- or multi-line
-        # thread names, truncated headers, bare "Aborted" without a Cargo signal
-        # record, and mixed SIGABRT + SIGKILL signal records.
+        # Tighter deadlock & first-panic checks (#591, #592): reject non-runtime
+        # Shuttle paths, empty/`[]]` task lists, fake panic paths inside single-
+        # or multi-line thread names, truncated headers, and ensure a later line
+        # containing `' panicked at ` never overrides a complete first panic.
         for fake_deadlock in (
             "thread 't' panicked at /example/toy-shuttle-model/src/foo.rs:2:2:\ndeadlock! blocked tasks: [main (task 0)]\n",
             "thread 't' panicked at /home/u/.cargo/registry/src/index/shuttle-0.8.1/src/sync/mutex.rs:42:5:\n"
@@ -788,17 +775,29 @@ class Controls(unittest.TestCase):
             "deadlock! blocked tasks: [main (task 0)]\n",
             "thread 'a\nb' panicked at /x/shuttle-0.8.1/src/runtime/execution.rs:1:1:' panicked at tests/shuttle_pipeline.rs:9:1:\n"
             "deadlock! blocked tasks: [main (task 0)]\n",
-            "thread 'a' panicked at /x/shuttle-0.8.1/src/runtime/execution.rs:203:17:\n"
-            "deadlock! blocked tasks: [main (task 0)]\n"
-            "remaining name' (123) panicked at tests/fixture.rs:9:1:\n"
-            "fixture assertion failed\n",
             "thread 'truncated\nthread 'real' panicked at /shuttle-0.8.1/src/runtime/execution.rs:203:17:\n"
             "deadlock! blocked tasks: [main (task 0)]\n",
             "thread 't' panicked at /shuttle-0.8.1/src/runtime/execution.rs:203:17:\ndeadlock! blocked tasks: [ ]\n",
             "thread 't' panicked at /shuttle-0.8.1/src/runtime/execution.rs:203:17:\ndeadlock! blocked tasks: []]\n",
+            "thread 't' panicked at threads/tests/model/storages.rs:1:1:\n"
+            "PipeStorage used after release\n"
+            "noise 'w' panicked at /x/shuttle-0.8.1/src/runtime/execution.rs:137:25:\n"
+            "deadlock! blocked tasks: [main (task 0)]\n",
         ):
             _, f_bad = controls.how_it_failed_parts(fake_deadlock)
             self.assertNotEqual(f_bad.kind, "deadlock", fake_deadlock)
+
+        # A later assertion detail containing `' panicked at ` must NOT override
+        # the first panic's real location/payload (#592).
+        _, f_first = controls.how_it_failed_parts(
+            "shuttle_pipeline: batches_are_whole_when_their_events_come\n"
+            "thread 't' panicked at threads/tests/shuttle_pipeline.rs:673:17:\n"
+            "assertion `left == right` failed: batch 0's digest 1\n"
+            "  left: `'a' panicked at b`\n"
+            " right: 2\n"
+        )
+        self.assertEqual(f_first.kind, "panic")
+        self.assertEqual(f_first.detail, "assertion `left == right` failed: batch 0's digest 1")
 
         # Real Shuttle deadlocks (including task names containing brackets such
         # as `worker[0]`) and genuine multiline thread names (>8 lines) must parse.
@@ -813,22 +812,16 @@ class Controls(unittest.TestCase):
             _, f_real = controls.how_it_failed_parts(real_dl)
             self.assertEqual(f_real.kind, "deadlock", real_dl)
 
-        for non_alloc in (
-            "last event: Aborted\nfree(): invalid pointer\n"
-            "error: process didn't exit successfully: `model` (signal: 9, SIGKILL: kill)\n",
+        # Allocator messages without a model panic/stop always classify as `signal`.
+        for alloc_only in (
+            "free(): invalid pointer\n"
+            "error: test failed, to rerun pass `--lib`\n\n"
+            "Caused by:\n"
+            "  process didn't exit successfully: `model` (signal: 6, SIGABRT: process abort signal)\n",
             "free(): invalid pointer\nAborted (core dumped)\n",
-            "free(): invalid pointer\n(signal: 6, SIGABRT: process abort signal)\n"
-            "error: process didn't exit successfully: `model` (exit status: 23)\n",
-            "free(): invalid pointer\n(signal: 6, SIGABRT\n",
-            "free(): invalid pointer\n"
-            "error: process didn't exit successfully: `model` (signal: 6, SIGABRT: process abort signal)\n"
-            "error: process didn't exit successfully: `helper` (signal: 9, SIGKILL: kill)\n",
-            "free(): invalid pointer\n"
-            "error: process didn't exit successfully: `model` (signal: 6, SIGABRT: process abort signal)\n"
-            "error: process didn't exit successfully: `helper` (signal: 11, SIGSEGV: invalid memory reference)\n",
         ):
-            _, f_non = controls.how_it_failed_parts(non_alloc)
-            self.assertEqual(f_non.kind, "signal", non_alloc)
+            _, f_sig = controls.how_it_failed_parts(alloc_only)
+            self.assertEqual(f_sig.kind, "signal", alloc_only)
 
 
 if __name__ == "__main__":

@@ -88,9 +88,14 @@ class CountsControls(unittest.TestCase):
             counts.measure_files({"src/n.rs": "#[cfg_attr(unix, doc = stringify![local], allow(clippy::cast_possible_truncation))]\nfn f() {}\n"})["truncation_allows"],
             1,
         )
-        # Inert `doc = ...` containing lint-like text must NOT count as a lint allow.
+        # Inert `doc = ...` containing lint-like text (both bracketed and
+        # bracket-free) must NOT count as a lint allow.
         self.assertEqual(
             counts.measure_files({"src/d.rs": "#[doc = stringify!([example] allow(clippy::cast_possible_truncation))]\nfn f() {}\n"})["truncation_allows"],
+            0,
+        )
+        self.assertEqual(
+            counts.measure_files({"src/d2.rs": "#[doc = stringify!(allow(clippy::cast_possible_truncation))]\nfn f() {}\n"})["truncation_allows"],
             0,
         )
         # Rust whitespace inside cfg predicate (`\u200e`, `all (test, unix)`) must still mask test items.

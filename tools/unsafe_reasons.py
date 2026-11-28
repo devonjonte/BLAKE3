@@ -633,9 +633,18 @@ def _test_item_spans(code):
                 prev = code[j - 1] if j > 0 else ""
                 nxt = code[j + 1] if j + 1 < n else ""
                 if angle > 0:
-                    # Inside `<...>` generics, every `>` (including `>>` in
-                    # `Vec<Vec<u8>>`) closes one nesting level unless `->`/`=>`.
-                    if prev not in ("-", "="):
+                    if prev == "=":
+                        # A match-arm `=>` while `<` is open proves `<` was a
+                        # guard comparison (`n if n < 8 => ...`), not generics.
+                        angle = 0
+                    elif prev != "-":
+                        # Inside `<...>` generics, every `>` (including `>>` in
+                        # `Vec<Vec<u8>>`) closes one nesting level unless `->`/`=>`.
+                        if not in_generic and first_top_comma != -1 and nxt not in (">", ",", ";", ")", "]", "}"):
+                            # `a < b, c > expr` (expression continuing after `>`):
+                            # `<` was a comparison, not a generic type argument list.
+                            end = first_top_comma + 1
+                            break
                         angle -= 1
                         just_closed_angle = True
                 elif prev not in ("-", "=") and (in_generic or just_closed_angle or (prev != ">" and nxt not in (">", "="))):
@@ -782,12 +791,13 @@ def _last_test_span_end_in(spans, lo, hi):
 
 
 def _closes_outer_block(prefix):
-    """True iff `prefix` opens a `{` and later returns to brace depth 0 (i.e. a
-    complete preceding item/block closed before `unsafe`, as in
-    `fn a() {} fn b() { unsafe { ... } }`, unlike `fn f() { if c { return; } unsafe { ... } }`)."""
+    """True iff `prefix` closes a preceding item/block before `unsafe` — either
+    returning to brace depth 0 (`fn a() {} fn b() { unsafe {} }`) or closing a
+    block before a sibling item keyword inside an `impl`/`mod`
+    (`impl A { fn a() {} fn b() { unsafe {} } }`)."""
     depth = 0
     opened = False
-    for ch in prefix:
+    for i, ch in enumerate(prefix):
         if ch == "{":
             depth += 1
             opened = True
@@ -795,6 +805,8 @@ def _closes_outer_block(prefix):
             if depth > 0:
                 depth -= 1
                 if opened and depth == 0:
+                    return True
+                if re.match(r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:fn|impl|mod|trait|struct|enum)\b", prefix[i + 1:]):
                     return True
             else:
                 return True

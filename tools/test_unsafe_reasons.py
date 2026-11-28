@@ -861,6 +861,35 @@ class Reasons(unittest.TestCase):
             "fn f(p: *const u8) -> u8 { unsafe { *p } }\n"
         )
         self.assertEqual([n for n, _ in ur.without_reason(cfg_fn_tuple)], [2])
+        # Direct mask checks (#592): verify fn-pointer type & `<` rewind leave
+        # the shipped sibling token unmasked (not merely a later line).
+        self.assertIn("u8", ur.mask_test_items("struct S(# [cfg(test)] fn(), u8);"))
+        self.assertIn("b: 1", ur.mask_test_items("Flags { #[cfg(test)] a: n < 8, b: 1 }"))
+        # Match arm `<` guard followed by `>` guard, call args with `<` / `>`,
+        # and sibling methods inside a one-line `impl` / `mod` (#592).
+        match_guard = (
+            "fn f(x: u8, p: *const u8) -> u8 {\n"
+            "    match x {\n"
+            "        #[cfg(test)]\n"
+            "        n if n < 8 => 0,\n"
+            "        m if m > 3 => unsafe { *p },\n"
+            "        _ => 0,\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual([n for n, _ in ur.without_reason(match_guard)], [5])
+        self.assertEqual(
+            [n for n, _ in ur.without_reason("fn f(a: u8, b: u8, p: *const u8) { g(#[cfg(test)] a < b, a > unsafe { *p }); }\n")],
+            [1],
+        )
+        self.assertEqual(
+            [n for n, _ in ur.without_reason("fn f(a: u8, b: u8, p: *const u8) { g(#[cfg(test)] a < b, h(unsafe { *p })); }\n")],
+            [1],
+        )
+        self.assertEqual(
+            [n for n, _ in ur.without_reason("// Sound: a only.\nimpl A { fn a(&self) { g() } fn b(&self) -> u8 { unsafe { 1 } } }\n")],
+            [2],
+        )
         # 2. Rationale inside a closed `if` arm or before `} else {` must NOT
         #    certify an unrelated unsafe block on the next line.
         closed_arm = (
