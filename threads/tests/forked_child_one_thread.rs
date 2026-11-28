@@ -17,7 +17,7 @@ fn run_test() {
     // own internal signal/RCU thread so `/proc/self/status` reports 2 threads;
     // on native Linux this binary has genuinely 1 OS thread.
     #[cfg(target_os = "linux")]
-    if std::env::var_os("BLAKE3_EMULATED").is_none() {
+    if !std::env::var_os("BLAKE3_EMULATED").is_some_and(|v| !v.is_empty() && v != "0") {
         let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
         let threads = status
             .lines()

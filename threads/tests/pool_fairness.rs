@@ -92,7 +92,7 @@ fn two_callers_share_the_pool() {
     if std::thread::available_parallelism().map_or(1, |n| n.get()) < 4 {
         return; // a pool of one or two: nothing to share
     }
-    if std::env::var_os("BLAKE3_EMULATED").is_some() {
+    if std::env::var_os("BLAKE3_EMULATED").is_some_and(|v| !v.is_empty() && v != "0") {
         // Under an emulator (CI's QEMU Cortex-A72) the threads' speeds are the
         // emulator's scheduling, not the pool's: 1.71 and 2.00 there (#213).
         return;
