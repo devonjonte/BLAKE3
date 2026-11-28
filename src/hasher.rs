@@ -660,9 +660,12 @@ impl ChunkState {
     }
 
     /// Saturate the chunk counter and in-chunk byte offset to `2^64 - 1`
-    /// bytes, a legal `ChunkState` for a maximum-length message, so any
-    /// subsequent non-empty update enters `gather_part`'s existing cold
-    /// overflow branch with zero extra hot-path checks (#465).
+    /// bytes so any subsequent non-empty update enters `gather_part`'s
+    /// existing cold overflow branch with zero extra hot-path checks (#465).
+    /// Only the count fields are saturated; `cv`, `buf`, and the `CvStack`
+    /// beside them are never hashed while `HasherState::Poisoned` is set
+    /// because every hashing reader checks `assert_not_poisoned()` first
+    /// (`Clone` copies the fields along with the poisoned state).
     #[cold]
     pub(crate) fn saturate_count(&mut self) {
         const MAX_CHUNK_COUNTER: u64 = (1u64 << 54) - 1;

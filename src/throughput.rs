@@ -727,13 +727,23 @@ impl TreeHasher {
         if self.on_this_core { crate::platform::Platform::own_core() } else { crate::platform::Platform::detect() }
     }
 
-    /// [`subtree_cv`](TreeHasher::subtree_cv) on `platform`'s kernels: for
-    /// the threads crate's caller, which holds the shared accelerator's
-    /// turn for a whole job (docs/hazmat-removal.md, D).
-    #[doc(hidden)]
-    pub fn subtree_cv_on(&self, platform: crate::platform::Platform, level: u32, index: u64, input: &[u8]) -> Cv {
+    /// Checked subtree CV on `platform`, shared by `subtree_cv` and `subtree_cv_under`.
+    #[inline]
+    fn subtree_cv_on_platform(&self, platform: crate::platform::Platform, level: u32, index: u64, input: &[u8]) -> Cv {
         let place = subtree_place(level, index, input.len());
         Cv { value: self.cv_on(platform, index << level, input), place }
+    }
+
+    /// [`subtree_cv`](TreeHasher::subtree_cv) using an already-acquired
+    /// [`Sme2Turn`](crate::thread_support::Sme2Turn): for `blake3-servil`'s
+    /// caller prefix, which holds one turn across its prefix pieces without
+    /// exposing `Platform` or adding thread-local turn state (#460).
+    /// Respects [`Self::on_this_core`]: a pinned `TreeHasher` stays on the
+    /// calling core's own kernels even if `turn` grants SME2.
+    #[doc(hidden)]
+    pub fn subtree_cv_under(&self, turn: &crate::platform::Sme2Turn, level: u32, index: u64, input: &[u8]) -> Cv {
+        let platform = if self.on_this_core { crate::platform::Platform::own_core() } else { turn.platform() };
+        self.subtree_cv_on_platform(platform, level, index, input)
     }
 
     /// A subtree's chaining value, on `platform`'s kernels.
@@ -827,7 +837,7 @@ impl TreeHasher {
         #[cfg(not(target_arch = "aarch64"))]
         {
             let turn = self.turn(input.len());
-            self.hash_on(turn.platform(), input)
+            crate::hash_serial_on(input, self.domain.key(), self.domain.flags(), turn.platform())
         }
     }
 
@@ -837,14 +847,7 @@ impl TreeHasher {
         #[cfg(test)]
         TREE_HASH_LONG_CALLS.with(|c| c.set(c.get() + 1));
         let turn = self.turn(input.len());
-        self.hash_on(turn.platform(), input)
-    }
-
-    /// A worker already holds the turn for these kernels.
-    #[doc(hidden)]
-    #[inline]
-    pub fn hash_on(&self, platform: crate::platform::Platform, input: &[u8]) -> Hash {
-        crate::hash_serial_on(input, self.domain.key(), self.domain.flags(), platform)
+        crate::hash_serial_on(input, self.domain.key(), self.domain.flags(), turn.platform())
     }
 
     /// The hashes of a batch's messages, as [`hash_many`] gives them, in
@@ -853,7 +856,7 @@ impl TreeHasher {
     /// Requires one output a message.
     pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
         let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
-        self.hash_many_on(turn.platform(), batch, out);
+        crate::many::hash_many_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
     }
 
     /// Hash `out.len()` single-block messages derived from `template`
@@ -947,25 +950,11 @@ impl TreeHasher {
         hash_chains_varlen_32_trunc16_checked(init, steps, self.domain.key(), self.domain.flags(), out, platform);
     }
 
-    /// A worker's checked slice of a [`Prepared`] batch, on `platform`'s
-    /// kernels (the worker already holds its turn; BLAKE3 #458).
-    #[doc(hidden)]
-    #[inline]
-    pub fn hash_many_on<P: Prepared + ?Sized>(&self, platform: crate::platform::Platform, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        crate::many::hash_many_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, platform);
-    }
-
     /// Try the whole-block lanes with separate readable inputs. Returns
     /// false without writing if this group takes the one-message path.
     #[doc(hidden)]
-    pub fn try_hash_group_on<'a>(
-        &self,
-        platform: crate::platform::Platform,
-        count: usize,
-        input: impl Fn(usize) -> &'a [u8],
-        output: impl FnMut(usize, [u8; OUT_LEN]),
-    ) -> bool {
-        crate::many::try_whole_group(count, input, self.domain.key(), self.domain.flags(), platform, output)
+    pub fn try_hash_group<'a>(&self, count: usize, input: impl Fn(usize) -> &'a [u8], output: impl FnMut(usize, [u8; OUT_LEN])) -> bool {
+        crate::many::try_whole_group(count, input, self.domain.key(), self.domain.flags(), self.platform(), output)
     }
 
     /// The hash of each message, of any lengths, as [`hash_each`] gives
@@ -1018,9 +1007,8 @@ impl TreeHasher {
     ///
     /// Requires `input.len() == 1024 << level`, checked in every build.
     pub fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv {
-        let place = subtree_place(level, index, input.len());
         let turn = self.turn(input.len());
-        Cv { value: self.cv_on(turn.platform(), index << level, input), place }
+        self.subtree_cv_on_platform(turn.platform(), level, index, input)
     }
 
     /// The chaining values of a whole subtree's left and right halves,
@@ -1030,17 +1018,11 @@ impl TreeHasher {
     /// Requires a positive `level` and the same whole subtree as
     /// [`subtree_cv`](Self::subtree_cv), checked in every build.
     pub fn subtree_halves(&self, level: u32, index: u64, input: &[u8]) -> [Cv; 2] {
-        let turn = self.turn(input.len());
-        self.subtree_halves_on(turn.platform(), level, index, input)
-    }
-
-    /// The same checked call for a worker that already holds its turn.
-    #[doc(hidden)]
-    pub fn subtree_halves_on(&self, platform: crate::platform::Platform, level: u32, index: u64, input: &[u8]) -> [Cv; 2] {
         subtree_place(level, index, input.len());
         assert!(level > 0, "a subtree of one chunk has no halves");
         let [a, b] = half_places(level, index);
-        let [left, right] = self.halves_on(platform, index << level, input);
+        let turn = self.turn(input.len());
+        let [left, right] = self.halves_on(turn.platform(), index << level, input);
         [Cv { value: left, place: a }, Cv { value: right, place: b }]
     }
 
@@ -1052,16 +1034,10 @@ impl TreeHasher {
     /// divides it), checked in every build. That is what makes it no
     /// longer than the left sibling it will be given.
     pub fn last_cv(&self, first_chunk: u64, input: &[u8]) -> LastCv {
-        let turn = self.turn(input.len());
-        self.last_cv_on(turn.platform(), first_chunk, input)
-    }
-
-    /// The same checked call for a worker that already holds its turn.
-    #[doc(hidden)]
-    pub fn last_cv_on(&self, platform: crate::platform::Platform, first_chunk: u64, input: &[u8]) -> LastCv {
         let (len, max) = (input.len() as u64, last_max(first_chunk));
         assert!(len >= 1 && len <= max, "the last subtree at chunk {first_chunk} holds 1 to {max} bytes (found {len})");
-        LastCv { value: self.cv_on(platform, first_chunk, input), first_chunk, len }
+        let turn = self.turn(input.len());
+        LastCv { value: self.cv_on(turn.platform(), first_chunk, input), first_chunk, len }
     }
 
     /// The parent of two whole subtrees: whole, a level up.
@@ -1518,9 +1494,46 @@ mod tree_test {
         for level in [0, 1, 4, 6] {
             let len = 1024 << level;
             // Chunk 64 is the place of index `64 >> level` at every level here.
-            let on = tree.subtree_cv_on(crate::platform::Platform::detect(), level, 64 >> level, &input[..len]);
-            assert!(on == tree.subtree_cv(level, 64 >> level, &input[..len]), "{len} bytes");
-            assert_eq!(*on.as_bytes(), official::subtree_cv(Mode::Keyed(&KEY), 64, &input[..len]), "{len} bytes");
+            let turn = crate::platform::Sme2Turn::acquire();
+            let under = tree.subtree_cv_under(&turn, level, 64 >> level, &input[..len]);
+            let pinned = tree.clone().on_this_core().subtree_cv_under(&turn, level, 64 >> level, &input[..len]);
+            drop(turn);
+            assert!(under == pinned, "pinned subtree_cv_under matches unpinned at {len} bytes");
+            assert!(under == tree.subtree_cv(level, 64 >> level, &input[..len]), "{len} bytes");
+            assert_eq!(*under.as_bytes(), official::subtree_cv(Mode::Keyed(&KEY), 64, &input[..len]), "{len} bytes");
+        }
+        // `subtree_cv_under` enforces the exact same subtree length/place checks as `subtree_cv`.
+        {
+            let turn = crate::platform::Sme2Turn::acquire();
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.subtree_cv_under(&turn, 3, 0, &input[..7 * 1024]))).is_err(),
+                "subtree_cv_under must reject a short subtree"
+            );
+        }
+        // On SME2 hosts, verify `subtree_cv_under` dispatches SME2 only when
+        // unpinned and holding a granted turn, and stays on NEON when pinned
+        // via `on_this_core()` or given a contended turn (#460).
+        #[cfg(target_arch = "aarch64")]
+        if matches!(crate::platform::Platform::detect(), crate::platform::Platform::SME2) {
+            let sme2_entries: std::vec::Vec<usize> = crate::sme2::entries().into_iter().map(|(_, p)| p as usize).collect();
+            let ran_sme2 = || crate::RAN_ENTRIES.with(|e| e.borrow().iter().any(|p| sme2_entries.contains(p)));
+            let turn = crate::platform::Sme2Turn::acquire();
+            assert!(turn.is_sme2());
+            crate::RAN_ENTRIES.with(|e| e.borrow_mut().clear());
+            let _ = tree.subtree_cv_under(&turn, 6, 0, &input[..64 * 1024]);
+            assert!(ran_sme2(), "unpinned subtree_cv_under with granted turn must use SME2");
+
+            crate::RAN_ENTRIES.with(|e| e.borrow_mut().clear());
+            let _ = tree.clone().on_this_core().subtree_cv_under(&turn, 6, 0, &input[..64 * 1024]);
+            assert!(!ran_sme2(), "on_this_core().subtree_cv_under must stay on NEON");
+
+            let contended = crate::platform::Sme2Turn::acquire();
+            assert!(!contended.is_sme2());
+            crate::RAN_ENTRIES.with(|e| e.borrow_mut().clear());
+            let _ = tree.subtree_cv_under(&contended, 6, 0, &input[..64 * 1024]);
+            assert!(!ran_sme2(), "subtree_cv_under with contended turn must stay on NEON");
+            drop(contended);
+            drop(turn);
         }
     }
 

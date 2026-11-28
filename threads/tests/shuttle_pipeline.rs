@@ -319,7 +319,7 @@ mod pipeline;
 // What src/pipeline.rs takes from its crate's root: the core library's
 // own items, as threads/src/lib.rs names them.
 pub(crate) use blake3_servil_core::BLOCK_LEN;
-pub(crate) use blake3_servil_core::thread_support::{Platform, assert_slots};
+pub(crate) use blake3_servil_core::thread_support::assert_slots;
 pub(crate) use blake3_servil_core::{CHUNK_LEN, Hash, Mode, OUT_LEN, convenience};
 pub(crate) mod throughput {
     pub use blake3_servil_core::throughput::*;
@@ -327,7 +327,6 @@ pub(crate) mod throughput {
 
 /// The pool's stand-in.
 mod lanes {
-    use crate::Platform;
     use crate::throughput::TreeHasher;
     use shuttle::sync::Mutex;
     use std::collections::VecDeque;
@@ -366,7 +365,7 @@ mod lanes {
         }
 
         /// As the pool's, each member alone.
-        pub(crate) unsafe fn run_members(&self, tree: &TreeHasher, platform: Platform) {
+        pub(crate) unsafe fn run_members(&self, tree: &TreeHasher) {
             for m in &self.member[..self.members] {
                 // A worker may be switched away from before each member.
                 shuttle::thread::yield_now();
@@ -374,18 +373,15 @@ mod lanes {
                 if let Some((message_len, slot)) = self.batch {
                     let digests = unsafe { core::slice::from_raw_parts_mut(m.out as *mut [u8; crate::OUT_LEN], m.len / slot) };
                     let part = unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot) };
-                    tree.hash_many_on(platform, &part, digests);
+                    tree.hash_many(&part, digests);
                 } else {
-                    let hash = tree.hash_on(platform, bytes);
+                    let hash = tree.hash(bytes);
                     unsafe { core::ptr::copy_nonoverlapping(hash.as_bytes().as_ptr(), m.out, crate::OUT_LEN) };
                 }
             }
         }
     }
 
-    pub(crate) fn pool_platform() -> Platform {
-        Platform::detect()
-    }
     pub(crate) fn require() {}
     /// The stand-in pool has workers; a Pipeline with no slot (NO_SLOT)
     /// models the unregistered path a one-thread pool takes.
@@ -436,7 +432,7 @@ mod lanes {
         pub(crate) struct Source {
             waiting: Mutex<VecDeque<Action>>,
             actions: usize,
-            run: unsafe fn(*const (), u64, Platform),
+            run: unsafe fn(*const (), u64, bool),
         }
 
         shuttle::lazy_static! {
@@ -450,12 +446,12 @@ mod lanes {
 
         impl Source {
             pub(crate) fn new() -> Source {
-                unsafe fn unused(_: *const (), _: u64, _: Platform) {
+                unsafe fn unused(_: *const (), _: u64, _: bool) {
                     unreachable!("a one-thread Source never publishes actions");
                 }
                 Source { waiting: Mutex::new(VecDeque::new()), actions: 0, run: unused }
             }
-            pub(crate) fn with_actions(actions: usize, run: unsafe fn(*const (), u64, Platform)) -> Source {
+            pub(crate) fn with_actions(actions: usize, run: unsafe fn(*const (), u64, bool)) -> Source {
                 Source { waiting: Mutex::new(VecDeque::new()), actions, run }
             }
             pub(crate) fn actions_len(&self) -> usize {
@@ -484,7 +480,7 @@ mod lanes {
             }
             pub(crate) fn run_waiting_action(&self) -> bool {
                 let Some((context, arg)) = self.waiting.lock().unwrap().pop_front() else { return false };
-                unsafe { (self.run)(context as *const (), arg & !ACTION_SME2, pool_platform()) };
+                unsafe { (self.run)(context as *const (), arg & !ACTION_SME2, false) };
                 true
             }
             pub(crate) fn wake_for_waiting(&self) {
@@ -524,7 +520,7 @@ mod lanes {
                 let source = unsafe { &*(at as *const Source) };
                 let Some((context, arg)) = source.waiting.lock().unwrap().pop_front() else { continue };
                 hold_back();
-                unsafe { (source.run)(context as *const (), arg & !ACTION_SME2, pool_platform()) };
+                unsafe { (source.run)(context as *const (), arg & !ACTION_SME2, false) };
                 BY_WORKERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return true;
             }

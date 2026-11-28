@@ -16,9 +16,9 @@
 
 use crate::lanes::places::{Kind as PlaceKind, Plan};
 use crate::lanes::sources::{ACTION_SME2, Source};
-use crate::lanes::{MEMBERS, Member, OwnLine, TASK_LEN, Task, pool_platform};
+use crate::lanes::{MEMBERS, Member, OwnLine, TASK_LEN, Task};
 use crate::throughput::{Batch, Cv, LastCv, Prepared, TreeHasher, level_of};
-use crate::{CHUNK_LEN, Hash, Mode, OUT_LEN, Platform};
+use crate::{CHUNK_LEN, Hash, Mode, OUT_LEN};
 use core::future::Future;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -850,7 +850,12 @@ impl PipeStorage {
         }
     }
 
-    unsafe fn run_action(ctx: *const (), arg: u64, platform: Platform) {
+    fn tree_for_worker(&self, slot: usize, custom: bool, use_sme2: bool) -> TreeHasher {
+        let base = self.tree_for(slot, custom);
+        if use_sme2 { base.clone() } else { base.clone().on_this_core() }
+    }
+
+    unsafe fn run_action(ctx: *const (), arg: u64, use_sme2: bool) {
         // Sound: `ctx` is the `*const PipeStorage` its Pipeline dispatched
         // with, valid until this task publishes completion below. Every
         // `&PipeStorage` borrow passed to `run_group`, `run_room_piece`,
@@ -862,14 +867,14 @@ impl PipeStorage {
         match ActionArg::decode(arg) {
             ActionArg::Group { group, custom_slot } => {
                 // Sound: `*st` stays live until `group_completed[group].swap(SeqCst)` below.
-                let (waker, completed, epoch) = unsafe { &*st }.run_group(group as usize, custom_slot, platform);
+                let (waker, completed, epoch) = unsafe { &*st }.run_group(group as usize, custom_slot, use_sme2);
                 finished(waker, || {
                     completed.swap(epoch, Ordering::SeqCst);
                 });
             }
             ActionArg::RoomPiece { pnode, custom, .. } => {
                 // Sound: `*st` stays live until `pnode.done.swap(SeqCst)` below.
-                let (waker, done_ptr) = unsafe { &*st }.run_room_piece(pnode as usize, custom, platform);
+                let (waker, done_ptr) = unsafe { &*st }.run_room_piece(pnode as usize, custom, use_sme2);
                 finished(waker, || {
                     // Sound: `done_ptr` points to `pieces[pnode].done` inside `*st`,
                     // live until this `SeqCst` swap completes.
@@ -879,7 +884,7 @@ impl PipeStorage {
             ActionArg::Multi { slot, piece, custom, .. } => {
                 let slot = slot as usize;
                 // Sound: `*st` stays live until `tasks_left.fetch_sub(AcqRel)` below.
-                let (tasks_left_ptr, is_batch) = unsafe { &*st }.run_multi_piece(slot, piece as usize, custom, platform);
+                let (tasks_left_ptr, is_batch) = unsafe { &*st }.run_multi_piece(slot, piece as usize, custom, use_sme2);
                 // `&*st` borrow has ended; non-last pieces touch nothing in `*st`
                 // during or after this decrement.
                 // Sound: `tasks_left_ptr` points to `tasks_left[slot]` inside `*st`,
@@ -901,7 +906,7 @@ impl PipeStorage {
         }
     }
 
-    fn run_group(&self, group_idx: usize, custom_slot: u32, platform: Platform) -> (&'static WakerSlot, &'static AtomicU64, u64) {
+    fn run_group(&self, group_idx: usize, custom_slot: u32, use_sme2: bool) -> (&'static WakerSlot, &'static AtomicU64, u64) {
         let group = &self.groups[group_idx];
         // Sound: the owner wrote this group's task, epoch, and metas before
         // dispatching the group (publish_open), and carried `custom_slot` in
@@ -909,12 +914,12 @@ impl PipeStorage {
         // to this group and cannot be reaped or overwritten until
         // `group_completed[group_idx]` reaches this epoch.
         let task = unsafe { &*group.task.get() };
-        let tree = if custom_slot == NONE { &self.tree } else { self.tree_for(custom_slot as usize, true) };
+        let tree = self.tree_for_worker(custom_slot as usize, custom_slot != NONE, use_sme2);
         let count = task.members;
         // Sound: the owner wrote `group.epoch` and each member's input/output pointers
         // before dispatch and keeps them valid until `completed_epoch` reaches `epoch`.
         let epoch = unsafe { *group.epoch.get() };
-        unsafe { task.run_members(tree, platform) };
+        unsafe { task.run_members(&tree) };
         // Sound: `rooms` was written before dispatch and stays read-only until `group_completed` publishes.
         let rooms = unsafe { &*group.rooms.get() };
 
@@ -943,7 +948,7 @@ impl PipeStorage {
         (&slot.waker, &slot.group_completed[group_idx].0, epoch)
     }
 
-    fn run_room_piece(&self, pnode_idx: usize, custom: bool, platform: Platform) -> (&'static WakerSlot, *const AtomicBool) {
+    fn run_room_piece(&self, pnode_idx: usize, custom: bool, use_sme2: bool) -> (&'static WakerSlot, *const AtomicBool) {
         let pnode = &self.pieces[pnode_idx];
         // Sound: the owner wrote the piece's fields before dispatching it
         // (commit_multi), and touches the node again only once `done` is set,
@@ -959,13 +964,13 @@ impl PipeStorage {
         // them from being written again until this task releases them below.
         let ptr = unsafe { rooms.room_ptr(room_idx as usize).add(offset) };
         let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-        let tree = self.tree_for(slot, custom);
+        let tree = self.tree_for_worker(slot, custom, use_sme2);
         let value = if index == 0 {
-            RoomValue::First(tree.subtree_halves_on(platform, ROOM_LEVEL, index, bytes))
+            RoomValue::First(tree.subtree_halves(ROOM_LEVEL, index, bytes))
         } else if len == ROOM_LEN {
-            RoomValue::Whole(tree.subtree_cv_on(platform, ROOM_LEVEL, index, bytes))
+            RoomValue::Whole(tree.subtree_cv(ROOM_LEVEL, index, bytes))
         } else {
-            RoomValue::Last(tree.last_cv_on(platform, index << ROOM_LEVEL, bytes))
+            RoomValue::Last(tree.last_cv(index << ROOM_LEVEL, bytes))
         };
         // Sound: this piece's output is its worker's alone until `done`.
         unsafe { *pnode.out.0.get() = value };
@@ -973,13 +978,13 @@ impl PipeStorage {
         (&self.slot.get().waker, core::ptr::addr_of!(pnode.done.0))
     }
 
-    fn run_multi_piece(&self, slot: usize, piece_idx: usize, custom: bool, platform: Platform) -> (*const AtomicUsize, bool) {
+    fn run_multi_piece(&self, slot: usize, piece_idx: usize, custom: bool, use_sme2: bool) -> (*const AtomicUsize, bool) {
         // Sound: the owner wrote the description before dispatching the slot's
         // tasks (batch, submit_multi_slice), and writes it again only after
         // `slot_done`.
         let desc = unsafe { *self.multi[slot].get() };
         assert!(piece_idx < desc.pieces, "the action names a piece of its submission");
-        let tree = self.tree_for(slot, custom);
+        let tree = self.tree_for_worker(slot, custom, use_sme2);
         match desc.kind {
             MultiKind::Batch { message_len, slot_len, per_part, count: total_count, digests: digests_ptr } => {
                 let first = piece_idx * per_part;
@@ -994,7 +999,7 @@ impl PipeStorage {
                 // (including zero-length messages padded to `BLOCK_LEN`) held alive
                 // in `Pipeline::batches[slot]` until `slot_done`.
                 let part = unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot_len) };
-                tree.hash_many_on(platform, &part, digests);
+                tree.hash_many(&part, digests);
                 (core::ptr::addr_of!(self.tasks_left[slot].0), true)
             }
             MultiKind::Slice { total_len, piece_level: level, .. } => {
@@ -1005,11 +1010,11 @@ impl PipeStorage {
                 let bytes = input.chunks(CHUNK_LEN << level).nth(piece_idx).expect("a piece within its message");
                 let values = self.cvs[slot].get();
                 if piece_idx + 1 == desc.pieces {
-                    let value = tree.last_cv_on(platform, (piece_idx as u64) << level, bytes);
+                    let value = tree.last_cv((piece_idx as u64) << level, bytes);
                     // Sound: only the last piece writes this field.
                     unsafe { (*values).last = Some(value) };
                 } else {
-                    let value = tree.subtree_cv_on(platform, level, piece_idx as u64, bytes);
+                    let value = tree.subtree_cv(level, piece_idx as u64, bytes);
                     // Sound: a separate slot for each index (submit_multi_slice
                     // limits the count); form no borrow of other workers' slots.
                     unsafe { core::ptr::addr_of_mut!((*values).whole).cast::<Cv>().add(piece_idx).write(value) };
@@ -2374,7 +2379,7 @@ impl<T, B, P> Pipeline<T, B, P> {
             // `*self.storage` stays live until this action publishes completion.
             Some(_) => unsafe { self.pipe_slot.source.publish_actions(ctx, core::slice::from_ref(&arg), false) },
             // Sound: `ctx` is this Pipeline's `PipeStorage`, as run_action requires.
-            None => unsafe { PipeStorage::run_action(ctx, arg, pool_platform()) },
+            None => unsafe { PipeStorage::run_action(ctx, arg, false) },
         }
     }
 
@@ -2387,7 +2392,7 @@ impl<T, B, P> Pipeline<T, B, P> {
                 for i in 0..count {
                     let arg = self.bufs.action_buf[i];
                     // Sound: as dispatch_one's.
-                    unsafe { PipeStorage::run_action(ctx, arg, pool_platform()) };
+                    unsafe { PipeStorage::run_action(ctx, arg, false) };
                 }
             }
         }

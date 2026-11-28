@@ -101,11 +101,11 @@
 //!   more units add heat, not throughput (4 MiB 2% less time and 7% less
 //!   energy at best).
 
+use crate::Sme2Turn;
 use crate::throughput::{Cv as ChainingValue, LastCv, Prepared, TreeHasher, level_of};
 use crate::{CHUNK_LEN, Hash};
 #[cfg(test)]
 use crate::{Hasher, KEY_LEN};
-use crate::{Platform, Sme2Turn};
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -359,7 +359,7 @@ pub(crate) fn prepare_thread() {
     let _ = sources::try_job_source();
     crate::prepare_collection_thread();
     #[cfg(target_arch = "aarch64")]
-    if matches!(Platform::detect(), Platform::SME2 { .. }) {
+    if crate::has_sme2() {
         blake3_servil_core::thread_support::prepare_sme2_scratch();
     }
 }
@@ -384,9 +384,9 @@ fn with_scratch<C, T>(cut: impl FnOnce(&mut Vec<Piece>) -> C, job: impl FnOnce(C
 /// `merge` gets `tree` kept to a core's own kernels too, as the pieces
 /// ran: the merges are the pool's work like them.
 fn tree_cvs<T>(pool: &Pool, input: &[u8], tree: &TreeHasher, counter: u64, merge: impl FnOnce(&[Piece], &mut [ChainingValue], LastCv, &TreeHasher) -> T) -> T {
-    let turn = Sme2Turn::take(Platform::detect(), true);
+    let turn = Sme2Turn::acquire();
     let plan = pool.plan(places::Kind::Tree, input.len());
-    let threads = tree_threads(input.len(), plan.threads, turn.platform().simd_degree());
+    let threads = tree_threads(input.len(), plan.threads, turn.simd_degree());
     let prefix = prefix_for(&turn, input.len(), threads);
     with_scratch(
         |pieces| cut_with_prefix(pieces, input.len(), threads, prefix),
@@ -395,7 +395,8 @@ fn tree_cvs<T>(pool: &Pool, input: &[u8], tree: &TreeHasher, counter: u64, merge
             cvs.resize(pieces.len(), ChainingValue::unset());
             let own_core = tree.clone().on_this_core();
             let mut last = None;
-            let work = Work::Tree { input, pieces, cvs: cvs.as_mut_ptr(), last: &mut last, tree: own_core.clone(), counter, own_platform: turn.platform() };
+            let work =
+                Work::Tree { input, pieces, cvs: cvs.as_mut_ptr(), last: &mut last, tree: own_core.clone(), own_tree: tree.clone(), own_turn: &turn, counter };
             pool.run_job(work, pieces.len(), own, threads, plan.near());
             plan.done();
             drop(turn);
@@ -623,11 +624,12 @@ enum Work<'a> {
         /// The message's mode, kept to a core's own kernels (as every
         /// kind's `tree` is: the workers' pieces run on those).
         tree: TreeHasher,
+        /// The caller's tree for its own prefix pieces (honors `on_this_core()`).
+        own_tree: TreeHasher,
+        /// The caller's held accelerator turn for its own prefix pieces.
+        own_turn: &'a Sme2Turn,
         /// The chunk counter at `input`'s first byte.
         counter: u64,
-        /// The kernels of the caller's own first pieces: the shared
-        /// accelerator's where the caller holds its turn.
-        own_platform: Platform,
     },
     /// Ranges of a batch of messages of one length, each in its slot of
     /// whole blocks in `input` (`offset` and `len` count messages); one
@@ -655,7 +657,7 @@ impl Job<'_> {
     /// first (a tree's prefix), which run on the kernels its turn gave it.
     unsafe fn hash_piece(&self, index: usize, own: bool) {
         match &self.work {
-            Work::Tree { input, pieces, cvs, last, tree, counter, own_platform } => {
+            Work::Tree { input, pieces, cvs, last, tree, own_tree, own_turn, counter } => {
                 let piece = pieces[index];
                 let bytes = &input[piece.offset..][..piece.len];
                 let chunk = counter + (piece.offset / CHUNK_LEN) as u64;
@@ -672,7 +674,7 @@ impl Job<'_> {
                 let level = level_of(piece.len as u64);
                 let place = chunk >> level;
                 assert!(place << level == chunk, "a piece of {} bytes at chunk {chunk}", piece.len);
-                let cv = if own { tree.subtree_cv_on(*own_platform, level, place, bytes) } else { tree.subtree_cv(level, place, bytes) };
+                let cv = if own { own_tree.subtree_cv_under(own_turn, level, place, bytes) } else { tree.subtree_cv(level, place, bytes) };
                 // Sound: slot `index` is this piece's alone.
                 unsafe { *cvs.add(index) = cv };
             }
@@ -690,13 +692,6 @@ impl Job<'_> {
             }
         }
     }
-}
-
-/// The platform every piece runs on (see the module docs, "Kernels"): on
-/// an SME2 CPU the NEON hybrids, which no other core slows down; elsewhere
-/// the detected one.
-pub(crate) fn pool_platform() -> Platform {
-    Platform::own_core()
 }
 
 /// One piece of the input: a whole subtree (bytes), or for a batch a
@@ -768,7 +763,7 @@ fn cut_with_prefix(pieces: &mut Vec<Piece>, len: usize, threads: usize, prefix: 
 /// when the turn gave it SME2, else nothing.
 fn prefix_for(turn: &Sme2Turn, len: usize, threads: usize) -> usize {
     #[cfg(target_arch = "aarch64")]
-    if matches!(turn.platform(), Platform::SME2 { .. }) {
+    if turn.is_sme2() {
         return sme2_prefix(len, threads);
     }
     let _ = (turn, len, threads);
@@ -817,7 +812,8 @@ fn merge_to_children(pieces: &[Piece], cvs: &mut [ChainingValue], mut last: Last
     assert!(!whole.is_empty(), "two pieces or more");
     let mut count = cvs.len();
     let mut width = MIN_PIECE_LEN;
-    let mut out = [ChainingValue::unset(); crate::MAX_SIMD_DEGREE];
+    const MAX_PARENTS: usize = 32;
+    let mut out = [ChainingValue::unset(); MAX_PARENTS];
     while count > 1 {
         let prefix = whole.partition_point(|p| p.len > width);
         // Debug-only: pieces longer than `width` carried forward from earlier rounds always stay within the live `count` entries.
@@ -826,7 +822,7 @@ fn merge_to_children(pieces: &[Piece], cvs: &mut [ChainingValue], mut last: Last
         let mut write = prefix;
         while read + 1 < count {
             // Whole pairs: an odd one out joins the last subtree below.
-            let children = (count - read).min(2 * crate::MAX_SIMD_DEGREE) & !1;
+            let children = (count - read).min(2 * MAX_PARENTS) & !1;
             // The inner loop's variant: each call merges at least one pair.
             assert!(children >= 2, "a parents call with under two children");
             let parents = children / 2;
@@ -942,9 +938,7 @@ pub(crate) fn initialize(requested: Option<core::num::NonZeroUsize>) -> usize {
         |n| n.get(),
     );
     // With one thread, none beside the caller: no SME2 thread either.
-    let sme2 = threads > 1
-        && cfg!(target_arch = "aarch64")
-        && !matches!(pool_platform(), p if core::mem::discriminant(&p) == core::mem::discriminant(&Platform::detect()));
+    let sme2 = threads > 1 && cfg!(target_arch = "aarch64") && crate::has_sme2();
     let pool = Pool { callers: AtomicUsize::new(0), threads, sme2, park: crate::park::Park::new(Pool::workers_of(threads), crate::park::FANOUT) };
     if threads > 1 {
         // Before any thread starts: a child forked from here on has none
@@ -3293,7 +3287,7 @@ pub(crate) mod sources {
         /// `p % len`; empty for a caller's jobs.
         actions: Box<[Action]>,
         /// Typed runner bound once for action sources (`None` for job sources).
-        action_run: Option<unsafe fn(*const (), u64, Platform)>,
+        action_run: Option<unsafe fn(*const (), u64, bool)>,
         /// A caller's current job and its first number; the job stays the
         /// claimed numbers' until `finish.finished` passes them.
         job: AtomicPtr<Job<'static>>,
@@ -3318,7 +3312,7 @@ pub(crate) mod sources {
     /// What a claim takes: a stream's task, a pipeline's action, or a run
     /// of a job's pieces (`n` from `index`, consecutive).
     pub(crate) enum Item {
-        Action { run: unsafe fn(*const (), u64, Platform), context: *const (), arg: u64 },
+        Action { run: unsafe fn(*const (), u64, bool), context: *const (), arg: u64 },
         Pieces(*const Job<'static>, usize, usize),
     }
 
@@ -3337,7 +3331,7 @@ pub(crate) mod sources {
         }
 
         /// A source with `actions` slots and a fixed `run` handler for a pipeline's items.
-        pub(crate) fn with_actions(actions: usize, run: unsafe fn(*const (), u64, Platform)) -> Source {
+        pub(crate) fn with_actions(actions: usize, run: unsafe fn(*const (), u64, bool)) -> Source {
             assert!(actions > 0, "an action source has at least one slot");
             Source {
                 claimed: OwnLine(AtomicUsize::new(0)),
@@ -3380,7 +3374,7 @@ pub(crate) mod sources {
         ///
         /// This source must be an action source with a single publisher at a
         /// time, and every `(context, arg)` pair published must be safe for the
-        /// source's bound runner to invoke once with the assigned `Platform`.
+        /// source's bound runner to invoke once with its `use_sme2` flag.
         pub(crate) unsafe fn publish_actions(&self, context: *const (), args: &[u64], near: bool) {
             crate::action_ring::publish_slice(&self.actions, &self.finish.published, &self.claimed, context, args, near);
             core::sync::atomic::fence(Ordering::SeqCst);
@@ -3422,7 +3416,7 @@ pub(crate) mod sources {
             match self.take() {
                 Some(Item::Action { run, context, arg }) => {
                     // Sound: `publish_actions` published live `(context, arg)` valid until completion for `self.action_run`.
-                    unsafe { run(context, arg & !ACTION_SME2, pool_platform()) };
+                    unsafe { run(context, arg & !ACTION_SME2, false) };
                     true
                 }
                 Some(_) => unreachable!("an action source carries actions"),
@@ -3729,7 +3723,7 @@ pub(crate) mod sources {
         match item {
             Item::Action { run, context, arg } => {
                 // Sound: `publish_actions` published live `(context, arg)` valid until completion for this source's runner.
-                unsafe { run(context, arg & !ACTION_SME2, pool_platform()) };
+                unsafe { run(context, arg & !ACTION_SME2, false) };
             }
             Item::Pieces(job, index, n) => {
                 // Sound: the job lives until its pieces are finished,
@@ -3776,7 +3770,7 @@ pub(crate) mod sources {
         #[test]
         fn test_take_stream_item_claims_from_registered_action_source() {
             crate::initialize_multithreaded(core::num::NonZeroUsize::new(1));
-            unsafe fn noop(_: *const (), _: u64, _: Platform) {}
+            unsafe fn noop(_: *const (), _: u64, _: bool) {}
             let source: &'static Source = &*Box::leak(Box::new(Source::with_actions(4, noop)));
             let slot = source.register().expect("a free slot");
             unsafe { source.publish_actions(core::ptr::null(), &[77], false) };
@@ -3795,7 +3789,7 @@ pub(crate) mod sources {
             // Made-up items (no job, an unwritten ring): safe only because
             // nothing here starts the pool, so no worker takes one (see
             // test_a_worker_serves_the_lowest_source_until_it_is_empty).
-            unsafe fn noop(_: *const (), _: u64, _: Platform) {}
+            unsafe fn noop(_: *const (), _: u64, _: bool) {}
             let job: &'static Source = &*Box::leak(Box::new(Source::new()));
             let stream: &'static Source = &*Box::leak(Box::new(Source::with_actions(4, noop)));
             let slots = [job.register().expect("a free slot"), stream.register().expect("a free slot")];
@@ -3830,7 +3824,7 @@ pub(crate) mod sources {
         #[test]
         #[should_panic(expected = "a source's actions hold every item not yet taken")]
         fn a_publication_past_actions_capacity_is_stopped() {
-            unsafe fn noop(_: *const (), _: u64, _: Platform) {}
+            unsafe fn noop(_: *const (), _: u64, _: bool) {}
             crate::initialize_multithreaded(core::num::NonZeroUsize::new(1));
             let source = Source::with_actions(2, noop);
             unsafe {
@@ -3842,7 +3836,7 @@ pub(crate) mod sources {
         #[test]
         #[cfg(not(shuttle))]
         fn action_near_hint_is_per_ticket_across_mixed_publications() {
-            unsafe fn noop(_: *const (), _: u64, _: Platform) {}
+            unsafe fn noop(_: *const (), _: u64, _: bool) {}
             let _ = pool();
             let source = Source::with_actions(8, noop);
             assert!(!source.front_action_near(), "empty source has no front action");
@@ -3921,7 +3915,7 @@ pub(crate) mod sources {
         #[test]
         #[cfg(not(shuttle))]
         fn wake_on_publish_wakes_asleep_place_at_one_waiting_and_never_at_zero() {
-            unsafe fn noop(_: *const (), _: u64, _: Platform) {}
+            unsafe fn noop(_: *const (), _: u64, _: bool) {}
             std::thread_local! {
                 static PLACE_HERE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
             }
@@ -3955,7 +3949,7 @@ pub(crate) mod sources {
 
         #[test]
         fn actions_len_and_run_waiting_action_execute_queued_action() {
-            unsafe fn set_val(ctx: *const (), arg: u64, _: Platform) {
+            unsafe fn set_val(ctx: *const (), arg: u64, _: bool) {
                 unsafe { (*(ctx as *const AtomicU64)).store(arg, Ordering::SeqCst) };
             }
             let _ = pool();
@@ -4073,7 +4067,7 @@ pub(crate) mod sources {
                 low_runs: AtomicU64,
                 high_ran: AtomicBool,
             }
-            unsafe fn run_low(ctx: *const (), _arg: u64, _platform: Platform) {
+            unsafe fn run_low(ctx: *const (), _arg: u64, _use_sme2: bool) {
                 // Sound: `ctx` points to a leaked `'static State`.
                 let st = unsafe { &*(ctx as *const State) };
                 st.low_runs.fetch_add(1, Ordering::Relaxed);
@@ -4086,7 +4080,7 @@ pub(crate) mod sources {
                     unsafe { st.low.publish_actions(ctx, &[1], false) };
                 }
             }
-            unsafe fn run_high(ctx: *const (), _arg: u64, _platform: Platform) {
+            unsafe fn run_high(ctx: *const (), _arg: u64, _use_sme2: bool) {
                 // Sound: `ctx` points to a leaked `'static State`.
                 let st = unsafe { &*(ctx as *const State) };
                 st.stop.store(true, Ordering::Release);
@@ -4270,7 +4264,7 @@ impl Task {
     /// messages padded to `slot = BLOCK_LEN` — with trailing slot bytes zeroed),
     /// and `m.out` must point to non-overlapping writable output space for the
     /// member's digest(s) until completion is published.
-    pub(crate) unsafe fn run_members(&self, tree: &TreeHasher, platform: Platform) {
+    pub(crate) unsafe fn run_members(&self, tree: &TreeHasher) {
         let members = &self.member[..self.members];
         if let Some((message_len, slot)) = self.batch {
             for m in members {
@@ -4282,7 +4276,7 @@ impl Task {
                 // Sound: the Pipeline keeps a validated `Prepared` batch's
                 // slots alive until the group publishes `completed_epoch`.
                 let part = unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot) };
-                tree.hash_many_on(platform, &part, digests);
+                tree.hash_many(&part, digests);
             }
             return;
         }
@@ -4296,13 +4290,13 @@ impl Task {
             // Sound: each member has its own output, kept until completion.
             unsafe { members[i].out.cast::<[u8; crate::OUT_LEN]>().write(digest) };
         };
-        if tree.try_hash_group_on(platform, members.len(), input, output) {
+        if members.len() >= 2 && tree.try_hash_group(members.len(), input, output) {
             crate::ran(crate::Ran::EqualMembers);
             return;
         }
         crate::ran(crate::Ran::MemberAlone);
         for i in 0..members.len() {
-            output(i, *tree.hash_on(platform, input(i)).as_bytes());
+            output(i, *tree.hash(input(i)).as_bytes());
         }
     }
 }
@@ -4330,14 +4324,9 @@ fn sme2_serve() -> ! {
         if let Some(item) = sources::take_stream_item() {
             match item {
                 sources::Item::Action { run, context, arg } => {
+                    let sme2 = arg & sources::ACTION_SME2 != 0;
                     // Sound: `publish_actions` published live `(context, arg)` valid until completion for this source's runner.
-                    if arg & sources::ACTION_SME2 == 0 {
-                        unsafe { run(context, arg, pool_platform()) };
-                    } else {
-                        let turn = Sme2Turn::take(Platform::detect(), true);
-                        unsafe { run(context, arg & !sources::ACTION_SME2, turn.platform()) };
-                        drop(turn);
-                    }
+                    unsafe { run(context, arg & !sources::ACTION_SME2, sme2) };
                 }
                 sources::Item::Pieces(..) => unreachable!("the SME2 thread takes stream and pipeline items alone"),
             }
@@ -4414,7 +4403,7 @@ mod test {
     /// later calls, which would then hash alone, right and slower).
     /// Arbitrary CVs isolate the merge's tree shape from chunk hashing:
     /// a cut of a few pieces, and one whose first level holds more
-    /// children than one parents call takes (2 x MAX_SIMD_DEGREE),
+    /// children than one parents call takes (2 x MAX_PARENTS),
     /// one left over to carry up.
     #[test]
     fn test_simd_merge_matches_recursive() {
@@ -4496,12 +4485,7 @@ mod test {
     #[test]
     fn equal_members_match_the_reference() {
         crate::initialize();
-        let detected = Platform::detect();
-        let mut platforms: Vec<Platform> = std::vec![detected];
-        let own = Platform::own_core();
-        if own != detected {
-            platforms.push(own);
-        }
+        let own_core_variants: &[bool] = if crate::has_sme2() { &[false, true] } else { &[true] };
         let key = [0x5Au8; crate::KEY_LEN];
         let context = "equal queue members";
         let counts: &[usize] = &[2, 3, 4, 7, 8, 15, 16, 17, 63, MEMBERS];
@@ -4519,13 +4503,14 @@ mod test {
                             })
                             .collect();
                         for (mode, api_mode) in api_modes.iter().copied().enumerate() {
-                            let tree = TreeHasher::new(api_mode);
+                            let base_tree = TreeHasher::new(api_mode);
                             let expected: Vec<[u8; crate::OUT_LEN]> =
                                 inputs.iter().map(|input| *crate::convenience::hash_with(api_mode, &input[offset..]).as_bytes()).collect();
                             golden.add(expected.as_flattened(), || {
                                 inputs.iter().flat_map(|input| crate::test::official::hash(api_mode, &input[offset..])).collect()
                             });
-                            for &platform in &platforms {
+                            for &on_this_core in own_core_variants {
+                                let tree = if on_this_core { base_tree.clone().on_this_core() } else { base_tree.clone() };
                                 let mut out = vec![[0xAA; crate::OUT_LEN]; count + 2];
                                 let mut task = Task::members(None);
                                 task.members = count;
@@ -4536,7 +4521,7 @@ mod test {
                                     task.member[m] = Member { input: inputs[m][offset..].as_ptr(), len: inputs[m].len() - offset, out };
                                 }
                                 crate::RAN.with(|r| r.set(0));
-                                unsafe { task.run_members(&tree, platform) };
+                                unsafe { task.run_members(&tree) };
                                 // Which path (BLAKE3 #219): one length, two
                                 // members or more, a power-of-two block length
                                 // (64 B to 1 KiB): side by side; else one at a time.
@@ -4545,14 +4530,18 @@ mod test {
                                 assert_eq!(
                                     ran & crate::Ran::EqualMembers as u32 != 0,
                                     side_by_side,
-                                    "{platform:?}, {count} x {len}, mixed {mixed}: side by side"
+                                    "on_this_core={on_this_core}, {count} x {len}, mixed {mixed}: side by side"
                                 );
                                 assert_eq!(
                                     ran & crate::Ran::MemberAlone as u32 != 0,
                                     !side_by_side,
-                                    "{platform:?}, {count} x {len}, mixed {mixed}: one at a time"
+                                    "on_this_core={on_this_core}, {count} x {len}, mixed {mixed}: one at a time"
                                 );
-                                assert_eq!(&out[1..count + 1], &expected[..], "{platform:?}, {count} x {len}, mixed {mixed}, offset {offset}, mode {mode}");
+                                assert_eq!(
+                                    &out[1..count + 1],
+                                    &expected[..],
+                                    "on_this_core={on_this_core}, {count} x {len}, mixed {mixed}, offset {offset}, mode {mode}"
+                                );
                                 assert_eq!(out[0], [0xAA; crate::OUT_LEN]);
                                 assert_eq!(out[count + 1], [0xAA; crate::OUT_LEN]);
                             }
@@ -4935,7 +4924,7 @@ mod test {
     #[test]
     fn test_a_wake_is_tried_for_the_second_task_waiting() {
         let _ = pool();
-        unsafe fn noop(_: *const (), _: u64, _: Platform) {}
+        unsafe fn noop(_: *const (), _: u64, _: bool) {}
         let source: &'static sources::Source = Box::leak(Box::new(sources::Source::with_actions(8, noop)));
         let pub1 = || unsafe { source.publish_actions(core::ptr::null(), &[0], false) };
         counts();
@@ -5195,7 +5184,7 @@ mod test {
             task.members = 1;
             task.member[0] = Member { input: input.as_ptr(), len, out: out.as_mut_ptr().cast::<u8>() };
             crate::RAN.with(|r| r.set(0));
-            unsafe { task.run_members(&TreeHasher::new(crate::Mode::Plain), Platform::detect()) };
+            unsafe { task.run_members(&TreeHasher::new(crate::Mode::Plain)) };
             let ran = crate::RAN.with(|r| r.get());
             assert!(ran & crate::Ran::MemberAlone as u32 != 0 && ran & crate::Ran::EqualMembers as u32 == 0, "{len} B alone");
             assert_eq!(out[0], *crate::convenience::hash(&input).as_bytes());
@@ -5229,8 +5218,10 @@ mod test {
         assert_eq!(wanted(), Some(7), "eight pieces: seven workers");
         // A 1 MiB tree: dozens of pieces, so every other thread of the
         // pool, within the wide kernel's budget where the kernel is wide.
-        let degree = Platform::detect().simd_degree();
+        let turn = Sme2Turn::acquire();
+        let degree = turn.simd_degree();
         let budget = tree_threads(1 << 20, pool.threads, degree) - 1;
+        drop(turn);
         hash_mt(&input, crate::Mode::Plain);
         assert_eq!(wanted(), Some((pool.threads - 1).min(budget)), "a 1 MiB tree: every other thread, or the budget");
         // A tree of three pieces (24 KiB cut for two threads, run as a job
@@ -5241,17 +5232,20 @@ mod test {
         assert_eq!((pieces.len(), own), (3, 0));
         let mut cvs = std::vec![ChainingValue::unset(); 3];
         let mut last = None;
+        let own_turn = Sme2Turn::acquire();
         let work = Work::Tree {
             input: &input[..24 * 1024],
             pieces: &pieces,
             cvs: cvs.as_mut_ptr(),
             last: &mut last,
             tree: TreeHasher::new(crate::Mode::Plain).on_this_core(),
+            own_tree: TreeHasher::new(crate::Mode::Plain),
+            own_turn: &own_turn,
             counter: 0,
-            own_platform: Platform::detect(),
         };
         let budget = tree_threads(24 * 1024, pool.threads, degree) - 1;
         pool.run_job(work, 3, 0, budget + 1, false);
+        drop(own_turn);
         assert_eq!(wanted(), Some(2.min(budget)), "three pieces: two workers, or the budget");
         assert_eq!(
             merge_root(&pieces, &mut cvs[..2], last.unwrap(), &TreeHasher::new(crate::Mode::Plain), 24 * 1024),

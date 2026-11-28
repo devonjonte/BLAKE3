@@ -11,20 +11,21 @@ fn a_call_before_initialize_panics() {
 
 #[test]
 fn every_platform_constructor_before_initialize_panics() {
-    use blake3_servil_core::thread_support::Platform;
-    // Public Platform accessors must enforce initialize() so safe callers
-    // cannot obtain a Platform value before the self-test runs.
-    let assert_panics = |name: &str, f: fn() -> Platform| {
-        let err = std::panic::catch_unwind(f);
-        assert!(err.is_err(), "{name} must panic before initialize()");
-    };
-    assert_panics("Platform::detect", Platform::detect);
-    assert_panics("Platform::own_core", Platform::own_core);
+    use blake3_servil_core::thread_support::{Sme2Turn, has_sme2};
+    // Hidden thread_support platform/turn accessors must enforce initialize()
+    // so safe callers cannot query CPU features or take turns before the
+    // self-test runs (`Platform` itself is crate-private; #460).
     let assert_panic_contains = |name: &str, expected: &str, f: fn()| {
         let err = std::panic::catch_unwind(f).expect_err(&format!("{name} must panic"));
         let msg = err.downcast_ref::<String>().map(String::as_str).or_else(|| err.downcast_ref::<&str>().copied()).unwrap_or("");
         assert!(msg.contains(expected), "{name} panicked with {msg:?}, expected {expected:?}");
     };
+    assert_panic_contains("thread_support::has_sme2", "initialize()", || {
+        let _ = has_sme2();
+    });
+    assert_panic_contains("thread_support::Sme2Turn::acquire", "initialize()", || {
+        let _ = Sme2Turn::acquire();
+    });
     // Empty counter ranges must validate bounds first, then enforce initialize()
     // on both the free function and `TreeHasher::hash_counter_range`.
     assert_panic_contains("empty hash_counter_range (invalid template)", "fit in one block", || {

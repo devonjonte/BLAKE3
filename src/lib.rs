@@ -971,7 +971,6 @@ fn compress_chunks_parallel(input: &[u8], key: &CVWords, chunk_counter: u64, fla
 // number of parents hashed. (If there's an odd input chaining value left over,
 // return it as an additional output.) These parents are never the root and
 // never empty; those cases use a different codepath.
-#[doc(hidden)]
 pub(crate) fn compress_parents_parallel(child_chaining_values: &[u8], key: &CVWords, flags: u8, platform: Platform, out: &mut [u8]) -> usize {
     assert_eq!(child_chaining_values.len() % OUT_LEN, 0, "chaining values are 32 bytes each");
     let num_children = child_chaining_values.len() / OUT_LEN;
@@ -1024,7 +1023,6 @@ pub(crate) fn compress_parents_parallel(child_chaining_values: &[u8], key: &CVWo
 // child chaining values directly without flattening and splitting a 64-byte
 // block. This function is not used on inputs of 1 chunk or less.
 #[inline]
-#[doc(hidden)]
 pub(crate) fn compress_subtree_to_parent_node(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8, platform: Platform) -> [CVBytes; 2] {
     assert!(input.len() > CHUNK_LEN, "compress_subtree_wide requires more than one chunk");
     let kernels = tree::PlatformKernels { key, flags, platform };
@@ -1133,14 +1131,43 @@ pub fn initialize() {
 }
 
 /// Scheduling and storage setup shared with `blake3-servil`'s workers.
-/// Hashing goes through the checked calls on `throughput::TreeHasher`.
+/// Hashing goes through the checked calls on `throughput::TreeHasher`;
+/// no raw kernels, keys, flags, or `Platform` values cross this boundary (#460).
+///
+/// Positive control (opaque turn still exists):
+/// ```no_run
+/// blake3_servil_core::initialize();
+/// let turn = blake3_servil_core::thread_support::Sme2Turn::acquire();
+/// let _ = (turn.is_sme2(), turn.simd_degree(), blake3_servil_core::thread_support::has_sme2());
+/// ```
+///
+/// Retired platform/bypass items cannot be named from outside the crate:
+/// ```compile_fail
+/// use blake3_servil_core::thread_support::Platform;
+/// ```
+/// ```compile_fail
+/// let _ = blake3_servil_core::thread_support::MAX_SIMD_DEGREE;
+/// ```
+/// ```compile_fail
+/// let _ = blake3_servil_core::thread_support::slot_len(64);
+/// ```
+/// ```compile_fail
+/// use blake3_servil_core::{Mode, throughput::TreeHasher};
+/// let _ = TreeHasher::hash_on;
+/// ```
 #[doc(hidden)]
 pub mod thread_support {
     pub use crate::each::prepare_thread as prepare_collection_thread;
-    pub use crate::many::{assert_slots, slot_len};
-    pub use crate::platform::{MAX_SIMD_DEGREE, Platform, Sme2Turn};
+    pub use crate::many::assert_slots;
+    pub use crate::platform::Sme2Turn;
     #[cfg(target_arch = "aarch64")]
     pub use crate::sme2::prepare_thread_scratch as prepare_sme2_scratch;
+
+    /// Whether this process's detected platform uses a shared SME2 unit.
+    #[inline]
+    pub fn has_sme2() -> bool {
+        crate::platform::Platform::detect().is_sme2()
+    }
 
     /// Best-effort diagnostic to fd 2 (delegates to `self_test::fail_stop_bytes`),
     /// then `std::process::abort()`. Shared with `blake3-servil` so both crates
@@ -1387,14 +1414,12 @@ pub(crate) const SME2_SIZED_BATCH: usize = 16;
 /// piece runs the NEON hybrids); one chunk or less runs the scalar kernel
 /// on every platform.
 #[inline]
-#[doc(hidden)]
 pub(crate) fn hash_serial_on(input: &[u8], key: &CVWords, flags: u8, platform: Platform) -> Hash {
     Hash(tree::hash(&tree::PlatformKernels { key, flags, platform }, input))
 }
 
 /// [`hash_many`] in the mode of `key` and `flags`, on the calling thread.
 #[inline]
-#[doc(hidden)]
 pub(crate) fn hash_many_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
     hash_many_serial_from(Platform::detect(), input, message_len, slot, key, flags, out);
 }

@@ -30,14 +30,14 @@ pub(crate) const TABLE: usize = 128;
 /// Panics if `len` cannot be rounded up to a multiple of [`BLOCK_LEN`] without
 /// overflowing `usize`.
 #[inline(always)]
-pub fn slot_len(len: usize) -> usize {
+pub(crate) fn slot_len(len: usize) -> usize {
     len.checked_next_multiple_of(BLOCK_LEN).expect("batch slot length overflow").max(BLOCK_LEN)
 }
 
 /// hash_many's contract on its input: `count` slots of `slot` bytes for
 /// messages of `len` bytes (checked in every build: the kernels read
 /// them), each slot's bytes past its message zero (checked in debug
-/// builds: a Batch keeps them so). A slot is whole blocks ([`slot_len`]),
+/// builds: a Batch keeps them so). A slot is whole blocks (`slot_len`),
 /// or the message itself, packed (`packed`: 16, 32, or 48 bytes).
 #[inline]
 pub fn assert_slots(input: &[u8], len: usize, slot: usize, count: usize) {
@@ -607,10 +607,14 @@ pub(crate) fn try_whole_group<'a>(
         if table.len() != count {
             return false;
         }
-        // Only a group that takes the lanes needs temporary outputs.
+        // Only a group that takes the lanes needs temporary outputs, and only
+        // the kernel call itself holds an SME2 turn (never rejected groups or
+        // user input/output callbacks).
         let mut digests = crate::stack_vec::StackVec::<[u8; OUT_LEN], TABLE>::new();
         digests.extend(core::iter::repeat_n([0; OUT_LEN], count));
-        whole_messages(&table, key, flags, &mut digests, platform);
+        let turn = crate::platform::Sme2Turn::take(platform, count >= crate::SME2_SIZED_BATCH);
+        whole_messages(&table, key, flags, &mut digests, turn.platform());
+        drop(turn);
         for (i, &digest) in digests.iter().enumerate() {
             output(i, digest);
         }
@@ -792,7 +796,6 @@ mod test {
     #[test]
     fn separately_borrowed_whole_blocks_take_the_batch_lanes() {
         crate::initialize();
-        let platform = Platform::detect();
         let tree = crate::throughput::TreeHasher::new(crate::Mode::Plain);
         let input = [std::vec![9; CHUNK_LEN], std::vec![7; CHUNK_LEN], std::vec![2; CHUNK_LEN]];
         let mut out = [[0; OUT_LEN]; 3];
@@ -802,7 +805,7 @@ mod test {
             let bytes = |i: usize| &input[i][..len];
             let grouped = matches!(len, 64 | 128 | 256 | 512 | 1024);
             let calls_before = hash_many_calls();
-            assert_eq!(tree.try_hash_group_on(platform, out.len(), bytes, |i, digest| out[i] = digest), grouped, "{len} bytes");
+            assert_eq!(tree.try_hash_group(out.len(), bytes, |i, digest| out[i] = digest), grouped, "{len} bytes");
             let calls_delta = hash_many_calls() - calls_before;
             assert_eq!(calls_delta, u64::from(grouped), "HashManyCall delta for {len} bytes");
             if grouped {
@@ -815,10 +818,30 @@ mod test {
         }
         let before = out;
         let calls_before = hash_many_calls();
-        assert!(!tree.try_hash_group_on(platform, out.len(), |i| &input[i][..if i == 0 { 64 } else { 63 }], |i, digest| out[i] = digest));
-        assert!(!tree.try_hash_group_on(platform, 1, |i| &input[i][..64], |i, digest| out[i] = digest));
+        assert!(!tree.try_hash_group(out.len(), |i| &input[i][..if i == 0 { 64 } else { 63 }], |i, digest| out[i] = digest));
+        assert!(!tree.try_hash_group(1, |i| &input[i][..64], |i, digest| out[i] = digest));
         assert_eq!(hash_many_calls(), calls_before, "rejected groups make no HashManyCall");
         assert_eq!(out, before, "a mixed group or one message leaves no output");
+
+        // On SME2 hosts, `try_hash_group` requests an SME2 turn starting at
+        // `SME2_SIZED_BATCH` (16), never below and never for a rejected group
+        // or across user callbacks (kills boundary mutants on ARM64).
+        #[cfg(target_arch = "aarch64")]
+        if crate::thread_support::has_sme2() {
+            let blocks = [[0x33u8; BLOCK_LEN]; crate::SME2_SIZED_BATCH + 1];
+            let mut digests = [[0u8; OUT_LEN]; crate::SME2_SIZED_BATCH + 1];
+            let _held = crate::platform::Sme2Turn::acquire();
+            // A refused 1-byte group must not consult the SME2 turn.
+            crate::RAN.with(|r| r.set(0));
+            assert!(!tree.try_hash_group(crate::SME2_SIZED_BATCH, |_| &[0x55u8], |i, d| digests[i] = d));
+            assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "refused group must not reserve SME2");
+            for count in [crate::SME2_SIZED_BATCH - 1, crate::SME2_SIZED_BATCH, crate::SME2_SIZED_BATCH + 1] {
+                crate::RAN.with(|r| r.set(0));
+                assert!(tree.try_hash_group(count, |i| &blocks[i], |i, d| digests[i] = d));
+                let took_turn = crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32 != 0;
+                assert_eq!(took_turn, count >= crate::SME2_SIZED_BATCH, "SME2 turn threshold for count={count}");
+            }
+        }
     }
 
     /// `count` deterministic messages of `len` bytes, each in its slot

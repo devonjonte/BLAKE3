@@ -5,6 +5,18 @@ figure names its machine.
 
 ## Breaking changes and migration
 
+- **Retired remaining `#[doc(hidden)]` `Platform` and `TreeHasher::*_on`
+  worker bridges** (`#460`, `blake3-servil-core` `thread_support` and
+  `throughput::TreeHasher`): `Platform` is now crate-private
+  (`pub(crate)`); removed `thread_support::{Platform, MAX_SIMD_DEGREE,
+  slot_len}` and `TreeHasher::{hash_on, hash_many_on, subtree_cv_on,
+  subtree_halves_on, last_cv_on}`, replacing `try_hash_group_on` with
+  platform-free `try_hash_group` and `subtree_cv_on` with turn-borrowing
+  `subtree_cv_under(&Sme2Turn, ...)`. `Sme2Turn` now exposes opaque
+  `acquire()` / `is_sme2()` / `simd_degree()` methods (with zero
+  thread-local overhead) so `blake3-servil`'s workers call the same
+  checked public `TreeHasher` methods as external callers.
+
 - **`Hasher` is poisoned fail-stop if `update_with` unwinds** (`#465`,
   `blake3-servil-core` `convenience::Hasher`): if `Hasher::update_with`
   unwinds after passing length preflight (for example, a panic in its

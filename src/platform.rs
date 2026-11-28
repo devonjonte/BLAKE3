@@ -4,10 +4,10 @@ use crate::{BLOCK_LEN, CHUNK_LEN, CVWords, IncrementCounter};
 // AArch64. Every platform hashes at least four, so the walk's arrays
 // (src/tree.rs) hold two values or more.
 #[cfg(target_arch = "x86_64")]
-pub const MAX_SIMD_DEGREE: usize = 32;
+pub(crate) const MAX_SIMD_DEGREE: usize = 32;
 #[cfg(target_arch = "aarch64")]
 // See sme2::DEGREE.
-pub const MAX_SIMD_DEGREE: usize = crate::sme2::DEGREE;
+pub(crate) const MAX_SIMD_DEGREE: usize = crate::sme2::DEGREE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -15,34 +15,11 @@ pub const MAX_SIMD_DEGREE: usize = crate::sme2::DEGREE;
 /// "not yet recorded" to [`Platform::detect`]); tools/verify's whole-call
 /// proofs start from the value `initialize` records.
 ///
-/// A Platform is permission to run its kernels' instructions, so only
-/// this crate makes one, and only after asking the CPU (`detect`,
-/// `own_core`, a turn's, and the tests' `sse41()` to `sme2()`). Each
-/// variant is `non_exhaustive`, which keeps another crate from writing
-/// one: `Platform::AVX512` there does not compile (BLAKE3 #419: with it,
-/// safe code ran AVX-512 or SME2 kernels on a CPU without them).
-///
-/// Another crate can ask which platform it was given:
-///
-/// ```
-/// use blake3_servil_core::thread_support::Platform;
-/// blake3_servil_core::initialize();
-/// #[cfg(target_arch = "x86_64")]
-/// let _ = matches!(Platform::detect(), Platform::AVX2 { .. });
-/// #[cfg(target_arch = "aarch64")]
-/// let _ = matches!(Platform::detect(), Platform::NEON { .. });
-/// ```
-///
-/// and cannot make one (the same names, so this fails for that reason):
-///
-/// ```compile_fail,E0603
-/// use blake3_servil_core::thread_support::Platform;
-/// #[cfg(target_arch = "x86_64")]
-/// let _ = Platform::AVX2;
-/// #[cfg(target_arch = "aarch64")]
-/// let _ = Platform::NEON;
-/// ```
-pub enum Platform {
+/// A Platform is permission to run its kernels' instructions, so it stays
+/// `pub(crate)` and is only constructed after asking the CPU (`detect`,
+/// `own_core`, a turn's, and the tests' `sse41()` to `sme2()`). External
+/// crates (including `blake3-servil`) cannot name or forge a `Platform` (#460).
+pub(crate) enum Platform {
     #[cfg(target_arch = "x86_64")]
     #[non_exhaustive]
     SSE41 = 3,
@@ -92,9 +69,50 @@ struct Busy(core::sync::atomic::AtomicBool);
 #[cfg(target_arch = "aarch64")]
 static SME2_BUSY: Busy = Busy(core::sync::atomic::AtomicBool::new(false));
 
+impl Platform {
+    /// True if this platform variant uses the shared SME2 unit.
+    #[inline(always)]
+    pub(crate) fn is_sme2(self) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        {
+            matches!(self, Platform::SME2)
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = self;
+            false
+        }
+    }
+}
+
 impl Sme2Turn {
+    /// Acquire a best-effort process-wide SME2 accelerator turn if this CPU
+    /// uses SME2 and no other caller currently holds it.
+    ///
+    /// This guard is advisory (not a synchronization lock): concurrent
+    /// acquirers can race on the relaxed flag, sharing a borrowed turn does
+    /// not serialize callers, and forgetting a held turn leaves subsequent
+    /// acquires falling back to per-core kernels.
     #[inline]
-    pub fn take(platform: Platform, sme2_sized: bool) -> Self {
+    pub fn acquire() -> Self {
+        Self::take(Platform::detect(), true)
+    }
+
+    /// True if this turn grants use of SME2 kernels.
+    #[inline]
+    pub fn is_sme2(&self) -> bool {
+        self.platform.is_sme2()
+    }
+
+    /// The planning lane width (`Platform::simd_degree`) of this turn's
+    /// selected platform (e.g. 128 on SME2, 32 on AVX-512, 16 on NEON).
+    #[inline]
+    pub fn simd_degree(&self) -> usize {
+        self.platform.simd_degree()
+    }
+
+    #[inline]
+    pub(crate) fn take(platform: Platform, sme2_sized: bool) -> Self {
         #[cfg(target_arch = "aarch64")]
         if sme2_sized && matches!(platform, Platform::SME2) {
             use core::sync::atomic::Ordering;
@@ -123,7 +141,7 @@ impl Sme2Turn {
     }
 
     #[inline]
-    pub fn platform(&self) -> Platform {
+    pub(crate) fn platform(&self) -> Platform {
         self.platform
     }
 }
@@ -1183,5 +1201,46 @@ mod compress_bounds_test {
         let mut cv = *IV;
         assert!(std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| p.compress_in_place(&mut cv, &block, bad, 0, 0))).is_err());
         assert!(std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| p.compress_xof(IV, &block, bad, 0, 0))).is_err());
+    }
+
+    #[test]
+    fn sme2_turn_acquire_and_contention() {
+        crate::initialize();
+        #[cfg(target_arch = "aarch64")]
+        let expected_sme2 = {
+            assert!(Platform::SME2.is_sme2(), "SME2 variant must report is_sme2");
+            assert!(!Platform::NEON.is_sme2(), "NEON variant must not report is_sme2");
+            matches!(Platform::detect(), Platform::SME2)
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        let expected_sme2 = false;
+
+        let turn = super::Sme2Turn::acquire();
+        assert_eq!(turn.simd_degree(), Platform::detect().simd_degree());
+        assert_eq!(turn.is_sme2(), expected_sme2);
+        assert_eq!(Platform::detect().is_sme2(), expected_sme2);
+        assert_eq!(crate::thread_support::has_sme2(), expected_sme2);
+        assert!(!Platform::own_core().is_sme2());
+        assert!(!super::Sme2Turn::take(Platform::own_core(), true).is_sme2());
+        // A second acquire while `turn` is held falls back off SME2, reports
+        // the core's own planning width, and leaves `turn` owning `SME2_BUSY`
+        // until `turn` drops (#460).
+        let second = super::Sme2Turn::acquire();
+        assert!(!second.is_sme2(), "contended acquire must fall back off SME2");
+        assert_eq!(second.simd_degree(), Platform::own_core().simd_degree());
+        drop(second);
+        #[cfg(target_arch = "aarch64")]
+        {
+            if expected_sme2 {
+                assert!(super::SME2_BUSY.0.load(core::sync::atomic::Ordering::Relaxed), "outer turn still held after contended drop");
+            }
+            drop(turn);
+            assert!(!super::SME2_BUSY.0.load(core::sync::atomic::Ordering::Relaxed), "outer drop releases SME2_BUSY");
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            assert!(!turn.is_sme2());
+            assert!(!crate::thread_support::has_sme2());
+        }
     }
 }

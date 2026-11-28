@@ -97,8 +97,8 @@ EXPECT_STORAGE_UAF = (Expect("panic", STORAGE_UAF_RE),)
 FAULTS = [
     (
         "a group is published done before its members are hashed",
-        "        unsafe { task.run_members(tree, platform) };\n",
-        "        self.slot.get().group_completed[group_idx].swap(epoch, Ordering::SeqCst);\n        unsafe { task.run_members(tree, platform) };\n",
+        "        unsafe { task.run_members(&tree) };\n",
+        "        self.slot.get().group_completed[group_idx].swap(epoch, Ordering::SeqCst);\n        unsafe { task.run_members(&tree) };\n",
         EXPECT_DIGEST_MISMATCH,
     ),
     (
@@ -115,8 +115,8 @@ FAULTS = [
     ),
     (
         "a room piece gives its room back before it has read it",
-        "        let ptr = unsafe { rooms.room_ptr(room_idx as usize).add(offset) };\n        let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };\n        let tree = self.tree_for(slot, custom);\n        let value = if index == 0 {\n            RoomValue::First(tree.subtree_halves_on(platform, ROOM_LEVEL, index, bytes))\n        } else if len == ROOM_LEN {\n            RoomValue::Whole(tree.subtree_cv_on(platform, ROOM_LEVEL, index, bytes))\n        } else {\n            RoomValue::Last(tree.last_cv_on(platform, index << ROOM_LEVEL, bytes))\n        };\n        // Sound: this piece's output is its worker's alone until `done`.\n        unsafe { *pnode.out.0.get() = value };\n        self.rooms.release_n(room_idx, 1);",
-        "        self.rooms.release_n(room_idx, 1);\n        let ptr = unsafe { rooms.room_ptr(room_idx as usize).add(offset) };\n        let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };\n        let tree = self.tree_for(slot, custom);\n        let value = if index == 0 {\n            RoomValue::First(tree.subtree_halves_on(platform, ROOM_LEVEL, index, bytes))\n        } else if len == ROOM_LEN {\n            RoomValue::Whole(tree.subtree_cv_on(platform, ROOM_LEVEL, index, bytes))\n        } else {\n            RoomValue::Last(tree.last_cv_on(platform, index << ROOM_LEVEL, bytes))\n        };\n        unsafe { *pnode.out.0.get() = value };",
+        "        let ptr = unsafe { rooms.room_ptr(room_idx as usize).add(offset) };\n        let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };\n        let tree = self.tree_for_worker(slot, custom, use_sme2);\n        let value = if index == 0 {\n            RoomValue::First(tree.subtree_halves(ROOM_LEVEL, index, bytes))\n        } else if len == ROOM_LEN {\n            RoomValue::Whole(tree.subtree_cv(ROOM_LEVEL, index, bytes))\n        } else {\n            RoomValue::Last(tree.last_cv(index << ROOM_LEVEL, bytes))\n        };\n        // Sound: this piece's output is its worker's alone until `done`.\n        unsafe { *pnode.out.0.get() = value };\n        self.rooms.release_n(room_idx, 1);",
+        "        self.rooms.release_n(room_idx, 1);\n        let ptr = unsafe { rooms.room_ptr(room_idx as usize).add(offset) };\n        let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };\n        let tree = self.tree_for_worker(slot, custom, use_sme2);\n        let value = if index == 0 {\n            RoomValue::First(tree.subtree_halves(ROOM_LEVEL, index, bytes))\n        } else if len == ROOM_LEN {\n            RoomValue::Whole(tree.subtree_cv(ROOM_LEVEL, index, bytes))\n        } else {\n            RoomValue::Last(tree.last_cv(index << ROOM_LEVEL, bytes))\n        };\n        unsafe { *pnode.out.0.get() = value };",
         EXPECT_DIGEST_MISMATCH,
     ),
     (
@@ -151,8 +151,8 @@ FAULTS = [
     ),
     (
         "a batch's tasks are published done before the last has hashed",
-        "                let (tasks_left_ptr, is_batch) = unsafe { &*st }.run_multi_piece(slot, piece as usize, custom, platform);",
-        "                let (tasks_left_ptr, is_batch) = unsafe { &*st }.run_multi_piece(slot, piece as usize, custom, platform);\n                if is_batch && unsafe { (&*(&*st).multi[slot].get()).pieces } >= 2 {\n                    if unsafe { (*tasks_left_ptr).fetch_sub(1, Ordering::AcqRel) } == 2 {\n                        let (waker, done_ptr, _) = unsafe { &*st }.finish_multi_slot(slot, true, custom);\n                        finished(waker, || { unsafe { (*done_ptr).swap(true, Ordering::SeqCst) }; });\n                    }\n                    return;\n                }",
+        "                let (tasks_left_ptr, is_batch) = unsafe { &*st }.run_multi_piece(slot, piece as usize, custom, use_sme2);",
+        "                let (tasks_left_ptr, is_batch) = unsafe { &*st }.run_multi_piece(slot, piece as usize, custom, use_sme2);\n                if is_batch && unsafe { (&*(&*st).multi[slot].get()).pieces } >= 2 {\n                    if unsafe { (*tasks_left_ptr).fetch_sub(1, Ordering::AcqRel) } == 2 {\n                        let (waker, done_ptr, _) = unsafe { &*st }.finish_multi_slot(slot, true, custom);\n                        finished(waker, || { unsafe { (*done_ptr).swap(true, Ordering::SeqCst) }; });\n                    }\n                    return;\n                }",
         (Expect("panic", BATCH_DIGEST_MISMATCH_RE),),
     ),
     (
@@ -163,14 +163,14 @@ FAULTS = [
     ),
     (
         "a worker reads PipeSlot from storage after publishing completion",
-        "                let (waker, completed, epoch) = unsafe { &*st }.run_group(group as usize, custom_slot, platform);\n                finished(waker, || {\n                    completed.swap(epoch, Ordering::SeqCst);\n                });",
-        "                let (_, completed, epoch) = unsafe { &*st }.run_group(group as usize, custom_slot, platform);\n                completed.swap(epoch, Ordering::SeqCst);\n                unsafe { &*st }.slot.get().waker.notify_after_seqcst();",
+        "                let (waker, completed, epoch) = unsafe { &*st }.run_group(group as usize, custom_slot, use_sme2);\n                finished(waker, || {\n                    completed.swap(epoch, Ordering::SeqCst);\n                });",
+        "                let (_, completed, epoch) = unsafe { &*st }.run_group(group as usize, custom_slot, use_sme2);\n                completed.swap(epoch, Ordering::SeqCst);\n                unsafe { &*st }.slot.get().waker.notify_after_seqcst();",
         EXPECT_STORAGE_UAF,
     ),
     (
         "a worker loads a storage atomic after publishing completion",
-        "                let (waker, done_ptr) = unsafe { &*st }.run_room_piece(pnode as usize, custom, platform);\n                finished(waker, || {\n                    // Sound: `done_ptr` points to `pieces[pnode].done` inside `*st`,\n                    // live until this `SeqCst` swap completes.\n                    unsafe { (*done_ptr).swap(true, Ordering::SeqCst) };\n                });",
-        "                let (waker, done_ptr) = unsafe { &*st }.run_room_piece(pnode as usize, custom, platform);\n                finished(waker, || {\n                    unsafe { (*done_ptr).swap(true, Ordering::SeqCst) };\n                    let _ = unsafe { (*done_ptr).load(Ordering::Acquire) };\n                });",
+        "                let (waker, done_ptr) = unsafe { &*st }.run_room_piece(pnode as usize, custom, use_sme2);\n                finished(waker, || {\n                    // Sound: `done_ptr` points to `pieces[pnode].done` inside `*st`,\n                    // live until this `SeqCst` swap completes.\n                    unsafe { (*done_ptr).swap(true, Ordering::SeqCst) };\n                });",
+        "                let (waker, done_ptr) = unsafe { &*st }.run_room_piece(pnode as usize, custom, use_sme2);\n                finished(waker, || {\n                    unsafe { (*done_ptr).swap(true, Ordering::SeqCst) };\n                    let _ = unsafe { (*done_ptr).load(Ordering::Acquire) };\n                });",
         EXPECT_STORAGE_UAF,
     ),
     (

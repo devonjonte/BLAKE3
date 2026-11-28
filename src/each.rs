@@ -34,6 +34,13 @@ use crate::{CHUNK_END, CHUNK_LEN, CHUNK_START, CVBytes, CVWords, ChunkState, Has
 /// afresh; callers that finish each message once via `finalize_each` avoid
 /// that cost.
 ///
+/// # Panics
+///
+/// Panics on an out-of-range index, on a message exceeding `2^64 - 1` bytes,
+/// or on a poisoned hasher ([after a panic](Hasher#after-a-panic)); a turn
+/// that panics part-way may leave earlier pieces incorporated and later ones
+/// not.
+///
 /// # Or the Pipeline
 ///
 /// A program with threads to give, whose messages keep arriving, has a
@@ -111,6 +118,13 @@ impl Drop for Marked<'_> {
 /// counter-zero final blocks packed from remaining hashers on Linux
 /// AVX-512/AVX2; on AArch64, staged plain messages of up to 1024 bytes via
 /// `hash_by_blocks` and counter-zero final blocks via NEON `output8`.
+///
+/// # Panics
+///
+/// Panics if `out.len() != which.len()`, an index is out of range, an index
+/// is repeated, or any named hasher was poisoned
+/// ([after a panic](Hasher#after-a-panic)). A refused call hashes nothing,
+/// leaves `out` untouched, and leaves every hasher as it was.
 ///
 /// # Key-dependent timing
 ///

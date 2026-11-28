@@ -269,9 +269,11 @@ pub use blake3_servil_core::{
 };
 
 pub(crate) use blake3_servil_core::convenience::Hasher;
+pub(crate) use blake3_servil_core::thread_support::{Sme2Turn, assert_slots, has_sme2, prepare_collection_thread};
 #[cfg(test)]
-pub(crate) use blake3_servil_core::thread_support::slot_len;
-pub(crate) use blake3_servil_core::thread_support::{MAX_SIMD_DEGREE, Platform, Sme2Turn, assert_slots, prepare_collection_thread};
+pub(crate) fn slot_len(len: usize) -> usize {
+    len.checked_next_multiple_of(BLOCK_LEN).expect("batch slot length overflow").max(BLOCK_LEN)
+}
 #[allow(unused_imports)]
 pub(crate) mod block {
     pub use blake3_servil_core::throughput::{Batch, Block};
@@ -578,6 +580,14 @@ pub mod throughput {
     /// single-threaded `update`. Shorter updates hash on the calling thread.
     /// One `Hasher` may take both calls. The program calls
     /// [`initialize_multithreaded`](crate::initialize_multithreaded) first.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`initialize_multithreaded`](crate::initialize_multithreaded)
+    /// has not been called, if the pool was invalidated by `fork()`, if the
+    /// cumulative input length exceeds `2^64 - 1` bytes, or if `hasher` was
+    /// poisoned by a prior unwinding [`Hasher::update_with`] call
+    /// ([after a panic](crate::convenience::Hasher#after-a-panic)).
     ///
     /// ```
     /// # blake3_servil::initialize_multithreaded(None);

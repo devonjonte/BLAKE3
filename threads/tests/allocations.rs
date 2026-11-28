@@ -538,7 +538,7 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
         let first = allocated(|| {
             std::hint::black_box(convenience::hash(&bytes[..len]));
         });
-        if len >= 32 * 1024 && blake3_servil_core::thread_support::Platform::detect().name() == "SME2" {
+        if len >= 32 * 1024 && blake3_servil_core::thread_support::has_sme2() {
             assert!(first <= 64 * 1024 + 4096, "first SME2 flat walk allocated {first} B");
         } else {
             assert_eq!(first, 0, "convenience::hash of {len} B");
