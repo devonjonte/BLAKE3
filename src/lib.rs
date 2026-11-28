@@ -1148,18 +1148,34 @@ pub fn initialize() {
 /// ```
 ///
 /// Retired platform/bypass items cannot be named from outside the crate:
-/// ```compile_fail
+/// ```compile_fail,E0432
 /// use blake3_servil_core::thread_support::Platform;
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0425
 /// let _ = blake3_servil_core::thread_support::MAX_SIMD_DEGREE;
 /// ```
-/// ```compile_fail
+/// ```compile_fail,E0425
 /// let _ = blake3_servil_core::thread_support::slot_len(64);
 /// ```
-/// ```compile_fail
-/// use blake3_servil_core::{Mode, throughput::TreeHasher};
+/// ```compile_fail,E0599
+/// use blake3_servil_core::throughput::TreeHasher;
 /// let _ = TreeHasher::hash_on;
+/// ```
+/// ```compile_fail,E0599
+/// use blake3_servil_core::throughput::TreeHasher;
+/// let _ = TreeHasher::hash_many_on;
+/// ```
+/// ```compile_fail,E0599
+/// use blake3_servil_core::throughput::TreeHasher;
+/// let _ = TreeHasher::subtree_cv_on;
+/// ```
+/// ```compile_fail,E0599
+/// use blake3_servil_core::throughput::TreeHasher;
+/// let _ = TreeHasher::subtree_halves_on;
+/// ```
+/// ```compile_fail,E0599
+/// use blake3_servil_core::throughput::TreeHasher;
+/// let _ = TreeHasher::last_cv_on;
 /// ```
 #[doc(hidden)]
 pub mod thread_support {

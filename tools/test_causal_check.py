@@ -198,6 +198,35 @@ class CausalCheckControls(unittest.TestCase):
                 help_out = subprocess.run(["cargo", "nextest", "run", "--help"], capture_output=True, text=True, check=True)
                 self.assertIn("--ignore-default-filter", help_out.stdout)
 
+    def test_unrecognized_nonzero_exit_is_runner_error_not_red(self):
+        for stderr in [
+            "error: failed to parse manifest at Cargo.toml\n",
+            "error: failed to get `foo` as a dependency\n",
+            "error: unexpected argument '--bogus'\n",
+            "",
+        ]:
+            proc = subprocess.CompletedProcess(["cargo"], 101, stdout="", stderr=stderr)
+            oc, ran, failed = cc.classify_rust_run(proc)
+            self.assertEqual(oc, "runner_error", f"stderr={stderr!r} got {oc}")
+            self.assertEqual((ran, failed), (0, 1))
+
+    def test_parse_mode_reads_head_commit_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            run = init_repo(root)
+            (root / "a.txt").write_text("0\n")
+            run("add", "-A")
+            run("commit", "-q", "-m", "base")
+            (root / "a.txt").write_text("1\n")
+            run("add", "-A")
+            run("commit", "-q", "-m", "earlier\n\nCausal-Mode: refactor")
+            (root / "a.txt").write_text("2\n")
+            run("add", "-A")
+            run("commit", "-q", "-m", "latest without trailer")
+            self.assertIsNone(cc.parse_mode_from_commits(root, "HEAD~2", "HEAD"))
+            run("commit", "--amend", "-q", "-m", "latest\n\nCausal-Mode: fix")
+            self.assertEqual(cc.parse_mode_from_commits(root, "HEAD~2", "HEAD"), "fix")
+
 
 if __name__ == "__main__":
     unittest.main()

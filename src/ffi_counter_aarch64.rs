@@ -213,7 +213,7 @@ pub(crate) unsafe fn call_sme2_find(template: *const u32, key: *const u32, base_
     unsafe { ffi_sme2::blake3_servil_sme2_find_w13(template, key, base_and_word, flags_and_len, mask_and_target, groups) }
 }
 
-mod ffi_sme2 {
+pub(super) mod ffi_sme2 {
     unsafe extern "C" {
         pub fn blake3_servil_sme2_counter_w4(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64) -> u64;
         pub fn blake3_servil_sme2_counter_w9(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64) -> u64;
@@ -254,7 +254,7 @@ mod ffi_sme2 {
     }
 }
 
-mod ffi_neon {
+pub(super) mod ffi_neon {
     unsafe extern "C" {
         pub fn blake3_servil_neon_p11_counter_w4(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64);
         pub fn blake3_servil_neon_p11_counter_w9(template: *const u32, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8, groups: u64);

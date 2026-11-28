@@ -492,9 +492,14 @@ mod test {
     fn test_self_test_run_checks_every_case() {
         crate::RAN.with(|r| r.set(0));
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+        crate::KERNEL_HASH_MANY_CALLS.with(|v| v.borrow_mut().clear());
         let checked = run();
         assert_eq!(CASES.len(), 6, "startup self-test must stay at the minimal 6-case table (#375)");
         assert_eq!(checked, 6, "startup self-test must run only the 6 minimal cases, not per-kernel passes (#375)");
+        assert!(
+            CASES.iter().any(|(c, _)| matches!(c, Many { count, .. } if *count >= 17)),
+            "startup self-test must include a >=17-message batch to cross 16-lane AVX-512/SME2 thresholds"
+        );
         #[cfg(target_arch = "aarch64")]
         {
             assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "unexpected SME2 turn contention in isolated self-test");
@@ -512,6 +517,7 @@ mod test {
         #[cfg(target_arch = "x86_64")]
         {
             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+            let calls = crate::KERNEL_HASH_MANY_CALLS.with(|v| v.borrow().clone());
             match Platform::detect_unchecked() {
                 Platform::AVX512 => {
                     let legacy = crate::avx512::ffi::blake3_servil_hash_many_avx512 as *const () as usize;
@@ -520,14 +526,17 @@ mod test {
                         ran.contains(&legacy) || ran.iter().any(|p| wide.contains(p)),
                         "startup self-test must exercise an AVX-512 kernel on AVX-512 hosts"
                     );
+                    assert!(calls.iter().any(|&(_, count)| count >= 16), "startup self-test must reach the 16-lane AVX-512 loop, saw {calls:?}");
                 }
                 Platform::AVX2 => {
                     let avx2 = crate::avx2::ffi::blake3_servil_hash_many_avx2 as *const () as usize;
                     assert!(ran.contains(&avx2), "startup self-test must exercise AVX2 on AVX2 hosts");
+                    assert!(calls.iter().any(|&(_, count)| count >= 8), "startup self-test must reach the 8-lane AVX2 loop, saw {calls:?}");
                 }
                 Platform::SSE41 => {
                     let sse41 = crate::sse41::ffi::blake3_servil_hash_many_sse41 as *const () as usize;
                     assert!(ran.contains(&sse41), "startup self-test must exercise SSE4.1 on SSE4.1 hosts");
+                    assert!(calls.iter().any(|&(_, count)| count >= 4), "startup self-test must reach the 4-lane SSE4.1 loop, saw {calls:?}");
                 }
             }
         }
@@ -667,13 +676,15 @@ mod test {
         }
         let _reset = Reset;
         crate::sme2::PLANTED_SME2_DECLINE.store(true, Relaxed);
-        let (declined_plat, declined_checked) = run_checks();
+        let declined_checked = run();
         assert_eq!(declined_checked, CASES.len());
-        assert_eq!(declined_plat, Platform::NEON, "declined SME2 startup must downgrade to verified NEON");
+        assert_eq!(Platform::detect(), Platform::NEON, "declined SME2 startup must publish verified NEON");
+        assert!(!crate::thread_support::has_sme2(), "has_sme2() must be false after declined SME2 startup");
         crate::sme2::PLANTED_SME2_DECLINE.store(false, Relaxed);
-        let (ok_plat, ok_checked) = run_checks();
+        let ok_checked = run();
         assert_eq!(ok_checked, CASES.len());
-        assert_eq!(ok_plat, Platform::SME2, "accepted SME2 startup must publish SME2");
+        assert_eq!(Platform::detect(), Platform::SME2, "accepted SME2 startup must publish SME2");
+        assert!(crate::thread_support::has_sme2(), "has_sme2() must be true after accepted SME2 startup");
     }
 
     /// EXPECTED is official BLAKE3's answer for every case. On a

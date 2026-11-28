@@ -177,7 +177,7 @@ pub(super) fn find_counter_groups(
     off
 }
 
-mod ffi_x86 {
+pub(super) mod ffi_x86 {
     unsafe extern "C" {
         pub fn blake3_servil_avx512_counter_w4(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);
         pub fn blake3_servil_avx512_counter_w9(template: *const u32, groups: u64, key: *const u32, base_and_word: u64, flags_and_len: u64, out: *mut u8);

@@ -23,9 +23,8 @@ blake3 = { version = "=1.8.7", default-features = false, features = ["std"] }
 # tests/shuttle_*.rs: the pool's handshakes under a model checker (pinned and line-by-line audited).
 shuttle = { version = "=0.8.1", default-features = false }
 
-# The profiles the root's crate has, for this crate's own builds (a crate
-# outside a workspace reads its own): tests optimized with their checks on,
-# and tools/mutants/check.py's incremental release build.
+# The test profile the root crate uses (a crate outside a workspace reads its
+# own): tests optimized with debug assertions and overflow checks on.
 [profile.test]
 opt-level = 3
 codegen-units = 16
@@ -33,10 +32,6 @@ incremental = false
 debug = false
 debug-assertions = true
 overflow-checks = true
-
-[profile.mutants]
-inherits = "release"
-incremental = true
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -151,11 +151,14 @@ pub(super) struct FindHitCtx<'a> {
     pub(super) blen_u8: u8,
     pub(super) key: &'a CVWords,
     pub(super) root_flags: u8,
+    pub(super) mask: u32,
+    pub(super) target: u32,
     pub(super) platform: Platform,
 }
 
 /// Record every matching lane in `hit_mask` (ascending lane order) into
-/// `matches[*found..]`, computing each matching counter's full 32-byte digest.
+/// `matches[*found..]`, computing each matching counter's full 32-byte digest
+/// and verifying the predicate fail-stop before recording.
 pub(super) fn record_find_hits(
     base_off: u64,
     mut hit_mask: u64,
@@ -172,6 +175,7 @@ pub(super) fn record_find_hits(
         block[ctx.cw_off..ctx.cw_off + 4].copy_from_slice(&ctr.to_le_bytes());
         let mut cv = *ctx.key;
         ctx.platform.compress_in_place(&mut cv, block, ctx.blen_u8, 0, ctx.root_flags);
+        assert_eq!(cv[0] & ctx.mask, ctx.target, "find_counter_range kernel hit disagreed with serial digest");
         matches[*found] = (ctr, crate::hasher::le_bytes(&cv));
         *found += 1;
     }
@@ -217,7 +221,8 @@ pub(crate) fn find_counter_range_on(
     let tmpl_words = words_from_block(&block);
 
     const ROOT_BLOCK_FLAGS: u8 = CHUNK_START + CHUNK_END + ROOT;
-    let ctx = FindHitCtx { counter_word, cw_off: counter_word * 4, blen_u8: template.len_u8(), key, root_flags: flags + ROOT_BLOCK_FLAGS, platform };
+    let ctx =
+        FindHitCtx { counter_word, cw_off: counter_word * 4, blen_u8: template.len_u8(), key, root_flags: flags + ROOT_BLOCK_FLAGS, mask, target, platform };
 
     let mut found = 0usize;
     let off = arch::find_counter_groups(&tmpl_words, &ctx, start, count, mask, target, &mut block, matches, &mut found);
@@ -365,10 +370,28 @@ mod tests {
         let ctx = "blake3-servil find-counter test";
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)] {
             for tree in [TreeHasher::new(mode), TreeHasher::new(mode).on_this_core()] {
-                for &(len, cw) in &[(4usize, 0usize), (16, 3), (20, 4), (36, 8), (40, 9), (52, 12), (56, 13), (64, 15)] {
+                for &(len, cw) in &[
+                    (4usize, 0usize),
+                    (16, 3),
+                    (17, 3),
+                    (19, 3),
+                    (20, 4),
+                    (36, 8),
+                    (37, 8),
+                    (39, 8),
+                    (40, 9),
+                    (52, 12),
+                    (53, 12),
+                    (55, 12),
+                    (56, 13),
+                    (64, 15),
+                ] {
                     let mut tmpl = std::vec![0u8; len];
                     for (j, b) in tmpl.iter_mut().enumerate() {
-                        *b = ((j.wrapping_mul(53).wrapping_add(len)) ^ 0x3e).to_le_bytes()[0];
+                        // Ensure every byte — especially tail bytes just past
+                        // each tier boundary (17..19, 37..39, 53..55) — is nonzero.
+                        let v = ((j.wrapping_mul(53).wrapping_add(len)) ^ 0x3e).to_le_bytes()[0];
+                        *b = if v == 0 { 0x5a } else { v };
                     }
                     let start = u32::MAX - 17;
                     let count = 95usize;
@@ -438,7 +461,16 @@ mod tests {
             let mut block = [0u8; BLOCK_LEN];
             block[..36].copy_from_slice(&tmpl);
             let words = words_from_block(&block);
-            let ctx = FindHitCtx { counter_word: 8, cw_off: 32, blen_u8: 36, key: &crate::IV, root_flags: CHUNK_START + CHUNK_END + ROOT, platform: avx2 };
+            let ctx = FindHitCtx {
+                counter_word: 8,
+                cw_off: 32,
+                blen_u8: 36,
+                key: &crate::IV,
+                root_flags: CHUNK_START + CHUNK_END + ROOT,
+                mask: u32::MAX,
+                target: miss_t,
+                platform: avx2,
+            };
             let mut found = 0usize;
             assert_eq!(arch::find_counter_groups(&words, &ctx, start, 35, u32::MAX, miss_t, &mut block, &mut got, &mut found), 32);
             assert_eq!(found, 0);
@@ -459,7 +491,16 @@ mod tests {
             let mut block = [0u8; BLOCK_LEN];
             block[..36].copy_from_slice(&tmpl);
             let words = words_from_block(&block);
-            let ctx = FindHitCtx { counter_word: 8, cw_off: 32, blen_u8: 36, key: &crate::IV, root_flags: CHUNK_START + CHUNK_END + ROOT, platform: neon };
+            let ctx = FindHitCtx {
+                counter_word: 8,
+                cw_off: 32,
+                blen_u8: 36,
+                key: &crate::IV,
+                root_flags: CHUNK_START + CHUNK_END + ROOT,
+                mask: u32::MAX,
+                target: miss_t,
+                platform: neon,
+            };
             let mut got = [(0u32, [0u8; OUT_LEN]); 1];
             let mut found = 0usize;
             assert_eq!(arch::find_counter_groups(&words, &ctx, start, 35, u32::MAX, miss_t, &mut block, &mut got, &mut found), 33);
@@ -526,30 +567,70 @@ mod tests {
             Platform::SSE41 { .. } => return,
         };
 
-        for &(len, cw) in &[(16usize, 3usize), (36, 8), (52, 12), (64, 15)] {
-            let entry_counter: usize = match platform {
+        // Independent literal symbol table (never calling the production
+        // `arch::*_kernel` selector under test) across every tier boundary.
+        for &(len, cw) in &[(16usize, 3usize), (17, 3), (36, 8), (37, 8), (52, 12), (53, 12), (64, 15)] {
+            let (entry_counter, entry_find): (usize, usize) = match (platform, len) {
                 #[cfg(target_arch = "aarch64")]
-                Platform::SME2 { .. } => arch::sme2_counter_kernel(len as u8) as *const () as usize,
+                (Platform::SME2 { .. }, 16) => {
+                    (arch::ffi_sme2::blake3_servil_sme2_counter_w4 as *const () as usize, arch::ffi_sme2::blake3_servil_sme2_find_w4 as *const () as usize)
+                }
                 #[cfg(target_arch = "aarch64")]
-                Platform::NEON { .. } => arch::neon_counter_kernel(len as u8) as *const () as usize,
-                #[cfg(target_arch = "x86_64")]
-                Platform::AVX512 { .. } => arch::avx512_counter_kernel(len as u8) as *const () as usize,
-                #[cfg(target_arch = "x86_64")]
-                Platform::AVX2 { .. } => arch::avx2_counter_kernel(len as u8) as *const () as usize,
-                #[cfg(target_arch = "x86_64")]
-                Platform::SSE41 { .. } => unreachable!(),
-            };
-            let entry_find: usize = match platform {
+                (Platform::SME2 { .. }, 17 | 36) => {
+                    (arch::ffi_sme2::blake3_servil_sme2_counter_w9 as *const () as usize, arch::ffi_sme2::blake3_servil_sme2_find_w9 as *const () as usize)
+                }
                 #[cfg(target_arch = "aarch64")]
-                Platform::SME2 { .. } => arch::sme2_find_kernel(len as u8) as *const () as usize,
+                (Platform::SME2 { .. }, 37 | 52) => {
+                    (arch::ffi_sme2::blake3_servil_sme2_counter_w13 as *const () as usize, arch::ffi_sme2::blake3_servil_sme2_find_w13 as *const () as usize)
+                }
                 #[cfg(target_arch = "aarch64")]
-                Platform::NEON { .. } => arch::neon_find_kernel(len as u8) as *const () as usize,
+                (Platform::SME2 { .. }, 53 | 64) => {
+                    (arch::ffi_sme2::blake3_servil_sme2_counter_w16 as *const () as usize, arch::ffi_sme2::blake3_servil_sme2_find_w16 as *const () as usize)
+                }
+                #[cfg(target_arch = "aarch64")]
+                (Platform::NEON { .. }, 16) => (
+                    arch::ffi_neon::blake3_servil_neon_p11_counter_w4 as *const () as usize,
+                    arch::ffi_neon::blake3_servil_neon_p11_find_w4 as *const () as usize,
+                ),
+                #[cfg(target_arch = "aarch64")]
+                (Platform::NEON { .. }, 17 | 36) => (
+                    arch::ffi_neon::blake3_servil_neon_p11_counter_w9 as *const () as usize,
+                    arch::ffi_neon::blake3_servil_neon_p11_find_w9 as *const () as usize,
+                ),
+                #[cfg(target_arch = "aarch64")]
+                (Platform::NEON { .. }, 37 | 52 | 53 | 64) => (
+                    arch::ffi_neon::blake3_servil_neon_p11_counter_w16 as *const () as usize,
+                    arch::ffi_neon::blake3_servil_neon_p11_find_w16 as *const () as usize,
+                ),
                 #[cfg(target_arch = "x86_64")]
-                Platform::AVX512 { .. } => arch::avx512_find_kernel(len as u8) as *const () as usize,
+                (Platform::AVX512 { .. }, 16) => {
+                    (arch::ffi_x86::blake3_servil_avx512_counter_w4 as *const () as usize, arch::ffi_x86::blake3_servil_avx512_find_w4 as *const () as usize)
+                }
                 #[cfg(target_arch = "x86_64")]
-                Platform::AVX2 { .. } => arch::avx2_find_kernel(len as u8) as *const () as usize,
+                (Platform::AVX512 { .. }, 17 | 36) => {
+                    (arch::ffi_x86::blake3_servil_avx512_counter_w9 as *const () as usize, arch::ffi_x86::blake3_servil_avx512_find_w9 as *const () as usize)
+                }
                 #[cfg(target_arch = "x86_64")]
-                Platform::SSE41 { .. } => unreachable!(),
+                (Platform::AVX512 { .. }, 37 | 52) => {
+                    (arch::ffi_x86::blake3_servil_avx512_counter_w13 as *const () as usize, arch::ffi_x86::blake3_servil_avx512_find_w13 as *const () as usize)
+                }
+                #[cfg(target_arch = "x86_64")]
+                (Platform::AVX512 { .. }, 53 | 64) => {
+                    (arch::ffi_x86::blake3_servil_avx512_counter_w16 as *const () as usize, arch::ffi_x86::blake3_servil_avx512_find_w16 as *const () as usize)
+                }
+                #[cfg(target_arch = "x86_64")]
+                (Platform::AVX2 { .. }, 16) => {
+                    (arch::ffi_x86::blake3_servil_avx2_counter_w4 as *const () as usize, arch::ffi_x86::blake3_servil_avx2_find_w4 as *const () as usize)
+                }
+                #[cfg(target_arch = "x86_64")]
+                (Platform::AVX2 { .. }, 17 | 36) => {
+                    (arch::ffi_x86::blake3_servil_avx2_counter_w9 as *const () as usize, arch::ffi_x86::blake3_servil_avx2_find_w9 as *const () as usize)
+                }
+                #[cfg(target_arch = "x86_64")]
+                (Platform::AVX2 { .. }, 37 | 52 | 53 | 64) => {
+                    (arch::ffi_x86::blake3_servil_avx2_counter_w16 as *const () as usize, arch::ffi_x86::blake3_servil_avx2_find_w16 as *const () as usize)
+                }
+                _ => unreachable!(),
             };
 
             let tmpl = std::vec![0x3cu8; len];

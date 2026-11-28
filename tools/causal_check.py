@@ -382,7 +382,9 @@ def touched_new_lines(hunks):
 
 
 def parse_mode_from_commits(repo, base, head):
-    msg = git(repo, "log", "--format=%B", f"{base}..{head}").stdout
+    """Read `Causal-Mode:` from the HEAD commit being checked (not an older
+    ancestor in a multi-commit range)."""
+    msg = git(repo, "log", "-1", "--format=%B", head).stdout
     matches = CAUSAL_TRAILER_RE.findall(msg)
     return matches[-1].lower() if matches else None
 
@@ -391,8 +393,12 @@ def has_nextest():
     return subprocess.run(["cargo", "nextest", "--version"], capture_output=True).returncode == 0
 
 
+RUN_TIMEOUT_SECS = 300
+
+
 def classify_rust_run(proc):
-    """Distinguish clean pass, runtime test failure (RED), and compile error."""
+    """Distinguish clean pass, runtime test failure (RED), compile error,
+    zero-tests, and unrecognized runner/environment errors (never counted as RED)."""
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     # Nextest summary
     m_nx = NEXTEST_SUMMARY_RE.findall(combined)
@@ -420,7 +426,9 @@ def classify_rust_run(proc):
             return "zero_tests", 0, 0
     if proc.returncode != 0 and ("error[E" in combined or "could not compile" in combined):
         return "compile_error", 0, 0
-    return ("green" if proc.returncode == 0 else "red_runtime"), 0, (0 if proc.returncode == 0 else 1)
+    if proc.returncode == 0:
+        return "green", 0, 0
+    return "runner_error", 0, 1
 
 
 def run_targets(workdir, split, target_dir, use_nextest):
@@ -447,7 +455,7 @@ def run_targets(workdir, split, target_dir, use_nextest):
             cmd = ["cargo", "nextest", "run", "--no-fail-fast", "--ignore-default-filter", "-E", expr]
         else:
             cmd = ["cargo", "test", "--no-fail-fast", "--", *names]
-        proc = subprocess.run(cmd, cwd=crate_dir, env=env, capture_output=True, text=True)
+        proc = subprocess.run(cmd, cwd=crate_dir, env=env, capture_output=True, text=True, timeout=RUN_TIMEOUT_SECS)
         oc, ran, failed = classify_rust_run(proc)
         outcomes.append(oc)
         total_ran += ran
@@ -465,7 +473,7 @@ def run_targets(workdir, split, target_dir, use_nextest):
         if not (crate_dir / "Cargo.toml").exists():
             continue
         cmd = ["cargo", "test", "--doc", "--all-features"]
-        proc = subprocess.run(cmd, cwd=crate_dir, env=env, capture_output=True, text=True)
+        proc = subprocess.run(cmd, cwd=crate_dir, env=env, capture_output=True, text=True, timeout=RUN_TIMEOUT_SECS)
         oc, ran, failed = classify_rust_run(proc)
         outcomes.append(oc)
         total_ran += ran
@@ -483,7 +491,7 @@ def run_targets(workdir, split, target_dir, use_nextest):
         extra_pp = os.pathsep.join([str(full.parent), str(Path(workdir) / "tools")])
         py_env["PYTHONPATH"] = extra_pp + (os.pathsep + py_env["PYTHONPATH"] if py_env.get("PYTHONPATH") else "")
         cmd = [sys.executable, "-m", "unittest", str(full.name)]
-        proc = subprocess.run(cmd, cwd=full.parent, env=py_env, capture_output=True, text=True)
+        proc = subprocess.run(cmd, cwd=full.parent, env=py_env, capture_output=True, text=True, timeout=RUN_TIMEOUT_SECS)
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
         m = re.search(r"Ran (\d+) tests?", combined)
         ran = int(m.group(1)) if m else 0
@@ -494,7 +502,7 @@ def run_targets(workdir, split, target_dir, use_nextest):
         elif ran > 0:
             oc, failed = "red_runtime", 1
         else:
-            oc, failed = "red_runtime", 1
+            oc, failed = "runner_error", 1
         outcomes.append(oc)
         total_ran += ran
         total_failed += failed
@@ -502,7 +510,9 @@ def run_targets(workdir, split, target_dir, use_nextest):
 
     if not outcomes:
         return {"outcome": "zero_tests", "ran": 0, "failed": 0, "details": details}
-    if "red_runtime" in outcomes:
+    if "runner_error" in outcomes:
+        agg = "runner_error"
+    elif "red_runtime" in outcomes:
         agg = "red_runtime"
     elif "compile_error" in outcomes:
         agg = "compile_error"
@@ -626,6 +636,9 @@ def evaluate(repo, base_ref, head_ref, mode_arg="auto", no_run=False, target_dir
         else:
             result["ok"] = False
             result["verdict"] = f"fail ({mode}): no causal witness — all {base_run['ran']} affected test(s) already PASSED on BASE (strengthen tests or declare Causal-Mode: refactor|perf)"
+    elif bo == "runner_error":
+        result["ok"] = False
+        result["verdict"] = "fail: runner/environment error on BASE (unrecognized non-zero exit is never counted as RED)"
     else:
         result["ok"] = False
         result["verdict"] = f"fail: 0 affected tests ran on BASE ({bo})"

@@ -4744,6 +4744,17 @@ mod test {
                     p.storage().slot_done[0].store(false, Ordering::SeqCst);
                     drop(p);
                 }
+                "pipeline_piece" => {
+                    let p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
+                    p.storage().pieces[0].done.store(false, Ordering::SeqCst);
+                    drop(p);
+                }
+                "pipeline_batch" => {
+                    let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
+                    p.slots[0].kind = SlotKind::WaitBatch { group: NONE, epoch: 0 };
+                    p.storage().slot_done[0].store(false, Ordering::SeqCst);
+                    drop(p);
+                }
                 "abort_on_unwind" => {
                     crate::lanes::drop_abort_on_unwind_for_test();
                 }
@@ -4849,6 +4860,8 @@ mod test {
             ("waker_panics", "this waker panics"),
             ("pipeline", "Pipeline dropped while worker tasks are still in flight"),
             ("pipeline_multi", "Pipeline dropped while worker tasks are still in flight"),
+            ("pipeline_piece", "Pipeline dropped while worker tasks are still in flight"),
+            ("pipeline_batch", "Pipeline dropped while worker tasks are still in flight"),
             ("abort_on_unwind", ""),
             ("worker_start", "BLAKE3: start a worker thread"),
             ("worker_start_stderr_full", ""),

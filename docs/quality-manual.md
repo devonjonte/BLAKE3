@@ -112,12 +112,14 @@ coverage; the tests also check calls into them and the other platforms.
   counts): a test that replaces another reaches every branch side the old
   one reached: a replacement test must reach every branch side the old
   one reached, at a fraction of the inputs.
-- *Mutation testing* (`cargo mutants`): it plants the likely future bug
-  (`<` for `<=`, a constant or an operand off by one, a condition
-  inverted) one at a time and requires a test to fail. A mutant every test
-  survives is one of three things: a missing case (the test gains it), a
-  change between equally correct paths (a speed threshold, listed as
-  such), or code that does nothing (removed).
+- *Causal Testing* (`tools/causal_check.py` + cross-family Rule 2 semantic
+  fault planting): splits each commit's tests from its production code to
+  verify that fixes and behavioral changes turn new/modified tests from
+  red on `BASE` to green on `HEAD` (while new-API commits rely on Rule 2
+  semantic fault planting, where an independent reviewer plants realistic
+  faults into `HEAD` and verifies that the tests kill them). This replaced
+  the retired per-landing `tools/mutants/` workflow (see
+  [Servil Software Factory Manual — Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
 
 **Contracts and hangs.** Types enforce preconditions first. Ordinary
 contract checks use `debug_assert!` (every shipped `debug_assert!` carries
@@ -148,78 +150,12 @@ costs one comparison per pass.
 A panic on a pool worker ends the process. Otherwise, the caller waiting
 for that worker's piece could wait forever.
 
-Some mutants still hang: no test fails, and the clock stops the test.
-The mutation check records them separately, each with its reason, in
-`tools/mutants/timeouts-<arch>.txt`. Changed-line checks execute affected
-places; ordinary whole runs skip names whose every place is a classified
-hang. `--all-hangs` revisits them, and `--write` obtains current outcomes
-before rewriting their rows.
-
-The mutants profile uses the release configuration. A mutant caught only
-by a debug assertion or an overflow check counts as uncaught. Release
-users get no such check.
-
-**Which tests do the catching, at what cost.** The tests run under
-cargo-nextest, each in its own process; the mutants profile's per-test
-deadline in `.config/nextest.toml` stops a hang. A change's run stops a
-mutant's tests at the first that fails. A full map run (`--whole --map`)
-runs every test on every mutant and records
-each test's outcome and time at each mutant's place, and on the
-unmutated tree (`tmp/mutants-last/map/tests.tsv`). From the map it
-weighs the tests by cost: the cheapest set that still catches every
-caught mutant (each step takes the test with the most uncaught mutants
-per millisecond, so small tests come first), the tests outside it (each
-a big test whose catches cheaper ones make), and the mutants only an
-expensive test catches (each a small test worth writing). A failure
-that names the startup self-test is the self-test's catch, whichever
-test it ran in. The weighing guides
-judgment: a test's worth can go beyond the mutants it catches (a
-contract's `should_panic`, a hang, a shape no mutant models).
-
-**What mutation testing finds.** A mutant whose build is byte for byte
-the unmutated one, every test binary alike, cannot change what runs:
-the check compares each binary's loaded bytes (`code_hash.py`), decides
-it without a test, and lists it as "same code". That covers code for
-another architecture and changes the optimizer erases. A survivor
-whose tested build differs gets a second look (`release_same.py`): a
-release build with the lines the mutant deletes left blank, since a
-deleted line moves every later panic's location in the binary, and the
-tested builds' incremental optimization keeps code a release build
-drops. Hashing alike there, it is same code too. Every other
-mutant a test survives is
-listed with its reason in `tools/mutants/known-aarch64.txt` (the crate
-with the pool has its own lists, in `tools/mutants/threads/`): code for
-another machine (x86, a CPU without SME2 or the SHA-3 extension, one
-CPU), a choice between equally correct paths (what to prefetch, a speed
-threshold, how work is cut among threads, how long an idle worker
-spins), or an equivalent change (`|` made `^` on flag bits that never
-overlap). One group stays open: the thread pool's scheduling under
-interleavings the ordinary tests leave to chance. Shuttle checks the
-finish, park and waker handshakes, not all the pool's scheduling. The
-assembly kernels are the proofs'.
-
-A mutant that changes only speed is work to finish (Zooko, November 3;
-BLAKE3 #219). Either a test catches it at once and the same way on every
-machine, counting the work it changes (reads, ring bytes, entries,
-tasks, bytes prefetched, threads woken) with no clock, or its code goes,
-once the regression check reads level without it. Where the caller's
-own state doesn't show the work, a counter that exists only in test
-builds counts it on the caller's thread. A mutant that changes nothing
-this machine runs stays listed with its reason. Code whose benefit the check
-cannot see earns a measurement the check makes, or goes: a benefit
-nobody can measure is not worth the code's ongoing cost (Zooko,
-November 3). A deletion is tried first where its benefit is in doubt, and
-the check on every target machine decides.
-
-`tools/mutants/check.py` reruns every mutant, reruns alone any whose
-outcome differs from the list (so a test that fails by chance, under
-load, decides nothing), and fails on a survivor not listed, a listed one
-now caught, a listed one without a reason, or a test the list names as
-missing: the whole run (`--whole`), once per stable release. A change's
-check, the default, tests only the mutants in the lines the change
-makes, in about a minute (BLAKE3 #257). What it gives up waits for the
-next whole run: a changed test's effect on other code's mutants, and a
-listed survivor now caught.
+**Speed-path dispatch tests.** Where two code paths produce identical
+digests (a SIMD width threshold, a tier selector, a short-circuit), output
+equality alone cannot catch a broken selector. Unit tests use `#[cfg(test)]`
+dispatch/work counters (`RAN_ENTRIES`, `KERNEL_HASH_MANY_CALLS`, lifecycle
+counts) with independent literal oracles to verify that each threshold
+reaches its intended kernel without relying on wall-clock timers.
 
 **What the suites cover.** Branch coverage runs over the default and
 one-CPU builds. Most uncovered sides are the branches of
