@@ -679,7 +679,7 @@ mod test {
     /// call expands inside its `#[test]` body without adding non-test code.
     macro_rules! under_emulator {
         () => {{
-            std::env::var_os("BLAKE3_EMULATED").is_some() || {
+            std::env::var_os("BLAKE3_EMULATED").is_some_and(|v| !v.is_empty() && v != "0") || {
                 let var = if cfg!(target_arch = "x86_64") {
                     Some("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER")
                 } else if cfg!(target_arch = "aarch64") {

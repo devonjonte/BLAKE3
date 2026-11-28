@@ -5,6 +5,17 @@ figure names its machine.
 
 ## Breaking changes and migration
 
+- **`Hasher` is poisoned fail-stop if `update_with` unwinds** (`#465`,
+  `blake3-servil-core` `convenience::Hasher`): if `Hasher::update_with`
+  unwinds after passing length preflight (for example, a panic in its
+  `halves` callback or rejection of returned chaining value positions),
+  the `Hasher` is poisoned so every subsequent hashing operation (`update`,
+  `update_with`, `update_reader`, `Write::write`, `finalize`,
+  `finalize_xof`, `update_each`, `finalize_each`) panics instead of
+  silently hashing truncated bytes. `finalize_each` now refuses a poisoned
+  `Hasher` rather than resetting it (clones propagate the poisoned state;
+  `clone_from` from a healthy source replaces it).
+
 - **Test-only `Platform::{sse41,avx2,avx512,neon,sme2}` constructors gated under
   `#[cfg(test)]`** (`blake3-servil-core` `#[doc(hidden)] thread_support::Platform`):
   these test-only per-ISA selectors are no longer exposed in production builds;

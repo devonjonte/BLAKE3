@@ -659,6 +659,21 @@ impl ChunkState {
         self.chunk_counter = counter;
     }
 
+    /// Saturate the chunk counter and in-chunk byte offset to `2^64 - 1`
+    /// bytes, a legal `ChunkState` for a maximum-length message, so any
+    /// subsequent non-empty update enters `gather_part`'s existing cold
+    /// overflow branch with zero extra hot-path checks (#465).
+    #[cold]
+    pub(crate) fn saturate_count(&mut self) {
+        const MAX_CHUNK_COUNTER: u64 = (1u64 << 54) - 1;
+        const MAX_BLOCKS_COMPRESSED: u8 = 15;
+        const MAX_BUF_LEN: u8 = 63;
+        const _: () = assert!(MAX_CHUNK_COUNTER * CHUNK_LEN as u64 + MAX_BLOCKS_COMPRESSED as u64 * BLOCK_LEN as u64 + MAX_BUF_LEN as u64 == u64::MAX);
+        self.chunk_counter = MAX_CHUNK_COUNTER;
+        self.blocks_compressed = MAX_BLOCKS_COMPRESSED;
+        self.buf_len = MAX_BUF_LEN;
+    }
+
     /// The bytes so far.
     pub fn count(&self) -> usize {
         BLOCK_LEN * self.blocks_compressed as usize + self.buf_len as usize

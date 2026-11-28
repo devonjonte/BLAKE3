@@ -5910,6 +5910,50 @@ mod test {
         );
     }
 
+    /// Pure aggregate deadline selector for
+    /// [`forked_child_stops_in_acquire_free_group_and_alloc_piece_node`]:
+    /// `-P mutants` and `-P mutants-map` always get 8 s (well below nextest's
+    /// 15 s / 30 s mutants clocks even if `BLAKE3_EMULATED` is inherited),
+    /// `-P emulated` or an active emulator (`BLAKE3_EMULATED` non-empty and
+    /// non-zero, or Cargo's SDE/QEMU target runner) gets 30 s, and native runs
+    /// get 8 s (#557, #591, #592).
+    fn fork_wait_limit_secs(profile: Option<&std::ffi::OsStr>, emulated_env: Option<&std::ffi::OsStr>, runner_env: Option<&std::ffi::OsStr>) -> u64 {
+        if profile.and_then(|p| p.to_str()).is_some_and(|p| p.starts_with("mutants")) {
+            8
+        } else if profile == Some(std::ffi::OsStr::new("emulated"))
+            || emulated_env.is_some_and(|v| !v.is_empty() && v != "0")
+            || runner_env.is_some_and(|v| {
+                let s = v.to_string_lossy();
+                let exe = s.split_whitespace().next().unwrap_or("");
+                let name = std::path::Path::new(exe).file_name().and_then(|n| n.to_str()).unwrap_or("");
+                matches!(name, "sde" | "sde64") || name.starts_with("qemu-")
+            })
+        {
+            30
+        } else {
+            8
+        }
+    }
+
+    #[test]
+    fn fork_wait_limit_secs_precedence_and_emulators() {
+        use std::ffi::OsStr;
+        let s = OsStr::new;
+        // Native runs default to 8 s.
+        assert_eq!(fork_wait_limit_secs(None, None, None), 8);
+        assert_eq!(fork_wait_limit_secs(Some(s("default")), Some(s("")), None), 8);
+        assert_eq!(fork_wait_limit_secs(Some(s("default")), Some(s("0")), Some(s("valgrind --tool=memcheck"))), 8);
+        // Emulated profile, non-zero BLAKE3_EMULATED, or SDE/QEMU runner selects 30 s.
+        assert_eq!(fork_wait_limit_secs(Some(s("emulated")), None, None), 30);
+        assert_eq!(fork_wait_limit_secs(None, Some(s("1")), None), 30);
+        assert_eq!(fork_wait_limit_secs(None, None, Some(s("/opt/intel/sde64 -spr --"))), 30);
+        assert_eq!(fork_wait_limit_secs(None, None, Some(s("sde --"))), 30);
+        assert_eq!(fork_wait_limit_secs(None, None, Some(s("/usr/bin/qemu-aarch64"))), 30);
+        // Any `mutants*` profile always wins over inherited emulator variables.
+        assert_eq!(fork_wait_limit_secs(Some(s("mutants")), Some(s("1")), Some(s("sde64 --"))), 8);
+        assert_eq!(fork_wait_limit_secs(Some(s("mutants-map")), Some(s("1")), Some(s("qemu-aarch64"))), 8);
+    }
+
     /// Forked children entering `acquire_free_group` or `alloc_piece_node`
     /// while waiting on work must stop via `lanes::require()` instead of
     /// spinning forever (#465).
@@ -5960,36 +6004,17 @@ mod test {
         }
         let exe = std::env::current_exe().unwrap();
         let tmp = crate::lanes::TempDir::new("fork-wait");
-        // Single aggregate parent-supervised deadline across both child cases:
-        // `-P mutants` always gets 8 s (well below nextest's 15 s mutants
-        // timeout even if `BLAKE3_EMULATED` is inherited), `-P emulated` or
-        // an active emulator (`BLAKE3_EMULATED` non-empty/non-zero or Cargo's
-        // SDE/QEMU runner) gets 30 s, and native runs get 8 s (#557, #591).
         let profile = std::env::var_os("NEXTEST_PROFILE");
-        let limit_secs = if profile.as_deref() == Some(std::ffi::OsStr::new("mutants")) {
-            8
-        } else if profile.as_deref() == Some(std::ffi::OsStr::new("emulated"))
-            || std::env::var_os("BLAKE3_EMULATED").is_some_and(|v| !v.is_empty() && v != "0")
-            || {
-                let var = if cfg!(target_arch = "x86_64") {
-                    Some("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER")
-                } else if cfg!(target_arch = "aarch64") {
-                    Some("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER")
-                } else {
-                    None
-                };
-                var.and_then(std::env::var_os).is_some_and(|v| {
-                    let s = v.to_string_lossy();
-                    let exe = s.split_whitespace().next().unwrap_or("");
-                    let name = std::path::Path::new(exe).file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    matches!(name, "sde" | "sde64") || name.starts_with("qemu-")
-                })
-            }
-        {
-            30
+        let emulated = std::env::var_os("BLAKE3_EMULATED");
+        let runner_var = if cfg!(target_arch = "x86_64") {
+            Some("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER")
+        } else if cfg!(target_arch = "aarch64") {
+            Some("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER")
         } else {
-            8
+            None
         };
+        let runner = runner_var.and_then(std::env::var_os);
+        let limit_secs = fork_wait_limit_secs(profile.as_deref(), emulated.as_deref(), runner.as_deref());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(limit_secs);
         for case in ["group", "piece"] {
             // Redirect stdout and stderr to exclusively created temporary files
@@ -6020,7 +6045,10 @@ mod test {
             };
             let stdout = std::fs::read_to_string(&out_path).unwrap_or_default();
             let stderr = std::fs::read_to_string(&err_path).unwrap_or_default();
-            assert!(!timed_out, "fork wait case {case} hung (killed by parent deadline)\nstdout:\n{stdout}\nstderr:\n{stderr}");
+            assert!(
+                !timed_out,
+                "fork wait exceeded aggregate {limit_secs} s parent deadline while waiting on case {case}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
             assert!(status.success() && stdout.contains("1 passed"), "fork wait case {case} failed: status={status:?}\nstdout:\n{stdout}\nstderr:\n{stderr}");
         }
     }
