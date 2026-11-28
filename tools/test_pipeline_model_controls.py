@@ -774,6 +774,62 @@ class Controls(unittest.TestCase):
         )
         self.assertFalse(controls.matches_expected(fail_msg, batch_fault_expected))
 
+        # Tighter deadlock & allocator checks (#591): reject non-runtime Shuttle
+        # paths, empty task lists, fake panic paths inside single- or multi-line
+        # thread names, truncated headers, bare "Aborted" without a Cargo signal
+        # record, and mixed SIGABRT + SIGKILL signal records.
+        for fake_deadlock in (
+            "thread 't' panicked at /example/toy-shuttle-model/src/foo.rs:2:2:\ndeadlock! blocked tasks: [main (task 0)]\n",
+            "thread 't' panicked at /home/u/.cargo/registry/src/index/shuttle-0.8.1/src/sync/mutex.rs:42:5:\n"
+            "deadlock! blocked tasks: [main (task 0)]\n",
+            "thread 't' panicked at /home/u/support/shuttle-adapter/src/runtime/mod.rs:42:5:\n"
+            "deadlock! blocked tasks: [main (task 0)]\n",
+            "thread 'panicked at /shuttle-0.8.1/src/runtime/execution.rs:1' panicked at src/fixture.rs:9:1:\n"
+            "deadlock! blocked tasks: [main (task 0)]\n",
+            "thread 'a\nb' panicked at /x/shuttle-0.8.1/src/runtime/execution.rs:1:1:' panicked at tests/shuttle_pipeline.rs:9:1:\n"
+            "deadlock! blocked tasks: [main (task 0)]\n",
+            "thread 'a' panicked at /x/shuttle-0.8.1/src/runtime/execution.rs:203:17:\n"
+            "deadlock! blocked tasks: [main (task 0)]\n"
+            "remaining name' (123) panicked at tests/fixture.rs:9:1:\n"
+            "fixture assertion failed\n",
+            "thread 'truncated\nthread 'real' panicked at /shuttle-0.8.1/src/runtime/execution.rs:203:17:\n"
+            "deadlock! blocked tasks: [main (task 0)]\n",
+            "thread 't' panicked at /shuttle-0.8.1/src/runtime/execution.rs:203:17:\ndeadlock! blocked tasks: [ ]\n",
+            "thread 't' panicked at /shuttle-0.8.1/src/runtime/execution.rs:203:17:\ndeadlock! blocked tasks: []]\n",
+        ):
+            _, f_bad = controls.how_it_failed_parts(fake_deadlock)
+            self.assertNotEqual(f_bad.kind, "deadlock", fake_deadlock)
+
+        # Real Shuttle deadlocks (including task names containing brackets such
+        # as `worker[0]`) and genuine multiline thread names (>8 lines) must parse.
+        for real_dl in (
+            "thread 't' panicked at /home/u/.cargo/registry/src/index/shuttle-0.8.1/src/runtime/execution.rs:203:17:\n"
+            "deadlock! blocked tasks: [main (task 0), worker (task 1)]\n",
+            "thread 't' panicked at /home/u/.cargo/registry/src/index/shuttle-0.8.1/src/runtime/execution.rs:203:17:\n"
+            "deadlock! blocked tasks: [main-thread (task main-thread(0)), worker[0] (task worker[0](1))]\n",
+            "thread 'line1\n2\n3\n4\n5\n6\n7\n8\n9\n10' (7) panicked at /cargo/shuttle-0.8.1/src/runtime/execution.rs:203:17:\n"
+            "deadlock! blocked tasks: [main (task 0)]\n",
+        ):
+            _, f_real = controls.how_it_failed_parts(real_dl)
+            self.assertEqual(f_real.kind, "deadlock", real_dl)
+
+        for non_alloc in (
+            "last event: Aborted\nfree(): invalid pointer\n"
+            "error: process didn't exit successfully: `model` (signal: 9, SIGKILL: kill)\n",
+            "free(): invalid pointer\nAborted (core dumped)\n",
+            "free(): invalid pointer\n(signal: 6, SIGABRT: process abort signal)\n"
+            "error: process didn't exit successfully: `model` (exit status: 23)\n",
+            "free(): invalid pointer\n(signal: 6, SIGABRT\n",
+            "free(): invalid pointer\n"
+            "error: process didn't exit successfully: `model` (signal: 6, SIGABRT: process abort signal)\n"
+            "error: process didn't exit successfully: `helper` (signal: 9, SIGKILL: kill)\n",
+            "free(): invalid pointer\n"
+            "error: process didn't exit successfully: `model` (signal: 6, SIGABRT: process abort signal)\n"
+            "error: process didn't exit successfully: `helper` (signal: 11, SIGSEGV: invalid memory reference)\n",
+        ):
+            _, f_non = controls.how_it_failed_parts(non_alloc)
+            self.assertEqual(f_non.kind, "signal", non_alloc)
+
 
 if __name__ == "__main__":
     unittest.main()

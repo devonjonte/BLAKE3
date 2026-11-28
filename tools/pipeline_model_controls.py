@@ -80,17 +80,27 @@ DIGEST_MISMATCH_RE = (
 BATCH_DIGEST_MISMATCH_RE = r"^assertion `left == right` failed: batch \d+'s digest \d+$"
 STORAGE_UAF_RE = r"^PipeStorage used after release$"
 # Match Rust panic headers including empty thread names, apostrophes, and
-# multiline thread names (lines starting with `thread '` up to `panicked at `).
-PANIC_HEADER_RE = re.compile(r"^thread '.*'(?: \(\d+\))? panicked at ")
-SHUTTLE_SITE_RE = re.compile(r"panicked at [^\n]*\bshuttle(?:-[^/\s]+)?/src/")
-SHUTTLE_DEADLOCK_RE = re.compile(r"^deadlock! blocked tasks:\s*\[.+\]$")
+# multiline thread names, separating the thread name from the panic location.
+PANIC_HEADER_RE = re.compile(r"^thread '.*'(?: \(\d+\))? panicked at (.+)$")
+PANIC_CONTINUATION_RE = re.compile(r"^.*'(?: \(\d+\))? panicked at (.+)$")
+# Match Shuttle's runtime source path (either `shuttle/src/runtime/` or a
+# versioned crate `shuttle-<major>.<minor>.<patch>.../src/runtime/`), rejecting
+# unrelated crates like `shuttle-adapter/src/runtime/`.
+SHUTTLE_LOC_RE = re.compile(r"(?:^|[/\\])shuttle(?:-\d+\.\d+\.\d+[^/\\\s]*)?[/\\]src[/\\]runtime[/\\]")
+SHUTTLE_DEADLOCK_RE = re.compile(r"^deadlock! blocked tasks:\s*\[(.*)\]$")
 ALLOCATOR_MSG_RE = re.compile(
     r"^(?:(?:free|malloc|realloc|munmap_chunk)\(\):|"
     r"double free or corruption|"
     r"corrupted (?:size vs\. prev_size|double-linked list|top size)|"
     r"malloc: \*\*\* error for object)"
 )
-ABORT_SIGNAL_RE = re.compile(r"\(signal:\s*(?:6|11),\s*(?:SIGABRT|SIGSEGV)|\bAborted\b")
+# Match Cargo's own line-anchored termination records so stdout text or a
+# normal non-zero exit status can never forge an allocator abort signal.
+CARGO_TERM_RE = re.compile(
+    r"^error: (?:process didn't exit successfully: `[^`]+`|test failed)\s*\(([^)\n]+)\)$",
+    re.MULTILINE,
+)
+CARGO_ABORT_TERM_RE = re.compile(r"^signal:\s*(?:6,\s*SIGABRT|11,\s*SIGSEGV)\b")
 
 EXPECT_DEADLOCK = (Expect("deadlock"),)
 EXPECT_DIGEST_MISMATCH = (Expect("panic", DIGEST_MISMATCH_RE),)
@@ -331,22 +341,57 @@ def model_passes(copy, timeout=None):
     return run.returncode == 0, stdout + stderr
 
 
+def _is_nonempty_deadlock_payload(payload):
+    m = SHUTTLE_DEADLOCK_RE.match(payload)
+    if not m:
+        return False
+    inner = m.group(1).strip()
+    return bool(inner) and any(ch not in " \t]" for ch in inner)
+
+
 def _find_first_panic(lines):
-    """Return `(header_line, payload_line)` for the first Rust panic in `lines`,
-    including empty or multiline thread names, so an unparseable first panic is
-    never skipped in favor of a later Shuttle deadlock."""
+    """Return `(location, payload_line)` for the first Rust panic in `lines`,
+    including empty or multiline thread names, without ever crossing a second
+    `thread '` header or crediting text inside a single- or multi-line thread
+    name as the panic location."""
     for i, line in enumerate(lines):
-        if PANIC_HEADER_RE.match(line):
-            payload = lines[i + 1].strip() if i + 1 < len(lines) else ""
-            return line, payload
-        if line.startswith("thread '"):
-            # Multiline thread name: scan forward up to 8 lines for its closing `' panicked at `.
-            for j in range(i + 1, min(len(lines), i + 9)):
-                if re.search(r"'(?: \(\d+\))? panicked at ", lines[j]):
-                    payload = lines[j + 1].strip() if j + 1 < len(lines) else ""
-                    return lines[j], payload
-            return line, ""
+        if not line.startswith("thread '"):
+            continue
+        # Scan from `i` up to (but not including) the next `thread '` header
+        # and take the LAST matching panic header/continuation line in this
+        # block so a multiline thread name containing `' panicked at ...` on an
+        # earlier line never preempts the real closing `' panicked at ` line.
+        last_line = None
+        last_loc = None
+        m0 = PANIC_HEADER_RE.match(line)
+        if m0:
+            last_line = i
+            last_loc = m0.group(1)
+        for j in range(i + 1, len(lines)):
+            if lines[j].startswith("thread '"):
+                break
+            mc = PANIC_CONTINUATION_RE.match(lines[j])
+            if mc:
+                last_line = j
+                last_loc = mc.group(1)
+        if last_line is not None:
+            payload = lines[last_line + 1].strip() if last_line + 1 < len(lines) else ""
+            return last_loc, payload
+        return "", ""
     return None, None
+
+
+def _has_unambiguous_abort_termination(said):
+    """True iff Cargo reported at least one termination record and every such
+    record is an identical SIGABRT or SIGSEGV signal (never a normal exit
+    status, truncated signal, SIGKILL, or mixed SIGABRT+SIGSEGV)."""
+    terms = [m.group(1).strip() for m in CARGO_TERM_RE.finditer(said)]
+    if not terms:
+        return False
+    if not all(CARGO_ABORT_TERM_RE.match(t) for t in terms):
+        return False
+    sigs = {6 if t.startswith("signal: 6") else 11 for t in terms}
+    return len(sigs) == 1
 
 
 def how_it_failed_parts(said):
@@ -357,20 +402,20 @@ def how_it_failed_parts(said):
     (`"allocator"`), and unexplained signals (`"signal"`)."""
     scenarios = [line.split(": ", 1)[1].strip() for line in said.splitlines() if line.startswith("shuttle_pipeline: ")]
     lines = said.splitlines()
-    panic_header, payload = _find_first_panic(lines)
+    panic_loc, payload = _find_first_panic(lines)
     stops = [line.strip() for line in lines if line.startswith("blake3-servil: ")]
     # The C library's allocator, stopping a process whose memory it finds
     # broken (a storage freed twice, or given out while held), corroborated by
-    # an abort/segfault termination rather than an arbitrary message + SIGKILL.
+    # Cargo's line-anchored SIGABRT/SIGSEGV termination record.
     allocator = [line.strip() for line in lines if ALLOCATOR_MSG_RE.match(line.strip())]
-    if panic_header is not None:
-        if SHUTTLE_SITE_RE.search(panic_header) and SHUTTLE_DEADLOCK_RE.match(payload):
+    if panic_loc is not None:
+        if SHUTTLE_LOC_RE.search(panic_loc) and _is_nonempty_deadlock_payload(payload):
             failure = Failure("deadlock", "a deadlock")
         else:
             failure = Failure("panic", payload)
     elif stops:
         failure = Failure("stop", stops[-1][len("blake3-servil: "):])
-    elif allocator and ABORT_SIGNAL_RE.search(said):
+    elif allocator and _has_unambiguous_abort_termination(said):
         failure = Failure("allocator", allocator[0])
     else:
         # Cargo's line for a test process that a signal ended.

@@ -52,8 +52,9 @@ UNSAFE = re.compile(r"\bunsafe\s*\{|\bunsafe\s+impl\b")
 DEBUG_ASSERT = re.compile(r"\bdebug_assert(?:_eq|_ne)?\s*!")
 SOUND_RE = re.compile(r"Sound:(?:(?!/\*|\*/)[\W_])*[^\W_]")
 DEBUG_ONLY_RE = re.compile(r"Debug-only:(?:(?!/\*|\*/)[\W_])*[^\W_]")
-_OUTER_CFG_RE = re.compile(r"^#\[\s*cfg\s*\(")
-_CFG_CALL_RE = re.compile(r"\bcfg\s*\(")
+_RUST_WS_RE = r"[\t\n\x0b\x0c\r \x85\u200e\u200f\u2028\u2029]"
+_OUTER_CFG_RE = re.compile(rf"^#{_RUST_WS_RE}*\[{_RUST_WS_RE}*cfg{_RUST_WS_RE}*\(")
+_CFG_CALL_RE = re.compile(rf"\bcfg{_RUST_WS_RE}*\(")
 _PUB_PREFIX_RE = re.compile(r"pub(?:\s*\([^)]*\))?\s+")
 _ITEM_OR_STMT_KW_RE = re.compile(r"(?:fn|impl|struct|enum|trait|type|use|static|const|let|mod|unsafe|async|extern|if|match|for|while|loop)\b")
 _ELSE_RE = re.compile(r"\s*else\b")
@@ -110,12 +111,14 @@ def _split_top_level(expr):
 
 def cfg_requires_test(expr):
     """True iff a `cfg(...)` predicate `expr` can only hold when `test` is set.
-    Accepts `test` and `all(..., test, ...)`; rejects `not(test)` and `any(test, ...)`."""
+    Accepts `test` and `all(..., test, ...)` (including spaces before `(`);
+    rejects `not(test)` and `any(test, ...)`."""
     s = expr.strip()
     if s == "test":
         return True
-    if s.startswith("all(") and s.endswith(")"):
-        return any(cfg_requires_test(part) for part in _split_top_level(s[4:-1]))
+    m_all = re.match(r"^all\s*\((.*)\)$", s, re.S)
+    if m_all:
+        return any(cfg_requires_test(part) for part in _split_top_level(m_all.group(1)))
     return False
 
 
@@ -333,11 +336,61 @@ def _line_starts(text):
     return starts
 
 
-def _find_attr_end(code, start):
-    """Given `code[start:start+2] == '#['`, return index immediately after its
+# Exact Rust Pattern_White_Space characters (Rust Reference §Lexical structure).
+_RUST_WS = frozenset("\t\n\x0b\x0c\r \x85\u200e\u200f\u2028\u2029")
+# Non-newline Rust Pattern_White_Space characters normalized 1-for-1 to ASCII
+# space on comment/literal-stripped code so every downstream regex handles Rust
+# Unicode whitespace (e.g. U+200E/U+200F) uniformly without shifting offsets.
+_RUST_WS_TO_SPACE = str.maketrans({ch: " " for ch in "\x0b\x0c\r\x85\u200e\u200f\u2028\u2029"})
+
+
+def _normalize_rust_ws(code):
+    return code.translate(_RUST_WS_TO_SPACE)
+
+
+def _is_fn_pointer_type(code, kw, kw_end):
+    """True iff `kw` (`fn`, `unsafe`, or `extern`) introduces a function-pointer
+    type such as `fn()`, `unsafe fn()`, or `extern "C" fn()` rather than a
+    brace-terminated item (`fn name(...) { ... }`)."""
+    rest = code[kw_end:].lstrip()
+    if kw == "fn":
+        return rest.startswith("(")
+    if kw == "unsafe":
+        return bool(re.match(r"^(?:extern\s+)?fn\s*\(", rest))
+    if kw == "extern":
+        return bool(re.match(r"^fn\s*\(", rest))
+    return False
+
+
+def _is_rust_ws(ch):
+    return ch in _RUST_WS
+
+
+def _attr_bracket_at(code, pos, allow_inner=False):
+    """If `code[pos]` is `#` starting an attribute (`#[...]` or `# [...]`, or
+    `#![...]` when `allow_inner=True`), return the index of its opening `[`;
+    otherwise return -1."""
+    n = len(code)
+    if pos >= n or code[pos] != "#":
+        return -1
+    j = pos + 1
+    while j < n and _is_rust_ws(code[j]):
+        j += 1
+    if allow_inner and j < n and code[j] == "!":
+        j += 1
+        while j < n and _is_rust_ws(code[j]):
+            j += 1
+    return j if (j < n and code[j] == "[") else -1
+
+
+def _find_attr_end(code, start, allow_inner=False):
+    """Given `code[start]` starting an attribute (`#[...]`, `# [...]`, or
+    `#![...]` when `allow_inner=True`), return index immediately after its
     matching `]`, or `len(code)` if unterminated."""
     n = len(code)
-    j = start + 1
+    j = _attr_bracket_at(code, start, allow_inner=allow_inner)
+    if j == -1:
+        return start + 1
     depth = 0
     while j < n:
         ch = code[j]
@@ -351,15 +404,34 @@ def _find_attr_end(code, start):
     return n
 
 
+def iter_attributes(code, allow_inner=True):
+    """Yield `(start, end, text)` for every balanced outer (and optionally
+    inner) attribute in comment/string-stripped `code`, allowing Rust
+    whitespace between `#`, `!`, and `[` and balanced nested `[...]` inside
+    attribute token trees (such as `stringify![...]`)."""
+    n = len(code)
+    i = 0
+    while i < n:
+        pos = code.find("#", i)
+        if pos == -1:
+            break
+        if _attr_bracket_at(code, pos, allow_inner=allow_inner) == -1:
+            i = pos + 1
+            continue
+        end = _find_attr_end(code, pos, allow_inner=allow_inner)
+        yield pos, end, code[pos:end]
+        i = end
+
+
 def _preceding_attr_stack_start(code, pos):
-    """Walk backward from outer attribute at `pos` across any immediately
-    preceding outer `#[...]` attributes (separated only by whitespace) so
-    stacked attributes such as `#[allow(...)] #[cfg(test)] fn f()` are masked
-    together."""
+    """Walk backward from outer attribute or item at `pos` across any
+    immediately preceding outer `#[...]` / `# [...]` attributes (separated only
+    by Rust whitespace) so stacked attributes such as
+    `#[allow(...)] #[cfg(test)] fn f()` stay attached together."""
     cur = pos
     while True:
         k = cur - 1
-        while k >= 0 and code[k].isspace():
+        while k >= 0 and _is_rust_ws(code[k]):
             k -= 1
         if k < 0 or code[k] != "]":
             return cur
@@ -373,8 +445,13 @@ def _preceding_attr_stack_start(code, pos):
                 if depth == 0:
                     break
             j -= 1
-        if j >= 1 and code[j - 1] == "#" and (j < 2 or code[j - 2] != "!"):
-            cur = j - 1
+        if j < 0 or code[j] != "[":
+            return cur
+        h = j - 1
+        while h >= 0 and _is_rust_ws(code[h]):
+            h -= 1
+        if h >= 0 and code[h] == "#":
+            cur = h
             continue
         return cur
 
@@ -446,23 +523,22 @@ def _in_generic_param_list(code, pos):
     return False
 
 
-def _is_rust_ws(ch):
-    # Rust Pattern_White_Space includes Unicode whitespace plus U+200E / U+200F.
-    return ch.isspace() or ch in ("\u200e", "\u200f")
-
-
 def _test_item_spans(code):
-    """Return sorted `(start, end)` spans of every outer `#[cfg(...)]` requiring
-    `test` together with its stacked attributes and attached item, block,
-    statement, field, or parameter in comment/string-stripped `code`."""
+    """Return sorted `(start, end)` spans of every outer `#[cfg(...)]` (or
+    spaced `# [cfg(...)]`) requiring `test` together with its stacked
+    attributes and attached item, block, statement, field, or parameter in
+    comment/string-stripped `code`."""
     n = len(code)
     spans = []
     i = 0
     while i < n:
-        pos = code.find("#[", i)
+        pos = code.find("#", i)
         if pos == -1:
             break
-        attr_end = _find_attr_end(code, pos)
+        if _attr_bracket_at(code, pos, allow_inner=False) == -1:
+            i = pos + 1
+            continue
+        attr_end = _find_attr_end(code, pos, allow_inner=False)
         attr_text = code[pos:attr_end]
         if not _attr_requires_test(attr_text):
             i = attr_end
@@ -473,8 +549,8 @@ def _test_item_spans(code):
         while j < n:
             while j < n and _is_rust_ws(code[j]):
                 j += 1
-            if j + 1 < n and code[j] == "#" and code[j + 1] == "[":
-                j = _find_attr_end(code, j)
+            if _attr_bracket_at(code, j, allow_inner=False) != -1:
+                j = _find_attr_end(code, j, allow_inner=False)
                 continue
             break
         # Strip optional `pub` / `pub(...)` before checking whether the
@@ -488,7 +564,7 @@ def _test_item_spans(code):
             kw_pos = m_pub.end()
         m_kw = _ITEM_OR_STMT_KW_RE.match(code, kw_pos)
         kw = m_kw.group(0) if m_kw else ""
-        starts_item_kw = (not in_generic) and bool(m_kw)
+        starts_item_kw = (not in_generic) and bool(m_kw) and not _is_fn_pointer_type(code, kw, m_kw.end())
         is_const_block = False
         if kw == "const":
             rest_pos = m_kw.end()
@@ -510,10 +586,14 @@ def _test_item_spans(code):
         # and `bracket == 0`) when the construct is brace-terminated (not a
         # semicolon-terminated `let`/`const`/`static`/`type`/`use`). Never cross
         # an enclosing `)`, `]`, `}`, or (for generic params) `>`.
+        # Track `first_top_comma` when `angle > 0` so an unmatched comparison
+        # `<` inside a struct-literal field (`trace: n < 8, keep: ...`) rewinds
+        # safely to the comma instead of swallowing the following shipped field.
         brace = 0
         paren = 0
         bracket = 0
         angle = 0
+        first_top_comma = -1
         just_closed_angle = False
         seen_top_brace = False
         seen_top_eq = False
@@ -526,14 +606,14 @@ def _test_item_spans(code):
                 paren += 1
             elif ch == ")":
                 if paren == 0:
-                    end = j
+                    end = (first_top_comma + 1) if (angle > 0 and first_top_comma != -1) else j
                     break
                 paren -= 1
             elif ch == "[":
                 bracket += 1
             elif ch == "]":
                 if bracket == 0:
-                    end = j
+                    end = (first_top_comma + 1) if (angle > 0 and first_top_comma != -1) else j
                     break
                 bracket -= 1
             elif ch == "=" and brace == 0 and paren == 0 and bracket == 0 and angle == 0:
@@ -565,11 +645,17 @@ def _test_item_spans(code):
                     break
             elif ch == "{":
                 if not must_end_semi and brace == 0 and paren == 0 and bracket == 0:
+                    if angle > 0 and first_top_comma != -1:
+                        # Encountered a block expression after a top-level `,`
+                        # while `<` remained unclosed (e.g. `trace: n < 8, keep: { ... }`):
+                        # the `<` was a comparison operator, not a generic list.
+                        end = first_top_comma + 1
+                        break
                     seen_top_brace = True
                 brace += 1
             elif ch == "}":
                 if not seen_top_brace and brace == 0 and paren == 0 and bracket == 0:
-                    end = j
+                    end = (first_top_comma + 1) if (angle > 0 and first_top_comma != -1) else j
                     break
                 if brace > 0:
                     brace -= 1
@@ -602,12 +688,25 @@ def _test_item_spans(code):
                         end = j
                     break
             elif ch == ";" and not seen_top_brace and brace == 0 and paren == 0 and bracket == 0:
-                end = j + 1
+                end = (first_top_comma + 1) if (angle > 0 and first_top_comma != -1) else (j + 1)
                 break
-            elif ch == "," and not starts_item_kw and not seen_top_brace and brace == 0 and paren == 0 and bracket == 0 and angle == 0:
-                end = j + 1
-                break
+            elif ch == ":" and not in_generic and angle > 0 and first_top_comma != -1 and brace == 0 and paren == 0 and bracket == 0:
+                # A single `:` (not `::`) after a top-level `,` while `<` is
+                # open signals a subsequent struct field (`a: x < y, b: z > w`).
+                prev = code[j - 1] if j > 0 else ""
+                nxt = code[j + 1] if j + 1 < n else ""
+                if prev != ":" and nxt != ":":
+                    end = first_top_comma + 1
+                    break
+            elif ch == "," and not starts_item_kw and not seen_top_brace and brace == 0 and paren == 0 and bracket == 0:
+                if angle == 0:
+                    end = j + 1
+                    break
+                if first_top_comma == -1:
+                    first_top_comma = j
             j += 1
+        if end == n and angle > 0 and first_top_comma != -1:
+            end = first_top_comma + 1
         spans.append((span_start, end))
         i = end
     return spans
@@ -629,6 +728,7 @@ def mask_test_items(code):
     attached item, block, statement, field, or parameter in comment/string-
     stripped `code`, replacing masked characters with spaces while preserving
     every `\\n`."""
+    code = _normalize_rust_ws(code)
     return _blank_spans(code, _test_item_spans(code))
 
 
@@ -662,9 +762,43 @@ def _extend_trailing_comment_spans(code_text, comm_text, spans):
 
 def _masked_code_and_spans(text):
     code_text, comm_text = split_code_and_comments(text)
+    code_text = _normalize_rust_ws(code_text)
     spans = _test_item_spans(code_text)
     comm_spans = _extend_trailing_comment_spans(code_text, comm_text, spans)
     return _blank_spans(code_text, spans), _blank_spans(comm_text, comm_spans), spans
+
+
+def _last_test_span_end_in(spans, lo, hi):
+    """Return the end offset of the last test span overlapping `[lo, hi)`, or -1."""
+    best = -1
+    for s, e in spans:
+        if e <= lo:
+            continue
+        if s >= hi:
+            break
+        if e > best:
+            best = e
+    return best
+
+
+def _closes_outer_block(prefix):
+    """True iff `prefix` opens a `{` and later returns to brace depth 0 (i.e. a
+    complete preceding item/block closed before `unsafe`, as in
+    `fn a() {} fn b() { unsafe { ... } }`, unlike `fn f() { if c { return; } unsafe { ... } }`)."""
+    depth = 0
+    opened = False
+    for ch in prefix:
+        if ch == "{":
+            depth += 1
+            opened = True
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if opened and depth == 0:
+                    return True
+            else:
+                return True
+    return False
 
 
 def _span_lines(spans, starts):
@@ -737,40 +871,133 @@ _CLOSING_BRACE_RE = re.compile(r"^\s*\}(?!\s*else\b)")
 _ENDS_BLOCK_RE = re.compile(r"\}\s*$")
 
 
-def _prefix_has_boundary(prefix):
-    """True iff `prefix` (text before `unsafe` on its line) contains a
-    statement-terminating `;` (outside `[T; N]` / `(...)`) or a `}` that is not
-    part of `} else`."""
+def _has_unmatched_close_brace(line):
+    """True iff `line` contains a `}` closing a block opened on an earlier
+    line (including `} else {`), distinguishing multi-line block/branch closes
+    from self-contained single-line `{ ... }` expressions."""
     depth = 0
-    n = len(prefix)
-    for i, ch in enumerate(prefix):
-        if ch in "([":
+    for ch in line:
+        if ch == "{":
             depth += 1
-        elif ch in ")]" and depth > 0:
+        elif ch == "}":
             depth -= 1
-        elif depth == 0:
-            if ch == ";":
-                return True
-            if ch == "}" and not re.match(r"\s*else\b", prefix[i + 1:]):
+            if depth < 0:
                 return True
     return False
 
 
-def _has_reason_above_item(masked, masked_lines, starts, comm_text, sound_lines, item_pos):
+def _inline_prefix_window_and_boundary(prefix, line_start, comm_text):
+    """Scan `prefix` right-to-left from an `unsafe` site on its line, stopping
+    at any `;` outside `[...]` (so `[T; N]` stays intact while closures/blocks
+    inside calls stop) or any `}` that is not part of `} else`. When crossing
+    `} else`, skip over the closed `if { ... }` arm so comments inside the `if`
+    arm never certify the `else` arm while a comment before `if` still does.
+    Returns `(has_reason_in_prefix, hit_boundary)`."""
+    sq_depth = 0
+    skip_brace = 0
+    chunks = []
+    hit_boundary = False
+    for i in range(len(prefix) - 1, -1, -1):
+        ch = prefix[i]
+        if skip_brace > 0:
+            if ch == "}":
+                skip_brace += 1
+            elif ch == "{":
+                skip_brace -= 1
+            continue
+        if ch == "]":
+            sq_depth += 1
+        elif ch == "[" and sq_depth > 0:
+            sq_depth -= 1
+        elif ch == ";" and sq_depth == 0:
+            hit_boundary = True
+            break
+        elif ch == "}":
+            if re.match(r"\s*else\b", prefix[i + 1:]):
+                skip_brace = 1
+                continue
+            hit_boundary = True
+            break
+        chunks.append(comm_text[line_start + i])
+    if skip_brace > 0:
+        hit_boundary = True
+    prefix_comm = "".join(reversed(chunks))
+    return _comment_has_reason(prefix_comm, SOUND_RE), hit_boundary
+
+
+def _unsafe_site_end(masked, match, line_end):
+    """Return the end of the inline/trailing comment window on `match`'s line.
+    Starts from the `{` that opens THIS `unsafe { ... }` block (`match.end()-1`)
+    or `unsafe impl ... { ... }` item (first `{` at angle-bracket depth 0,
+    ignoring `<`/`>` inside const-generic `{ ... }` expressions such as
+    `A<{1 << 2}>`). Stops at this site's `}` when another `unsafe` site or
+    subsequent statement follows on the same line, while allowing trailing
+    postfix chains such as `.wrapping_add(1); // Sound: ...`."""
+    if masked[match.end() - 1] == "{":
+        brace = match.end() - 1
+    else:
+        angle_depth = 0
+        inner_brace = 0
+        brace = -1
+        for k in range(match.end(), line_end):
+            ch = masked[k]
+            if angle_depth > 0:
+                if ch == "{":
+                    inner_brace += 1
+                elif ch == "}" and inner_brace > 0:
+                    inner_brace -= 1
+                elif inner_brace == 0:
+                    if ch == "<":
+                        angle_depth += 1
+                    elif ch == ">":
+                        angle_depth -= 1
+            else:
+                if ch == "<":
+                    angle_depth = 1
+                elif ch == "{":
+                    brace = k
+                    break
+    if brace == -1:
+        return line_end
+    depth = 0
+    for j in range(brace, line_end):
+        ch = masked[j]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                rest = masked[j + 1:line_end]
+                if UNSAFE.search(rest):
+                    return j + 1
+                semi = rest.find(";")
+                if semi != -1 and rest[semi + 1:].strip().lstrip(")]}"):
+                    return j + 1
+                return line_end
+    return line_end
+
+
+def _has_reason_above_item(masked, masked_lines, starts, comm_text, sound_lines, test_spans, test_lines, item_pos):
     """True iff a `Sound:` comment appears inside `item_pos`'s attached outer
     attribute stack or on blank/comment lines directly above that attribute
-    stack within `REACH` lines."""
+    stack within `REACH` lines (stopping at any masked `#[cfg(test)]` span on
+    the same or an earlier line so a test-only rationale never leaks into a
+    shipped sibling)."""
     attr_start = _preceding_attr_stack_start(masked, item_pos)
-    if _comment_has_reason(comm_text[attr_start:item_pos], SOUND_RE):
-        return True
     top_ln = bisect.bisect_right(starts, attr_start) - 1
-    # If non-whitespace code precedes `attr_start` on `top_ln`, nothing above
-    # `top_ln` attaches to this item.
-    if masked[starts[top_ln]:attr_start].strip():
+    # If a masked `#[cfg(test)]` span precedes `item_pos` on the same line
+    # (e.g. `#[cfg(test)] unsafe impl A {} unsafe impl B {}`), clip above-item
+    # search at that span's end so neither comments before it nor earlier lines
+    # leak into this shipped item.
+    span_end = _last_test_span_end_in(test_spans, starts[top_ln], item_pos)
+    eff_start = max(attr_start, span_end) if span_end != -1 else attr_start
+    if _comment_has_reason(comm_text[eff_start:item_pos], SOUND_RE):
+        return True
+    if span_end != -1 or masked[starts[top_ln]:attr_start].strip():
         return False
     lo = max(0, top_ln - REACH)
     for above in range(top_ln - 1, lo - 1, -1):
-        if masked_lines[above].strip():
+        if above in test_lines or masked_lines[above].strip():
             return False
         if above in sound_lines:
             return True
@@ -780,13 +1007,14 @@ def _has_reason_above_item(masked, masked_lines, starts, comm_text, sound_lines,
 def without_reason(text):
     """The lines (numbers from 1, and the line) of `text`'s unsafe blocks and
     `unsafe impl` items that have no non-empty `Sound:` comment within REACH
-    lines above (stopping at function/item and closing-brace boundaries so a
-    rationale in one item or nested helper cannot clear an unrelated unsafe
-    site), skipping test-only `#[cfg(test)]` modules/items."""
+    lines above (stopping at function/item, masked `#[cfg(test)]`, and
+    closing-brace boundaries so a rationale in one item, branch, or test block
+    cannot clear an unrelated unsafe site)."""
     raw_lines = text.split("\n")
-    masked, comm_text = masked_code(text)
+    masked, comm_text, test_spans = _masked_code_and_spans(text)
     masked_lines = masked.split("\n")
     starts = _line_starts(masked)
+    test_lines = _span_lines(test_spans, starts)
     sound_lines = _lines_with_reason(comm_text, starts, SOUND_RE)
     matches = list(UNSAFE.finditer(masked))
     found = []
@@ -798,40 +1026,69 @@ def without_reason(text):
         is_unsafe_impl = masked[m.start():m.end()].rstrip().endswith("impl")
 
         # 1. Check inline/trailing comment belonging strictly to THIS site on
-        # `idx` (bounded left by any `;`/`}` before `m.start()` and right by
-        # the next unsafe site on the same line, if any).
-        left_bound = line_start
-        for sep in (";", "}"):
-            p = masked.rfind(sep, line_start, m.start())
-            if p != -1:
-                left_bound = max(left_bound, p + 1)
-        right_bound = line_end
-        if mi + 1 < len(matches) and matches[mi + 1].start() < line_end:
-            right_bound = matches[mi + 1].start()
-        ok = _comment_has_reason(comm_text[left_bound:right_bound], SOUND_RE)
+        # `idx` (clipped on the left by any masked `#[cfg(test)]` span on the
+        # same line, `;` outside `[...]`, or non-`else` `}`, skipping closed
+        # inline `if { ... }` arms; bounded right by this site's closing `}`
+        # when another site/statement follows on the same line).
+        span_end = _last_test_span_end_in(test_spans, line_start, m.start())
+        eff_line_start = max(line_start, span_end) if span_end != -1 else line_start
+        eff_prefix = masked[eff_line_start:m.start()]
+        ok, hit_boundary = _inline_prefix_window_and_boundary(eff_prefix, eff_line_start, comm_text)
+        if span_end != -1:
+            hit_boundary = True
+        if not ok:
+            right_bound = _unsafe_site_end(masked, m, line_end)
+            if mi + 1 < len(matches) and matches[mi + 1].start() < right_bound:
+                right_bound = matches[mi + 1].start()
+            ok = _comment_has_reason(comm_text[m.start():right_bound], SOUND_RE)
 
         # 2. Check comments above `idx` according to whether this site is an
-        # `unsafe impl` item, sits on a one-line item opener, or is an ordinary
-        # `unsafe {` block.
+        # `unsafe impl` item, sits on a one-line item opener with no preceding
+        # closed outer block, or is an ordinary `unsafe {` block.
         if not ok:
             if is_unsafe_impl:
-                ok = _has_reason_above_item(masked, masked_lines, starts, comm_text, sound_lines, m.start())
-            elif _ITEM_BOUNDARY_RE.match(prefix):
+                ok = _has_reason_above_item(masked, masked_lines, starts, comm_text, sound_lines, test_spans, test_lines, m.start())
+            elif span_end == -1 and _ITEM_BOUNDARY_RE.match(prefix) and not _closes_outer_block(prefix):
                 first_tok = line_start + (len(prefix) - len(prefix.lstrip()))
-                ok = _has_reason_above_item(masked, masked_lines, starts, comm_text, sound_lines, first_tok)
-            elif not _prefix_has_boundary(prefix):
+                ok = _has_reason_above_item(masked, masked_lines, starts, comm_text, sound_lines, test_spans, test_lines, first_tok)
+            elif not hit_boundary:
                 lo = max(0, idx - REACH)
+                skip_depth = 0
                 for ln in range(idx - 1, lo - 1, -1):
+                    if ln in test_lines:
+                        break
                     ml = masked_lines[ln]
-                    # Check boundaries BEFORE `sound_lines` so a trailing
-                    # `// Sound:` on a previous item or closing brace never
-                    # leaks downward.
-                    if _CLOSING_BRACE_RE.match(ml) or _ITEM_BOUNDARY_RE.match(ml):
-                        break
-                    if _ENDS_BLOCK_RE.search(ml) and not re.match(r"^\s*\}\s*else\b", ml):
-                        break
-                    if ln in sound_lines:
-                        ok = True
+                    if skip_depth == 0:
+                        if not ml.strip():
+                            if ln in sound_lines:
+                                ok = True
+                                break
+                            continue
+                        if _CLOSING_BRACE_RE.match(ml) or _ITEM_BOUNDARY_RE.match(ml):
+                            break
+                        if _ENDS_BLOCK_RE.search(ml) and not re.match(r"^\s*\}\s*else\b", ml):
+                            # Allow lookback across a standalone adjacent
+                            # `unsafe { ... }` statement line (never an
+                            # enclosing `if flag { ... unsafe { ... } }` arm).
+                            if _has_unmatched_close_brace(ml) or not re.match(r"^\s*unsafe\s*\{", ml):
+                                break
+                        # Credit a trailing rationale on a code line above only
+                        # when the line contains no `}` (so a comment inside a
+                        # closed `if { /* Sound */ ... }` or `} else` arm never
+                        # donates a reason downward).
+                        if "}" not in ml and ln in sound_lines:
+                            ok = True
+                            break
+                    # Walk braces right-to-left: entering a preceding `{ ... }`
+                    # branch (e.g. `} else {`) increments `skip_depth` so any
+                    # `// Sound:` comment inside that closed sibling branch is
+                    # ignored until we exit back above its opening `{`.
+                    for ch in reversed(ml):
+                        if ch == "}":
+                            skip_depth += 1
+                        elif ch == "{" and skip_depth > 0:
+                            skip_depth -= 1
+                    if skip_depth == 0 and _ITEM_BOUNDARY_RE.match(ml):
                         break
         if not ok:
             found.append((idx + 1, raw_lines[idx].strip()))

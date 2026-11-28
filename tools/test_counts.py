@@ -53,10 +53,69 @@ class CountsControls(unittest.TestCase):
             'fn bad_raw_ident(x: usize) -> u8 {\n'
             '    x as u8\n'
             '}\n'
+            '#[cfg_attr(unix, doc = stringify![local], allow(clippy::cast_possible_truncation))]\n'
+            'fn bad_nested_bracket(x: usize) -> u8 {\n'
+            '    x as u8\n'
+            '}\n'
+            '#[allow(clippy\u200e::cast_possible_truncation)]\n'
+            'fn bad_unicode_ws(x: usize) -> u8 {\n'
+            '    x as u8\n'
+            '}\n'
+            '# [cfg(test)]\n'
+            '# [warn(clippy::cast_possible_truncation)]\n'
+            'fn test_only_spaced(x: usize) -> u8 {\n'
+            '    x as u8\n'
+            '}\n'
         )
         c = counts.measure_files({"src/x.rs": src})
-        self.assertEqual(c["truncation_allows"], 7)
+        self.assertEqual(c["truncation_allows"], 9)
         self.assertEqual(c["undocumented_unsafe"], 1)
+        # Verify inner crate-level `#![allow(...)]` and spaced `# [cfg(test)]`
+        # independently (so a missed count and an unmasked test cannot cancel).
+        self.assertEqual(
+            counts.measure_files({"src/i.rs": "#![allow(clippy::cast_possible_truncation)]\n"})["truncation_allows"],
+            1,
+        )
+        self.assertEqual(
+            counts.measure_files({"src/t.rs": "# [cfg(test)]\n# [allow(clippy::cast_possible_truncation)]\nfn f() {}\n"})["truncation_allows"],
+            0,
+        )
+        self.assertEqual(
+            counts.measure_files({"src/u.rs": "#[allow(clippy\u200e::cast_possible_truncation)]\nfn f() {}\n"})["truncation_allows"],
+            1,
+        )
+        self.assertEqual(
+            counts.measure_files({"src/n.rs": "#[cfg_attr(unix, doc = stringify![local], allow(clippy::cast_possible_truncation))]\nfn f() {}\n"})["truncation_allows"],
+            1,
+        )
+        # Inert `doc = ...` containing lint-like text must NOT count as a lint allow.
+        self.assertEqual(
+            counts.measure_files({"src/d.rs": "#[doc = stringify!([example] allow(clippy::cast_possible_truncation))]\nfn f() {}\n"})["truncation_allows"],
+            0,
+        )
+        # Rust whitespace inside cfg predicate (`\u200e`, `all (test, unix)`) must still mask test items.
+        self.assertEqual(
+            counts.measure_files({"src/w1.rs": "#[cfg(\u200etest\u200f)]\n#[allow(clippy::cast_possible_truncation)]\nfn f() {}\n"})["truncation_allows"],
+            0,
+        )
+        self.assertEqual(
+            counts.measure_files({"src/w2.rs": "#[cfg(all (test, unix))]\n#[allow(clippy::cast_possible_truncation)]\nfn f() {}\n"})["truncation_allows"],
+            0,
+        )
+        # Struct-literal test field with `<` comparison must NOT mask following shipped field's allow/unsafe/debug_assert.
+        lt_src = (
+            "fn f(n: u8, p: *const u8) {\n"
+            "    let _ = Flags {\n"
+            "        # [cfg(test)] trace: n < 8,\n"
+            "        #[allow(clippy::cast_possible_truncation)]\n"
+            "        keep: { debug_assert!(n > 0); unsafe { *p } },\n"
+            "    };\n"
+            "}\n"
+        )
+        c_lt = counts.measure_files({"src/lt.rs": lt_src})
+        self.assertEqual(c_lt["truncation_allows"], 1)
+        self.assertEqual(c_lt["undocumented_unsafe"], 1)
+        self.assertEqual(c_lt["undocumented_debug_asserts"], 1)
 
     def test_detects_undocumented_debug_assert_and_silent_narrowings(self):
         src = (

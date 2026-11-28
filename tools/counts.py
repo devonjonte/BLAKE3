@@ -31,12 +31,63 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import unsafe_reasons as ur
 
-TRUNC_ALLOW_RE = re.compile(
-    r"#\s*!?\s*\[[^\]]*\b(?:r#)?(?:allow|expect|warn)\s*\([^)]*\b(?:r#)?clippy\s*::\s*(?:r#)?cast_possible_truncation\b"
-)
+_RUST_WS = ur._RUST_WS_RE
+_LINT_LEVEL_RE = re.compile(rf"^(?:r#)?(?:allow|expect|warn){_RUST_WS}*\((.*)\)$", re.S)
+_CFG_ATTR_RE = re.compile(rf"^(?:r#)?cfg_attr{_RUST_WS}*\((.*)\)$", re.S)
+_TRUNC_LINT_RE = re.compile(rf"\b(?:r#)?clippy{_RUST_WS}*::{_RUST_WS}*(?:r#)?cast_possible_truncation\b")
 DEBUG_ASSERT_RE = ur.DEBUG_ASSERT
 SILENT_NARROW_RE = re.compile(r"\.\s*to_le_bytes\s*\(\s*\)\s*\[\s*0\s*\]")
 CFG_RE = re.compile(r"\bcfg(?:_attr)?!?\s*\(")
+
+
+def _split_meta_items(s):
+    """Split top-level comma-separated items respecting `(...)`, `[...]`, `{...}`."""
+    items = []
+    depth = 0
+    buf = []
+    for ch in s:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            items.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
+def _count_meta_truncation_allows(meta):
+    """Count real lint-control meta-items suppressing `clippy::cast_possible_truncation`,
+    recursing only into `cfg_attr(cond, items...)` arguments and ignoring inert
+    name-value attributes like `doc = ...`."""
+    m_lint = _LINT_LEVEL_RE.match(meta)
+    if m_lint:
+        return 1 if _TRUNC_LINT_RE.search(m_lint.group(1)) else 0
+    m_cfg = _CFG_ATTR_RE.match(meta)
+    if m_cfg:
+        parts = _split_meta_items(m_cfg.group(1))
+        return sum(_count_meta_truncation_allows(p) for p in parts[1:])
+    return 0
+
+
+def count_truncation_allows(body):
+    """Count `allow`/`expect`/`warn` lint attributes suppressing
+    `clippy::cast_possible_truncation` across balanced attributes in `body`
+    (recursing into `cfg_attr`, handling nested `[...]` like `stringify![...]`,
+    and ignoring inert `doc = ...` attributes)."""
+    total = 0
+    for _start, _end, attr in ur.iter_attributes(body, allow_inner=True):
+        bracket = attr.find("[")
+        if bracket == -1 or not attr.endswith("]"):
+            continue
+        inner = attr[bracket + 1:-1].strip()
+        total += _count_meta_truncation_allows(inner)
+    return total
 
 RATCHETED = ("undocumented_unsafe", "undocumented_debug_asserts", "truncation_allows", "silent_narrowings", "debug_asserts")
 
@@ -70,7 +121,7 @@ def measure_files(files):
         counts["undocumented_debug_asserts"] += len(ur.debug_assert_without_reason(text))
         body, _ = ur.masked_code(text)
         counts["shipped_code_lines"] += sum(1 for line in body.split("\n") if line.strip())
-        counts["truncation_allows"] += len(TRUNC_ALLOW_RE.findall(body))
+        counts["truncation_allows"] += count_truncation_allows(body)
         counts["silent_narrowings"] += len(SILENT_NARROW_RE.findall(body))
         counts["debug_asserts"] += len(DEBUG_ASSERT_RE.findall(body))
         counts["cfg_conditions"] += len(CFG_RE.findall(body))
