@@ -1434,8 +1434,9 @@ pub(crate) const SME2_SIZED_BATCH: usize = 16;
 
 /// [`hash_serial`] with the tree's kernels chosen by the caller (a pool
 /// piece runs the NEON hybrids); one chunk or less runs the scalar kernel
-/// on every platform.
-#[inline]
+/// on every platform. Kept out of line so cold callers (`OneMessage|64 B`)
+/// stay compact instead of pulling `chunk_root` inline across call sites.
+#[inline(never)]
 pub(crate) fn hash_serial_on(input: &[u8], key: &CVWords, flags: u8, platform: Platform) -> Hash {
     Hash(tree::hash(&tree::PlatformKernels { key, flags, platform }, input))
 }
