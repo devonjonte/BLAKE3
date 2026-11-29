@@ -51,10 +51,6 @@ audit-as-crates-io = false
 criteria = "agent-safe-to-deploy"
 dev-criteria = "agent-safe-to-run"
 
-[policy.blake3-servil-c]
-criteria = "agent-safe-to-deploy"
-dev-criteria = "agent-safe-to-run"
-
 [policy.blake3-servil-core]
 audit-as-crates-io = false
 criteria = "agent-safe-to-deploy"

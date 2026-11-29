@@ -47,11 +47,9 @@ RUSTFLAGS="-D warnings" step sh -c 'cd threads && cargo check -q --release --all
 RUSTFLAGS="-D warnings" step sh -c 'cd threads && cargo check -q --tests --target x86_64-unknown-linux-gnu'
 RUSTFLAGS="-D warnings" step cargo check -q --release --manifest-path version/Cargo.toml
 # Crate [lints.clippy] enforcement (no silent narrowing `as`).
-for manifest in Cargo.toml threads/Cargo.toml capi/Cargo.toml version/Cargo.toml; do
+for manifest in Cargo.toml threads/Cargo.toml version/Cargo.toml; do
     step cargo clippy -q --manifest-path "$manifest" --no-deps -- -D warnings
 done
-# The C API (capi/): its Rust tests, and b3.h compiled as C11 and run.
-RUSTFLAGS="-D warnings" step cargo nextest run --cargo-quiet --release --manifest-path capi/Cargo.toml
 RUSTFLAGS="-D warnings" step cargo check -q --tests --examples --target x86_64-unknown-linux-gnu
 # A build for any other target stops in build.rs, naming official BLAKE3
 # (#160, #180): Windows, WebAssembly for the rest, x86-64 Linux with

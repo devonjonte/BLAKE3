@@ -245,8 +245,6 @@ def crate_of(path):
     p = path.replace("\\", "/")
     if p.startswith("threads/"):
         return "threads"
-    if p.startswith("capi/"):
-        return "capi"
     if p.startswith("version/"):
         return "version"
     return "."

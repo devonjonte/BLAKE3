@@ -109,11 +109,6 @@ jobs:
     # Test vectors.
     - name: test vectors
       run: sh tools/ci-locked.sh nextest run -p test_vectors
-    # The C API (capi/: b3.h over the crate).
-    - name: C API
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-c --release
-      env:
-        CARGO_PROFILE_RELEASE_PANIC: abort
 
   aarch64_without_sme2:
     # The AArch64 paths our machines (an M4 Max and a VM on it) never run:
@@ -159,10 +154,6 @@ jobs:
       env:
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu cortex-a72
         BLAKE3_EMULATED: 1
-    - name: C API
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-c --release
-      env:
-        CARGO_PROFILE_RELEASE_PANIC: abort
 
   aarch64_sme2_qemu:
     # Exercise Linux AArch64 SME2 detection, startup self-test, assembly
@@ -225,22 +216,6 @@ jobs:
       env:
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu max,sme-default-vector-length=64
         BLAKE3_EMULATED: 1
-
-  capi_macos:
-    name: "C API on macOS (installed consumers)"
-    runs-on: macos-latest
-    steps:
-    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-    - run: sh tools/ci-rust.sh stable
-    - run: sh tools/ci-tools.sh nextest cargo-c
-    # --lib check on Apple Silicon under -D warnings (without #[cfg(test)]).
-    - run: sh tools/ci-locked.sh check -p blake3-servil-core --lib
-    # The same installed-consumer test as on Linux: shared and static
-    # installations, pkg-config flags, C11 and C++11 callers.
-    - name: C API
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-c --release
-      env:
-        CARGO_PROFILE_RELEASE_PANIC: abort
 
   # The oldest GCC supported (CONTRIBUTING.md): Debian 12's, the oldest in a
   # supported distribution (Debian 11's support ended in August 2026). Older compilers are unsupported (GCC 5.4's
