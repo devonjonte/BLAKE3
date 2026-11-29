@@ -913,7 +913,7 @@ mod test {
         let calls = |f: &mut dyn FnMut()| -> Vec<(usize, usize)> {
             crate::KERNEL_HASH_MANY_CALLS.with(|v| v.borrow_mut().clear());
             f();
-            crate::KERNEL_HASH_MANY_CALLS.with(|v| v.borrow().clone())
+            crate::KERNEL_HASH_MANY_CALLS.with(|v| v.borrow().iter().map(|&(_, b, c)| (b, c)).collect())
         };
         for platform in crate::test::every_platform() {
             let is_512 = {

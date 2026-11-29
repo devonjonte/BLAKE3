@@ -101,7 +101,7 @@ pub(crate) unsafe fn hash_many_blocks(
         Platform::SSE41 => crate::sse41::ffi::blake3_servil_hash_many_sse41,
     };
     #[cfg(test)]
-    crate::record_hash_many_call(blocks, n);
+    crate::record_hash_many_call(platform, blocks, n);
     crate::ran_kernel(entry as *const ());
     // Sound: `platform` proves ISA support for `entry`; `inputs` holds valid `blocks`-block pointers and `out` was asserted to hold `n * OUT_LEN` bytes.
     unsafe { entry(input, n, blocks, key_ptr, counter, increment, flags, flags_start, flags_end, out_ptr) }

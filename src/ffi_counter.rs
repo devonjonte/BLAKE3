@@ -225,7 +225,7 @@ pub(crate) fn find_counter_range_on(
         FindHitCtx { counter_word, cw_off: counter_word * 4, blen_u8: template.len_u8(), key, root_flags: flags + ROOT_BLOCK_FLAGS, mask, target, platform };
 
     let mut found = 0usize;
-    let off = arch::find_counter_groups(&tmpl_words, &ctx, start, count, mask, target, &mut block, matches, &mut found);
+    let off = arch::find_counter_groups(&tmpl_words, &ctx, start, count, &mut block, matches, &mut found);
 
     // Serial tail (< 18 / < 11 / < 16 / < 8, or SSE4.1).
     for tail_off in off..count {
@@ -472,11 +472,11 @@ mod tests {
                 platform: avx2,
             };
             let mut found = 0usize;
-            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 35, u32::MAX, miss_t, &mut block, &mut got, &mut found), 32);
+            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 35, &mut block, &mut got, &mut found), 32);
             assert_eq!(found, 0);
             // Single exact group (`count == 8`) must run AVX2 `find`.
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 8, u32::MAX, miss_t, &mut block, &mut got, &mut found), 8);
+            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 8, &mut block, &mut got, &mut found), 8);
             assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(arch::avx2_find_kernel(36) as *const () as usize))));
         }
         #[cfg(target_arch = "aarch64")]
@@ -503,12 +503,37 @@ mod tests {
             };
             let mut got = [(0u32, [0u8; OUT_LEN]); 1];
             let mut found = 0usize;
-            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 35, u32::MAX, miss_t, &mut block, &mut got, &mut found), 33);
+            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 35, &mut block, &mut got, &mut found), 33);
             assert_eq!(found, 0);
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 11, u32::MAX, miss_t, &mut block, &mut got, &mut found), 11);
+            assert_eq!(arch::find_counter_groups(&words, &ctx, start, 11, &mut block, &mut got, &mut found), 11);
             assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(arch::neon_find_kernel(36) as *const () as usize))));
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "find_counter_range kernel hit disagreed with serial digest")]
+    fn record_find_hits_panics_when_hit_mask_disagrees_with_serial_digest() {
+        crate::initialize();
+        let tmpl = [0x33u8; 36];
+        let start = 7u32;
+        let expected = official_counter_range(Mode::Plain, &tmpl, 4, start, 1)[0];
+        let actual_w0 = u32::from_le_bytes([expected[0], expected[1], expected[2], expected[3]]);
+        let mut block = [0u8; BLOCK_LEN];
+        block[..36].copy_from_slice(&tmpl);
+        let ctx = FindHitCtx {
+            counter_word: 4,
+            cw_off: 16,
+            blen_u8: 36,
+            key: &crate::IV,
+            root_flags: CHUNK_START + CHUNK_END + ROOT,
+            mask: u32::MAX,
+            target: !actual_w0,
+            platform: Platform::detect(),
+        };
+        let mut matches = [(0u32, [0u8; OUT_LEN]); 1];
+        let mut found = 0usize;
+        record_find_hits(0, 1u64, start, &mut block, &ctx, &mut matches, &mut found);
     }
 
     #[test]

@@ -326,15 +326,15 @@ std::thread_local! {
     /// The lanes the rounded-up hash_many calls ran at since the test last
     /// cleared it, as a mask of widths (4 | 8 = 12: both).
     pub(crate) static ROUNDED_WIDTH: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-    /// `(blocks, inputs.len())` recorded at `Platform::hash_many` and
-    /// `pair::hash_many_blocks`, for verifying actual kernel dispatch widths.
-    pub(crate) static KERNEL_HASH_MANY_CALLS: core::cell::RefCell<std::vec::Vec<(usize, usize)>> = const { core::cell::RefCell::new(std::vec::Vec::new()) };
+    /// `(platform, blocks, inputs.len())` recorded at `Platform::hash_many` and
+    /// `pair::hash_many_blocks`, for verifying actual ISA + kernel dispatch widths.
+    pub(crate) static KERNEL_HASH_MANY_CALLS: core::cell::RefCell<std::vec::Vec<(crate::platform::Platform, usize, usize)>> = const { core::cell::RefCell::new(std::vec::Vec::new()) };
 }
 
 #[cfg(test)]
 #[inline(always)]
-pub(crate) fn record_hash_many_call(blocks: usize, count: usize) {
-    let _ = KERNEL_HASH_MANY_CALLS.try_with(|v| v.borrow_mut().push((blocks, count)));
+pub(crate) fn record_hash_many_call(platform: crate::platform::Platform, blocks: usize, count: usize) {
+    let _ = KERNEL_HASH_MANY_CALLS.try_with(|v| v.borrow_mut().push((platform, blocks, count)));
 }
 
 /// Note that `kind` happened: in the tests' record, and nothing in any
@@ -1163,7 +1163,11 @@ pub fn initialize() {
 /// ```
 /// ```compile_fail,E0599
 /// use blake3_servil_core::throughput::TreeHasher;
-/// let _ = TreeHasher::hash_many_on;
+/// let _ = TreeHasher::hash_many_on::<[[u8; 64]]>;
+/// ```
+/// ```compile_fail,E0599
+/// use blake3_servil_core::throughput::TreeHasher;
+/// let _ = TreeHasher::try_hash_group_on;
 /// ```
 /// ```compile_fail,E0599
 /// use blake3_servil_core::throughput::TreeHasher;

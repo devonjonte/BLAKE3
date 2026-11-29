@@ -466,7 +466,7 @@ impl Platform {
         #[cfg(test)]
         {
             crate::counted(crate::Counted::HashManyCall);
-            crate::record_hash_many_call(N / BLOCK_LEN, inputs.len());
+            crate::record_hash_many_call(*self, N / BLOCK_LEN, inputs.len());
         }
         match self {
             // Sound: `Platform::SSE41` is constructed only after CPUID verification.

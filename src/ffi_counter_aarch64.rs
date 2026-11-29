@@ -112,20 +112,17 @@ pub(super) fn hash_counter_groups<const OUT: usize>(
     done
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn find_counter_groups(
     tmpl_words: &[u32; 16],
     ctx: &FindHitCtx<'_>,
     start: u32,
     count: u64,
-    mask: u32,
-    target: u32,
     block: &mut [u8; BLOCK_LEN],
     matches: &mut [(u32, [u8; OUT_LEN])],
     found: &mut usize,
 ) -> u64 {
     let flags_and_len = u64::from_le_bytes([ctx.root_flags, ctx.blen_u8, 0, 0, 0, 0, 0, 0]);
-    let mt = mask_and_target_u64(mask, target);
+    let mt = mask_and_target_u64(ctx.mask, ctx.target);
     let mut off = 0u64;
 
     if matches!(ctx.platform, Platform::SME2 { .. }) && count >= 18 && *found != matches.len() {

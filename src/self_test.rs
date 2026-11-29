@@ -526,17 +526,26 @@ mod test {
                         ran.contains(&legacy) || ran.iter().any(|p| wide.contains(p)),
                         "startup self-test must exercise an AVX-512 kernel on AVX-512 hosts"
                     );
-                    assert!(calls.iter().any(|&(_, count)| count >= 16), "startup self-test must reach the 16-lane AVX-512 loop, saw {calls:?}");
+                    assert!(
+                        calls.iter().any(|&(plat, _, count)| plat == Platform::AVX512 && count >= 16),
+                        "startup self-test must reach the 16-lane AVX-512 loop, saw {calls:?}"
+                    );
                 }
                 Platform::AVX2 => {
                     let avx2 = crate::avx2::ffi::blake3_servil_hash_many_avx2 as *const () as usize;
                     assert!(ran.contains(&avx2), "startup self-test must exercise AVX2 on AVX2 hosts");
-                    assert!(calls.iter().any(|&(_, count)| count >= 8), "startup self-test must reach the 8-lane AVX2 loop, saw {calls:?}");
+                    assert!(
+                        calls.iter().any(|&(plat, _, count)| plat == Platform::AVX2 && count >= 8),
+                        "startup self-test must reach the 8-lane AVX2 loop, saw {calls:?}"
+                    );
                 }
                 Platform::SSE41 => {
                     let sse41 = crate::sse41::ffi::blake3_servil_hash_many_sse41 as *const () as usize;
                     assert!(ran.contains(&sse41), "startup self-test must exercise SSE4.1 on SSE4.1 hosts");
-                    assert!(calls.iter().any(|&(_, count)| count >= 4), "startup self-test must reach the 4-lane SSE4.1 loop, saw {calls:?}");
+                    assert!(
+                        calls.iter().any(|&(plat, _, count)| plat == Platform::SSE41 && count >= 4),
+                        "startup self-test must reach the 4-lane SSE4.1 loop, saw {calls:?}"
+                    );
                 }
             }
         }
@@ -644,9 +653,10 @@ mod test {
     }
 
     /// On an SME2 host, if the SME2 kernel declines during startup (e.g., due
-    /// to an unexpected SVL or TPIDR2 state), `run_checks()` must downgrade the
-    /// verified platform to `Platform::NEON` rather than publishing an untested
-    /// `Platform::SME2`; without decline it verifies and returns `Platform::SME2`.
+    /// to an unexpected SVL or TPIDR2 state), public `initialize()` (`Once`)
+    /// must downgrade the verified platform to `Platform::NEON` and keep it
+    /// downgraded on subsequent `initialize()` calls; in a clean process without
+    /// decline, `initialize()` verifies and publishes `Platform::SME2`.
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn test_declined_sme2_startup_publishes_neon_not_sme2() {
@@ -657,17 +667,44 @@ mod test {
         const CHILD: &str = "BLAKE3_SERVIL_TEST_SME2_DECLINE";
         // Under QEMU (`BLAKE3_EMULATED`) nextest runs each test in its own
         // process and spawning `current_exe()` would escape the emulator;
-        // natively, spawn an isolated child so parallel `cargo test` threads
-        // cannot observe `PLANTED_SME2_DECLINE`.
-        if std::env::var_os(CHILD).is_none() && !under_emulator!() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "self_test::test::test_declined_sme2_startup_publishes_neon_not_sme2", "--nocapture", "--test-threads", "1"])
-                .env(CHILD, "1")
-                .output()
-                .expect("spawn child");
-            assert!(out.status.success(), "child failed: {:?}\n{}", out.status, std::string::String::from_utf8_lossy(&out.stderr));
-            return;
+        // natively, spawn two isolated children so each exercises the real
+        // once-only `crate::initialize()` path cleanly.
+        if !under_emulator!() {
+            match std::env::var(CHILD).as_deref() {
+                Err(_) => {
+                    for mode in ["declined", "accepted"] {
+                        let out = std::process::Command::new(std::env::current_exe().unwrap())
+                            .args(["--exact", "self_test::test::test_declined_sme2_startup_publishes_neon_not_sme2", "--nocapture", "--test-threads", "1"])
+                            .env(CHILD, mode)
+                            .output()
+                            .expect("spawn child");
+                        assert!(out.status.success(), "child ({mode}) failed: {:?}\n{}", out.status, std::string::String::from_utf8_lossy(&out.stderr));
+                    }
+                    return;
+                }
+                Ok("declined") => {
+                    crate::sme2::PLANTED_SME2_DECLINE.store(true, Relaxed);
+                    crate::initialize();
+                    assert_eq!(Platform::detect(), Platform::NEON, "declined SME2 startup must publish verified NEON");
+                    assert!(!crate::thread_support::has_sme2(), "has_sme2() must be false after declined SME2 startup");
+                    // Once published as NEON, clearing the decline flag and calling
+                    // `initialize()` again must NOT promote NEON back to SME2.
+                    crate::sme2::PLANTED_SME2_DECLINE.store(false, Relaxed);
+                    crate::initialize();
+                    assert_eq!(Platform::detect(), Platform::NEON, "Once must not promote NEON back to SME2");
+                    assert!(!crate::thread_support::has_sme2(), "has_sme2() must stay false after Once");
+                    return;
+                }
+                Ok("accepted") => {
+                    crate::initialize();
+                    assert_eq!(Platform::detect(), Platform::SME2, "accepted SME2 startup must publish SME2");
+                    assert!(crate::thread_support::has_sme2(), "has_sme2() must be true after accepted SME2 startup");
+                    return;
+                }
+                Ok(other) => panic!("unexpected {CHILD}={other}"),
+            }
         }
+        // Under QEMU, exercise both branches directly via `run()`.
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -676,13 +713,11 @@ mod test {
         }
         let _reset = Reset;
         crate::sme2::PLANTED_SME2_DECLINE.store(true, Relaxed);
-        let declined_checked = run();
-        assert_eq!(declined_checked, CASES.len());
+        assert_eq!(run(), CASES.len());
         assert_eq!(Platform::detect(), Platform::NEON, "declined SME2 startup must publish verified NEON");
         assert!(!crate::thread_support::has_sme2(), "has_sme2() must be false after declined SME2 startup");
         crate::sme2::PLANTED_SME2_DECLINE.store(false, Relaxed);
-        let ok_checked = run();
-        assert_eq!(ok_checked, CASES.len());
+        assert_eq!(run(), CASES.len());
         assert_eq!(Platform::detect(), Platform::SME2, "accepted SME2 startup must publish SME2");
         assert!(crate::thread_support::has_sme2(), "has_sme2() must be true after accepted SME2 startup");
     }
