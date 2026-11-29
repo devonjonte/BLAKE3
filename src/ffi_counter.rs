@@ -512,7 +512,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "find_counter_range kernel hit disagreed with serial digest")]
     fn record_find_hits_panics_when_hit_mask_disagrees_with_serial_digest() {
         crate::initialize();
         let tmpl = [0x33u8; 36];
@@ -531,9 +530,17 @@ mod tests {
             target: !actual_w0,
             platform: Platform::detect(),
         };
-        let mut matches = [(0u32, [0u8; OUT_LEN]); 1];
+        let canary = (0xdead_beefu32, [0xa5u8; OUT_LEN]);
+        let mut matches = [canary; 1];
         let mut found = 0usize;
-        record_find_hits(0, 1u64, start, &mut block, &ctx, &mut matches, &mut found);
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            record_find_hits(0, 1u64, start, &mut block, &ctx, &mut matches, &mut found);
+        }))
+        .expect_err("disagreeing hit_mask must panic before recording");
+        let msg = err.downcast_ref::<&str>().copied().or_else(|| err.downcast_ref::<std::string::String>().map(|s| s.as_str())).unwrap_or("");
+        assert!(msg.contains("find_counter_range kernel hit disagreed with serial digest"), "unexpected panic message: {msg:?}");
+        assert_eq!(found, 0, "rejected hit must not increment found");
+        assert_eq!(matches[0], canary, "rejected hit must not overwrite caller matches slot");
     }
 
     #[test]

@@ -326,15 +326,15 @@ std::thread_local! {
     /// The lanes the rounded-up hash_many calls ran at since the test last
     /// cleared it, as a mask of widths (4 | 8 = 12: both).
     pub(crate) static ROUNDED_WIDTH: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-    /// `(platform, blocks, inputs.len())` recorded at `Platform::hash_many` and
-    /// `pair::hash_many_blocks`, for verifying actual ISA + kernel dispatch widths.
-    pub(crate) static KERNEL_HASH_MANY_CALLS: core::cell::RefCell<std::vec::Vec<(crate::platform::Platform, usize, usize)>> = const { core::cell::RefCell::new(std::vec::Vec::new()) };
+    /// `(blocks, inputs.len())` recorded at `Platform::hash_many` and
+    /// `pair::hash_many_blocks`, for verifying logical dispatch arrangements.
+    pub(crate) static KERNEL_HASH_MANY_CALLS: core::cell::RefCell<std::vec::Vec<(usize, usize)>> = const { core::cell::RefCell::new(std::vec::Vec::new()) };
 }
 
 #[cfg(test)]
 #[inline(always)]
-pub(crate) fn record_hash_many_call(platform: crate::platform::Platform, blocks: usize, count: usize) {
-    let _ = KERNEL_HASH_MANY_CALLS.try_with(|v| v.borrow_mut().push((platform, blocks, count)));
+pub(crate) fn record_hash_many_call(blocks: usize, count: usize) {
+    let _ = KERNEL_HASH_MANY_CALLS.try_with(|v| v.borrow_mut().push((blocks, count)));
 }
 
 /// Note that `kind` happened: in the tests' record, and nothing in any
@@ -412,6 +412,9 @@ std::thread_local! {
     /// Number of assembly entry-point invocations recorded by `ran_kernel`
     /// since the test last reset it.
     pub(crate) static RAN_KERNEL_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// `(entry_address, input_count)` recorded at the final FFI invocation of
+    /// multi-lane kernels, pairing the exact executed entry with its width.
+    pub(crate) static RAN_KERNEL_WIDTHS: core::cell::RefCell<std::vec::Vec<(usize, usize)>> = const { core::cell::RefCell::new(std::vec::Vec::new()) };
 }
 
 /// Note that the assembly entry point at `entry` ran (in the tests'
@@ -425,6 +428,17 @@ pub(crate) fn ran_kernel(entry: *const ()) {
         let _ = RAN_KERNEL_CALLS.try_with(|c| c.set(c.get() + 1));
     }
     let _ = entry;
+}
+
+/// Note that the assembly entry point at `entry` ran with `width` inputs (in
+/// the tests' record; nothing in any other build).
+#[inline(always)]
+#[allow(dead_code)]
+pub(crate) fn ran_kernel_width(entry: *const (), width: usize) {
+    ran_kernel(entry);
+    #[cfg(test)]
+    let _ = RAN_KERNEL_WIDTHS.try_with(|v| v.borrow_mut().push((entry as usize, width)));
+    let _ = width;
 }
 
 use core::cmp;
@@ -1161,13 +1175,23 @@ pub fn initialize() {
 /// use blake3_servil_core::throughput::TreeHasher;
 /// let _ = TreeHasher::hash_on;
 /// ```
-/// ```compile_fail,E0599
-/// use blake3_servil_core::throughput::TreeHasher;
-/// let _ = TreeHasher::hash_many_on::<[[u8; 64]]>;
+/// Signature-independent check that retired `*_on` methods stay absent on
+/// `TreeHasher` (any re-exposed inherent method shadows the trait constant
+/// and fails compilation with E0308 on both stable and nightly):
 /// ```
-/// ```compile_fail,E0599
 /// use blake3_servil_core::throughput::TreeHasher;
-/// let _ = TreeHasher::try_hash_group_on;
+/// trait RetiredCheck {
+///     #[allow(non_upper_case_globals)]
+///     const hash_many_on: ();
+///     #[allow(non_upper_case_globals)]
+///     const try_hash_group_on: ();
+/// }
+/// impl RetiredCheck for TreeHasher {
+///     const hash_many_on: () = ();
+///     const try_hash_group_on: () = ();
+/// }
+/// let (): () = TreeHasher::hash_many_on;
+/// let (): () = TreeHasher::try_hash_group_on;
 /// ```
 /// ```compile_fail,E0599
 /// use blake3_servil_core::throughput::TreeHasher;
