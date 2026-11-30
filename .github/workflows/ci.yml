@@ -329,21 +329,18 @@ jobs:
     # GitHub's runners vary: the AVX-512 forms are checked on those that
     # have AVX-512, and this line says which this one is.
     - run: grep -o -w 'avx512f\|avx512vl\|avx2\|sse4_1' /proc/cpuinfo | sort -u
-    # In the container releases are built in, with LLVM 18 from the day of
-    # Ubuntu's archive the toolchain file names (GitHub's image has no
-    # llvm-objdump): what the check installs is the same on every run.
-    # ca-certificates comes first, from the archive of the day: the snapshot
-    # is served over HTTPS.
-    # Cache the downloaded .deb archives and z3 wheel across runs so slow
-    # snapshot.ubuntu.com fetches do not push this job near its 30-minute
-    # timeout. apt still verifies every cached .deb against the signed
-    # snapshot Packages index, and pip --require-hashes verifies the wheel.
+    # In the digest-pinned Ubuntu 26.04 container from tools/release.toolchain
+    # (GitHub's image has no llvm-objdump). Install packages from signed
+    # archive.ubuntu.com rather than snapshot.ubuntu.com (which throttles to
+    # ~60 KB/s with 503s and repeatedly timed out this 30-minute job on
+    # cold-cache branches). apt still verifies every package against Ubuntu's
+    # signed Release/Packages indexes, and pip --require-hashes verifies z3.
     - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           /tmp/x86-model-apt
           /tmp/x86-model-pip
-        key: x86-model-v1-${{ hashFiles('tools/release.toolchain') }}-z3-5.4.1.0
+        key: x86-model-v2-${{ hashFiles('tools/release.toolchain') }}-z3-5.4.1.0
     - run: |
         mkdir -p /tmp/x86-model-apt /tmp/x86-model-pip
         printf '%s\n' \
@@ -358,7 +355,6 @@ jobs:
           -v /tmp/x86-model-pip:/root/.cache/pip \
           -w /src "$(sed -n 's/^image //p' tools/release.toolchain)" sh -euc '
           rm -f /etc/apt/apt.conf.d/docker-clean
-          snapshot=$(sed -n "s/^apt-snapshot //p" tools/release.toolchain)
           export DEBIAN_FRONTEND=noninteractive
           apt="apt-get -q -o Acquire::Retries=5 -o Acquire::http::Timeout=30"
           retry() {
@@ -371,9 +367,7 @@ jobs:
             done
           }
           retry $apt update
-          retry $apt install -y --no-install-recommends ca-certificates
-          retry $apt update --snapshot "$snapshot"
-          retry $apt install -y --no-install-recommends --snapshot "$snapshot" python3 python3-pip gcc libc6-dev llvm-18 lld-18 clang-18
+          retry $apt install -y --no-install-recommends ca-certificates python3 python3-pip gcc libc6-dev llvm-18 lld-18 clang-18
           pip install --break-system-packages --require-hashes -r /tmp/z3.req
           rm -rf /var/cache/apt/archives/partial /var/cache/apt/archives/lock
           chmod -R a+rX /var/cache/apt/archives /root/.cache/pip
