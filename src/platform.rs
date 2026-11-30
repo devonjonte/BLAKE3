@@ -54,6 +54,7 @@ pub(crate) enum Platform {
 /// accepted costs (Zooko, September 2026): two programs sharing the machine
 /// lose the cells where each held an SME unit, and their small batches
 /// 6-16%.
+#[must_use = "dropping Sme2Turn immediately releases the SME2 turn"]
 pub struct Sme2Turn {
     platform: Platform,
     #[cfg(target_arch = "aarch64")]

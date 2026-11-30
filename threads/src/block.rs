@@ -5,14 +5,8 @@
 use std::borrow::Cow;
 
 use crate::BLOCK_LEN;
+use blake3_servil_core::throughput::blocks_per;
 pub use blake3_servil_core::throughput::{Block, Part};
-
-/// The blocks each message of `message_len` bytes takes: its bytes in
-/// whole blocks, one for an empty message.
-#[inline]
-fn blocks_per(message_len: usize) -> usize {
-    message_len.div_ceil(BLOCK_LEN).max(1)
-}
 
 /// Messages of one length in [`Block`]s, the batch calls' input: each
 /// message starts a block, and every byte past each message's end is zero,
@@ -285,6 +279,7 @@ pub trait Prepared: sealed::Sealed {
     /// throughput::hash_many(Mode::Plain, &batch.part(3..8), &mut parts[3..]);
     /// assert_eq!(whole, parts);
     /// ```
+    #[inline]
     fn part(&self, messages: core::ops::Range<usize>) -> Part<'_> {
         let slot = self.slot();
         assert!(messages.start <= messages.end && messages.end <= self.bytes().len() / slot, "the part {messages:?} lies within the batch");

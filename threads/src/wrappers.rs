@@ -7,7 +7,7 @@
 use core::cmp;
 use core::fmt;
 
-use crate::throughput::{Block, Cv, LastCv, Part, Prepared};
+use crate::throughput::{Block, Cv, LastCv, Prepared};
 use crate::{Hash, Mode, OUT_LEN};
 
 /// An incremental reader for extended output, returned by
@@ -235,9 +235,7 @@ impl TreeHasher {
     /// The hashes of `batch`'s messages, on the calling thread.
     #[inline]
     pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        // Sound: `batch` is a sealed `Prepared` batch whose slot width and padding invariants hold.
-        let part = unsafe { Part::from_checked_slots(batch.bytes(), batch.message_len(), batch.slot()) };
-        self.0.hash_many(&part, out);
+        self.0.hash_many(&batch.part(0..batch.bytes().len() / batch.slot()), out);
     }
 
     /// Hash `out.len()` single-block counter-range messages in this mode.

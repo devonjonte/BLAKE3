@@ -149,18 +149,14 @@
 //!   lazily allocates one reusable 64 KiB thread-local scratch block; during
 //!   thread-local teardown after that block is destroyed, it falls back to
 //!   stack scratch): [`convenience::hash`], [`throughput::hash`],
-//!   [`throughput::hash_many`], [`Hasher::update`](convenience::Hasher::update)
+//!   [`throughput::hash_many`], [`throughput::hash_each`],
+//!   [`Hasher::update`](convenience::Hasher::update)
 //!   and [`Hasher::finalize`](convenience::Hasher::finalize), and
 //!   [`OutputReader`].
-//!   [`Hasher::update_reader`](convenience::Hasher::update_reader) uses a 64 KiB
+//!   [`Hasher::update_reader`](convenience::Hasher::update_reader) uses an 8 KiB
 //!   stack buffer for the first read (even on immediate EOF), and promotes to a
-//!   1 MiB heap buffer once 65,536 bytes or more are read before EOF, freed when
-//!   it returns. [`throughput::hash_each`] keeps reusable per-thread `Vec`
-//!   storage for messages of 2 to 15 chunks (16 bytes per message and 32 bytes
-//!   per chunk of payload, plus `Vec` capacity): its first such collection and
-//!   a larger one grow that storage, and a repeated collection on a live
-//!   thread allocates nothing; during thread-local teardown after that storage
-//!   is destroyed, multi-chunk collections fall back to call-local `Vec`s.
+//!   1 MiB heap buffer once 8,192 bytes or more are read before EOF, freed when
+//!   it returns.
 //! - **Grouped incremental calls** use bounded stack tables and tree buffers.
 //!   [`throughput::update_each`] allocates and frees nothing beyond the
 //!   one-time per-thread SME2 flat-walk scratch noted above if a fresh thread
@@ -604,9 +600,7 @@ pub mod throughput {
     /// The hashes of a [`Prepared`] batch's messages, in `mode`, on the calling thread.
     #[inline(always)]
     pub fn hash_many<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        // Sound: `batch` is a sealed `Prepared` batch whose slot width and padding invariants hold.
-        let part = unsafe { Part::from_checked_slots(batch.bytes(), batch.message_len(), batch.slot()) };
-        blake3_servil_core::throughput::hash_many(mode, &part, out);
+        blake3_servil_core::throughput::hash_many(mode, &batch.part(0..batch.bytes().len() / batch.slot()), out);
     }
 
     /// Feed each piece to its [`Hasher`], hashing full staged groups together across hashers.

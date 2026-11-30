@@ -65,8 +65,9 @@ impl core::fmt::Debug for Block {
 
 /// The blocks each message of `message_len` bytes takes: its bytes in
 /// whole blocks, one for an empty message.
+#[doc(hidden)]
 #[inline]
-pub(crate) fn blocks_per(message_len: usize) -> usize {
+pub fn blocks_per(message_len: usize) -> usize {
     message_len.div_ceil(BLOCK_LEN).max(1)
 }
 

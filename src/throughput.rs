@@ -23,6 +23,8 @@
 //! For one call per hash, any slice, the result returned, see the
 //! [`convenience`](crate::convenience) API.
 
+#[doc(hidden)]
+pub use crate::block::blocks_per;
 pub use crate::block::{Batch, Block, Part, Prepared};
 pub use crate::each::{finalize_each, hash_each, update_each};
 
