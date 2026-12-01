@@ -172,6 +172,7 @@ mod stage {
         /// of zeros apart (a new Hasher's stage is unwritten, and a reset one's
         /// holds the last message).
         #[inline(always)]
+        #[cfg_attr(target_arch = "riscv64", allow(dead_code))]
         pub(crate) fn first_block(&self) -> &[u8; BLOCK_LEN] {
             static EMPTY: [u8; BLOCK_LEN] = [0; BLOCK_LEN];
             if self.len == 0 {
@@ -439,16 +440,19 @@ impl Hasher {
     }
 
     #[inline(always)]
+    #[cfg_attr(target_arch = "riscv64", allow(dead_code))]
     pub(crate) fn staged_len(&self) -> usize {
         self.stage.len()
     }
 
     #[inline(always)]
+    #[cfg_attr(target_arch = "riscv64", allow(dead_code))]
     pub(crate) fn chunk_state(&self) -> &ChunkState {
         &self.core.chunk_state
     }
 
     #[inline(always)]
+    #[cfg_attr(target_arch = "riscv64", allow(dead_code))]
     pub(crate) fn stage_first_block(&self) -> &[u8; BLOCK_LEN] {
         self.stage.first_block()
     }
@@ -456,11 +460,13 @@ impl Hasher {
     /// True when the whole message is plain mode, at most one chunk, and
     /// sits completely in the stage (`finalize_each` batching).
     #[inline(always)]
+    #[cfg_attr(target_arch = "riscv64", allow(dead_code))]
     pub(crate) fn is_plain_single_chunk_staged(&self) -> bool {
         self.stage.len() <= CHUNK_LEN && self.core.count() == 0 && self.core.domain.is_plain()
     }
 
     /// The bytes gathered in the stage.
+    #[cfg_attr(target_arch = "riscv64", allow(dead_code))]
     pub(crate) fn staged_bytes(&self) -> &[u8] {
         self.stage.as_bytes()
     }
@@ -1335,13 +1341,17 @@ mod test {
                             "plain turn stages first chunk, len={len}"
                         );
                     } else {
-                        assert_ne!(
-                            entries_run(&mut || {
-                                turn.finalize();
-                            }),
-                            one_shot,
-                            "the control: from a chunk state, len={len}"
-                        );
+                        // RISC-V Tier 2 has a single scalar kernel for both
+                        // paths, so the entry record cannot tell them apart.
+                        if cfg!(not(target_arch = "riscv64")) {
+                            assert_ne!(
+                                entries_run(&mut || {
+                                    turn.finalize();
+                                }),
+                                one_shot,
+                                "the control: from a chunk state, len={len} (must differ from the one-shot entries)"
+                            );
+                        }
                     }
                 }
             }
@@ -1444,7 +1454,7 @@ mod test {
         for (h, len) in hashers.iter().zip([2500, 65]) {
             assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(mode, &input[..len]), "{len} bytes");
         }
-        if !cfg!(target_arch = "aarch64") {
+        if !cfg!(any(target_arch = "aarch64", target_arch = "riscv64")) {
             assert!(hashers[0].core.chunk_state.count() > 0 && hashers[0].stage.len() > 0, "a chunk in the core, bytes in the stage");
             assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].get()), 0);
         }

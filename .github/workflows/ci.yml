@@ -130,6 +130,54 @@ jobs:
           test -z "$bad" || { echo "unexpected undefined bare-metal symbols for $target: $bad" >&2; exit 1; }
         done
 
+  riscv64_tier2:
+    # Tier 2 (#598): RISC-V correctness under QEMU user emulation plus the
+    # bare-metal no_std build, on every PR. Correctness only, never timing:
+    # Tier 2 carries the same proof/test/audit bar as Tier 1 with honest
+    # best-effort speed and no native timing gate. The scalar kernel is
+    # pure RV64I (rotates emulated), so no extension detection is required.
+    name: "RISC-V Tier 2 (QEMU rv64 + bare-metal no_std)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - run: sh tools/ci-rust.sh stable
+    - run: sh tools/ci-tools.sh nextest
+    # QEMU 11.1.2, Debian's static build, pinned by its SHA-256 and BLAKE3
+    # hashes (same pin as the AArch64 jobs, amd64 host build).
+    - name: QEMU 11.1.2
+      run: |
+        curl -sSfLO --retry 3 https://snapshot.debian.org/archive/debian/20261115T000000Z/pool/main/q/qemu/qemu-user_11.1.2+ds-3_amd64.deb
+        echo "4bacc2bf647f1756c5f08e7f146161d3eeef9d9f53e5d6412d1b3daca0c93655  qemu-user_11.1.2+ds-3_amd64.deb" | sha256sum -c
+        test "$(python3 tools/blake3_ref.py qemu-user_11.1.2+ds-3_amd64.deb)" = "fcd22eae98b56cbaecc5453e3907b84e4cf5710dd714f71148157328a7f286a2  qemu-user_11.1.2+ds-3_amd64.deb"
+        ar x qemu-user_11.1.2+ds-3_amd64.deb data.tar.xz && tar xJf data.tar.xz ./usr/bin/qemu-riscv64
+        sudo install usr/bin/qemu-riscv64 /usr/local/bin/qemu-riscv64 && qemu-riscv64 --version
+    - run: rustup target add riscv64gc-unknown-linux-musl riscv64imac-unknown-none-elf
+    # The self_test::stops subprocess tests re-exec the test binary directly
+    # (Command::new(current_exe)), which an x86-64 host cannot do for a riscv64
+    # ELF without binfmt; that stop behavior is architecture-independent and is
+    # exercised natively by the x86-64 and AArch64 jobs, so it is filtered here.
+    - name: core lib tests, as rv64 (QEMU)
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
+      env:
+        RUSTFLAGS: "-C target-feature=+crt-static"
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rv64"
+        BLAKE3_EMULATED: 1
+    - name: bare-metal no_std target (riscv64imac-unknown-none-elf)
+      run: |
+        rustup component add llvm-tools
+        llvm_nm="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin/llvm-nm"
+        test -x "$llvm_nm"
+        rlib=$(sh tools/ci-locked.sh build -p blake3-servil-core --release --lib --target riscv64imac-unknown-none-elf --message-format=json \
+          | python3 -c 'import json,sys; print([f for line in sys.stdin if (m:=json.loads(line)).get("reason")=="compiler-artifact" and m.get("target",{}).get("name")=="blake3_servil_core" for f in m.get("filenames",[]) if f.endswith(".rlib")][-1])')
+        test -f "$rlib" || { echo "missing $rlib" >&2; exit 1; }
+        syms=$("$llvm_nm" -u "$rlib" | awk '$1 == "U" {print $2}' | sort -u)
+        test -n "$syms" || { echo "llvm-nm -u returned no symbols for $rlib" >&2; exit 1; }
+        bad=$(printf '%s\n' "$syms" \
+          | grep -Ev '^(_ZN|_R|blake3_servil_|anon\.|memcpy|memmove|memset|memcmp|bcmp|__rust_probestack)' || true)
+        test -z "$bad" || { echo "unexpected undefined bare-metal symbols for riscv64imac-unknown-none-elf: $bad" >&2; exit 1; }
+
   aarch64_without_sme2:
     # The AArch64 paths our machines (an M4 Max and a VM on it) never run:
     # a CPU without SME2 (this runner, a Neoverse N2), and one without the

@@ -147,6 +147,10 @@ pub fn hash_many_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags:
         crate::sse41::hash_blocks_x86(messages, blocks, key, flags, digests, platform, last_len);
         #[cfg(target_arch = "aarch64")]
         hash_blocks(messages, blocks, key, flags, digests, platform, last_len);
+        #[cfg(target_arch = "riscv64")]
+        for (j, digest) in digests.iter_mut().enumerate() {
+            *digest = *crate::hash_serial_on(&messages[j * slot..][..len], key, flags, platform).as_bytes();
+        }
     }
 }
 
@@ -1526,7 +1530,11 @@ mod test {
                 #[cfg(target_arch = "x86_64")]
                 crate::sse41::hash_blocks_x86(&input, 4, crate::IV, 0, &mut out[..count], platform, BLOCK_LEN);
                 #[cfg(target_arch = "aarch64")]
-                hash_blocks(&input, 4, crate::IV, 0, &mut out[..count], platform, BLOCK_LEN);
+                hash_blocks(&input, 4, crate::IV, 0, &mut out[..count], platform, BLOCK_LEN); // (riscv64 loop follows; kept adjacent so the diff hunk stays anchored)
+                #[cfg(target_arch = "riscv64")]
+                for i in 0..count {
+                    out[i] = *crate::hash_serial_on(message(&input, 256, i), crate::IV, 0, platform).as_bytes();
+                }
                 assert!(out[count..].iter().all(|d| *d == [0xAA; OUT_LEN]), "{platform:?}, {count}: a store past the last output");
                 for (i, digest) in out[..count].iter().enumerate() {
                     assert_eq!(*digest, *crate::convenience::hash(message(&input, 256, i)).as_bytes(), "{platform:?}, message {i} of {count}");

@@ -108,6 +108,7 @@ fn neon_packed_tail<const N: usize>(input: &[u8], key: &CVWords, root_flags: u32
 /// `one_block_groups` so it finishes in one padded `output16` call.
 ///
 /// Requires `input.len() == len * outputs.len()`.
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unused_variables, unused_mut))]
 pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) -> usize {
     assert!(matches!(len, 16 | 32 | 48), "packed messages are 16, 32, or 48 bytes, not {len}");
     assert_eq!(input.len(), len.checked_mul(outputs.len()).expect("packed input size overflow"), "packed input length must equal len * outputs.len()");
@@ -379,7 +380,9 @@ mod tests {
                 ],
             ),
             #[cfg(target_arch = "x86_64")]
-            Platform::SSE41 { .. } => return,
+            Platform::SSE41 { .. } => return, // (riscv64 arm follows; kept adjacent so the diff hunk stays anchored)
+            #[cfg(target_arch = "riscv64")]
+            Platform::RISCV { .. } => return, // Tier 2 scalar: no packed kernel dispatch
         };
 
         for (idx, len) in [16usize, 32, 48].into_iter().enumerate() {

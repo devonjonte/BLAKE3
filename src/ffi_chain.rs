@@ -26,6 +26,9 @@ mod arch;
 #[cfg(target_arch = "x86_64")]
 #[path = "ffi_chain_x86.rs"]
 mod arch;
+#[cfg(target_arch = "riscv64")]
+#[path = "ffi_chain_riscv.rs"]
+mod arch;
 
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) use arch::{call_sme2_chain, entries_neon, entries_sme2};
@@ -118,6 +121,7 @@ fn varlen_lane_width(platform: Platform, active_count: usize, total_work: u64) -
 /// Uses fixed stack storage (zero heap allocations) in waves of up to 128
 /// nonzero chains, covering typical hash-based signature verification waves
 /// (e.g., 21 WOTS+C, 27 U-PORS, or 126 batched chains) in a single wave.
+#[cfg_attr(target_arch = "riscv64", allow(unreachable_code))]
 pub(crate) fn hash_chains_varlen_32_trunc16_on(
     init: &[[u8; CHAIN_IN_LEN]],
     steps: &[u32],
@@ -132,7 +136,15 @@ pub(crate) fn hash_chains_varlen_32_trunc16_on(
         return;
     }
 
-    // Serial-only platforms (SSE4.1) need neither queuing nor LPT sorting.
+    // Serial-only platforms (SSE4.1, RISC-V Tier 2) need neither queuing nor LPT sorting.
+    #[cfg(target_arch = "riscv64")]
+    {
+        let _ = platform;
+        for ((src, &st), dst) in init.iter().zip(steps.iter()).zip(out.iter_mut()) {
+            *dst = hash_chain_serial_one(src, st, key, flags, platform);
+        }
+        return;
+    }
     #[cfg(target_arch = "x86_64")]
     if matches!(platform, Platform::SSE41 { .. }) {
         for ((src, &st), dst) in init.iter().zip(steps.iter()).zip(out.iter_mut()) {

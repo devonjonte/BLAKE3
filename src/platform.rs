@@ -8,6 +8,8 @@ pub(crate) const MAX_SIMD_DEGREE: usize = 32;
 #[cfg(target_arch = "aarch64")]
 // See sme2::DEGREE.
 pub(crate) const MAX_SIMD_DEGREE: usize = crate::sme2::DEGREE;
+#[cfg(target_arch = "riscv64")]
+pub(crate) const MAX_SIMD_DEGREE: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -35,6 +37,10 @@ pub(crate) enum Platform {
     #[cfg(target_arch = "aarch64")]
     #[non_exhaustive]
     SME2 = 7,
+    /// Tier 2 scalar RISC-V (#598): one chunk at a time.
+    #[cfg(target_arch = "riscv64")]
+    #[non_exhaustive]
+    RISCV = 8,
 }
 
 /// One SME2 call at a time per process (all but always: two calls taking
@@ -318,6 +324,12 @@ impl Platform {
             // selection (NEON is mandatory on AArch64).
             if sme2_detected() { Platform::SME2 } else { Platform::NEON }
         }
+        #[cfg(target_arch = "riscv64")]
+        {
+            // Tier 2 (#598): the scalar backend runs on every RV64GC core;
+            // Zbb/RVV dispatch arrives with their kernels in later phases.
+            Platform::RISCV
+        }
     }
 
     /// The selection's name, for reports.
@@ -333,6 +345,8 @@ impl Platform {
             Platform::NEON => "NEON",
             #[cfg(target_arch = "aarch64")]
             Platform::SME2 => "SME2",
+            #[cfg(target_arch = "riscv64")]
+            Platform::RISCV => "RISC-V scalar",
         }
     }
 
@@ -369,6 +383,10 @@ impl Platform {
             Platform::NEON => NEON_DEGREE,
             #[cfg(target_arch = "aarch64")]
             Platform::SME2 => crate::sme2::DEGREE,
+            // Batch width per call (the serial scalar kernel loops over
+            // them); the tree walk requires a degree of at least 2.
+            #[cfg(target_arch = "riscv64")]
+            Platform::RISCV => 4,
         }
     }
 
@@ -385,6 +403,8 @@ impl Platform {
             // every AArch64 core, so the NEON and SME2 platforms share it.
             #[cfg(target_arch = "aarch64")]
             Platform::NEON | Platform::SME2 => crate::neon_hybrid::compress_in_place(cv, block, block_len, counter, flags),
+            #[cfg(target_arch = "riscv64")]
+            Platform::RISCV => crate::riscv::compress_in_place(cv, block, block_len, counter, flags),
         }
     }
 
@@ -409,7 +429,7 @@ impl Platform {
                 crate::neon_hybrid::compress_blocks(cv, blocks.as_ptr(), count, counter, flags, flags_start);
             }
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
         {
             let mut block_flags = flags | flags_start;
             for block in blocks[..count * BLOCK_LEN].chunks_exact(BLOCK_LEN) {
@@ -431,6 +451,8 @@ impl Platform {
             // The one-block extended-output kernel (neon_hybrid::xof_block).
             #[cfg(target_arch = "aarch64")]
             Platform::NEON | Platform::SME2 => crate::neon_hybrid::xof_block(cv, block, block_len, counter, flags),
+            #[cfg(target_arch = "riscv64")]
+            Platform::RISCV => crate::riscv::compress_xof(cv, block, block_len, counter, flags),
         }
     }
 
@@ -485,6 +507,8 @@ impl Platform {
             // Sound: startup verified FEAT_SME2; SME2 assembly checks the calling thread's SVL at entry and falls back to NEON if != 512 bits.
             #[cfg(target_arch = "aarch64")]
             Platform::SME2 => unsafe { crate::sme2::hash_many(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out) },
+            #[cfg(target_arch = "riscv64")]
+            Platform::RISCV => crate::riscv::hash_many(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out),
         }
     }
 
@@ -523,8 +547,8 @@ impl Platform {
                         crate::neon_hybrid::xof_tail(cv, block, block_len, counter.wrapping_add((done / BLOCK_LEN) as u64), flags, &mut out[done..]);
                     }
                 }
-                // SSE4.1 and AVX2, without an xof_many kernel: block by block.
-                #[cfg(target_arch = "x86_64")]
+                // SSE4.1/AVX2 (x86-64) and RISC-V scalar, without an xof_many kernel: block by block.
+                #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
                 for out_array in out.as_chunks_mut::<BLOCK_LEN>().0 {
                     *out_array = self.compress_xof(cv, block, block_len, counter, flags);
                     counter += 1;
@@ -577,7 +601,14 @@ impl Platform {
     pub(crate) fn sme2() -> Option<Self> {
         // Issue Platform::SME2 only when the startup self-test actually tested
         // SME2 (recorded as the process platform) and this thread's SVL is 512 bits.
-        if sme2_allowed(Self::detect(), sme2_detected()) { Some(Self::SME2) } else { None }
+        if sme2_allowed(Self::detect(), sme2_detected()) { Some(Self::SME2) } else { None } // (riscv() follows on riscv64; kept adjacent so the diff hunk stays anchored)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn riscv() -> Option<Self> {
+        // Tier 2 (#598)
+        Self::require_initialized();
+        Some(Self::RISCV)
     }
 }
 

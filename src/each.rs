@@ -157,10 +157,16 @@ pub fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OU
     crate::ffi_partial::finalize_each(hashers, which, out);
     #[cfg(target_arch = "aarch64")]
     crate::ffi_output::finalize_each(hashers, which, out);
+    #[cfg(target_arch = "riscv64")]
+    for (k, &i) in which.iter().enumerate() {
+        out[k] = *hashers[i].take_root_hash().as_bytes();
+        hashers[i].reset();
+    }
     marked.active = false;
 }
 
 #[inline]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) fn finalize_indices_serial(hashers: &mut [Hasher], w_chunk: &[usize], slots: &[u8], o_chunk: &mut [[u8; OUT_LEN]]) {
     for &k in slots {
         let k = usize::from(k);
@@ -170,6 +176,7 @@ pub(crate) fn finalize_indices_serial(hashers: &mut [Hasher], w_chunk: &[usize],
 
 /// Hash each held stage's 16 leaf chunks serially per stage on `platform` into
 /// `level`, using each hasher's own domain key and flags.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) fn hash_held_leaves_serial(hashers: &[Hasher], held: &[usize], platform: Platform, level: &mut [[u8; OUT_LEN]]) {
     const PER: usize = crate::STAGE_LEN / CHUNK_LEN;
     for (k, &i) in held.iter().enumerate() {
@@ -337,11 +344,19 @@ fn independent_lanes(hashers: &mut [Hasher], held: &[usize]) -> bool {
     if held.len() < INDEPENDENT_MIN || held.iter().all(|&i| hashers[i].is_plain()) {
         return false;
     }
-    crate::ffi_output::held_groups(hashers, held, platform);
-    #[cfg(test)]
-    let _ = HELD_GROUPS.try_with(|groups| groups.borrow_mut().push(held.to_vec()));
-    crate::counted(crate::Counted::HeldPass);
-    true
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        crate::ffi_output::held_groups(hashers, held, platform);
+        #[cfg(test)]
+        let _ = HELD_GROUPS.try_with(|groups| groups.borrow_mut().push(held.to_vec()));
+        crate::counted(crate::Counted::HeldPass);
+        true
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let _ = platform;
+        false
+    }
 }
 
 #[cfg(test)]
@@ -694,10 +709,11 @@ fn by_blocks_at_once(items: &[&[u8]], key: &CVWords, counter: u64, flags: u8, fl
         }
         if k > 0 {
             for group in same_blocks.chunks(GROUP) {
-                #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
+                #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut, unused_variables))]
                 let mut inputs: crate::stack_vec::StackVec<*const u8, GROUP> = group.iter().map(|&i| items[usize::from(i)].as_ptr()).collect();
                 #[cfg(target_arch = "x86_64")]
                 let padded = crate::ffi_output::pad_by_blocks_inputs(&mut inputs, platform);
+                #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unused_mut, unused_variables))]
                 let mut lanes = [0u8; GROUP * OUT_LEN];
                 crate::counted(crate::Counted::ByBlocksCall);
                 // Sound: each item has at least `k * 64` readable prefix bytes
@@ -725,6 +741,15 @@ fn by_blocks_at_once(items: &[&[u8]], key: &CVWords, counter: u64, flags: u8, fl
                         &mut lanes[..group.len() * OUT_LEN],
                     )
                 };
+                #[cfg(target_arch = "riscv64")]
+                for &i in group {
+                    let mut cv = *key;
+                    platform.compress_blocks(&mut cv, &items[usize::from(i)][..k * crate::BLOCK_LEN], k, counter, flags, CHUNK_START);
+                    cvs[usize::from(i)] = cv;
+                }
+                // On RISC-V the loop above already stored each CV directly;
+                // the lanes buffer is only written by the x86-64/AArch64 kernels.
+                #[cfg(not(target_arch = "riscv64"))]
                 for (n, &i) in group.iter().enumerate() {
                     cvs[usize::from(i)] = crate::platform::words_from_le_bytes_32(lanes[n * OUT_LEN..][..OUT_LEN].try_into().unwrap());
                 }
@@ -784,6 +809,8 @@ pub(crate) fn hash_each_on<I: Item>(key: &CVWords, flags: u8, items: &[I], out: 
     // selects SHA-3 or plain instructions itself.
     #[cfg(target_arch = "aarch64")]
     let platform_takes = true;
+    #[cfg(target_arch = "riscv64")]
+    let platform_takes = false;
     let by_blocks = platform_takes && items.iter().filter(|i| i.bytes().len() <= CHUNK_LEN).take(2).count() == 2;
     if by_blocks {
         // BY_BLOCKS_AT_ONCE of them at a time, their indices on the stack:
@@ -1465,7 +1492,15 @@ mod test {
         #[cfg(not(target_arch = "x86_64"))]
         {
             let _ = platform;
-            true
+            // RISC-V Tier 2: small items hash serially (platform_takes is false).
+            #[cfg(not(target_arch = "riscv64"))]
+            {
+                true
+            }
+            #[cfg(target_arch = "riscv64")]
+            {
+                false
+            }
         }
     }
 
@@ -1662,7 +1697,7 @@ mod test {
         hashers[1].update(&bytes);
         assert_eq!((hashers[0].staged_len(), hashers[0].count() - hashers[0].staged_len() as u64), (300, 0), "a plain turn's first chunk stays staged");
         assert_eq!((hashers[1].staged_len(), hashers[1].count() - hashers[1].staged_len() as u64), (300, 0), "an update's first chunk waits in the stage");
-        let keyed_in_turn = if cfg!(target_arch = "aarch64") { (300, 0) } else { (0, 300) };
+        let keyed_in_turn = if cfg!(any(target_arch = "aarch64", target_arch = "riscv64")) { (300, 0) } else { (0, 300) };
         assert_eq!((hashers[2].staged_len(), hashers[2].count() - hashers[2].staged_len() as u64), keyed_in_turn, "a keyed turn's first chunk");
         assert_eq!(hashers[0].finalize(), crate::test::official::hash(Mode::Plain, &bytes));
         assert_eq!(hashers[1].finalize(), crate::test::official::hash(Mode::Plain, &bytes));
@@ -2043,7 +2078,7 @@ mod test {
     /// turns share the fixed IV. Key values never select a different route.
     #[test]
     fn test_held_key_groups_take_one_partition_pass() {
-        let entry = |width| if width == 8 { crate::ffi_output::entry8() } else { crate::ffi_output::entry() };
+        let entry = |width: usize| if width == 8 { crate::ffi_output::entry8() } else { crate::ffi_output::entry() };
         for platform in crate::test::every_platform() {
             let width = crate::ffi_output::lanes(platform);
             if width == 0 {
@@ -2446,7 +2481,9 @@ mod test {
         #[cfg(target_arch = "x86_64")]
         let block_lanes = crate::pair::takes_platform(Platform::detect());
         #[cfg(target_arch = "aarch64")]
-        let block_lanes = true;
+        let block_lanes = true; // (riscv64 sibling let follows; kept adjacent so the diff hunk stays anchored)
+        #[cfg(target_arch = "riscv64")]
+        let block_lanes = false; // (kept adjacent to the aarch64 let so the diff hunk stays anchored)
         #[cfg(target_arch = "aarch64")]
         let last_lanes = crate::neon_hybrid::sha3_detected();
         #[cfg(not(target_arch = "aarch64"))]

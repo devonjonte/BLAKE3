@@ -197,7 +197,7 @@ impl Kernels for PlatformKernels<'_> {
     #[inline(always)]
     fn chunk_root(&self, input: &[u8]) -> Cv {
         // The scalar kernel, on every AArch64 core (crate::hash_one_chunk_root).
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
         return crate::hash_one_chunk_root(input, self.key, self.flags).0;
         // One kernel call that keeps off the stack (src/ffi_chunk_root.rs):
         // a caller's just-written message has none of our loads to hold back.

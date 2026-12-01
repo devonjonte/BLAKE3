@@ -254,6 +254,9 @@ mod ffi_output;
 #[cfg(target_arch = "aarch64")]
 #[path = "ffi_output_aarch64.rs"]
 mod ffi_output;
+#[cfg(target_arch = "riscv64")]
+#[path = "ffi_output_riscv.rs"]
+mod ffi_output;
 mod ffi_packed;
 #[cfg(target_arch = "aarch64")]
 #[path = "ffi_neon_hybrid.rs"]
@@ -265,6 +268,9 @@ mod sme2;
 // tools/gen_x86.py, built with the SSE4.1 and AVX2 assembly).
 #[cfg(target_arch = "x86_64")]
 mod ffi_partial;
+#[cfg(target_arch = "riscv64")]
+#[path = "ffi_riscv.rs"]
+mod riscv;
 #[cfg(target_arch = "x86_64")]
 #[path = "ffi_sse41.rs"]
 mod sse41;
@@ -1084,7 +1090,7 @@ pub(crate) fn hash_one_block_root(input: &[u8], key: &CVWords, flags: u8) -> Has
 // `throughput::hash_multithreaded`) keep their small frames and I-cache
 // footprint. The scalar kernel runs on every AArch64 core, so this path
 // needs no platform check (#589).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 #[inline(never)]
 fn hash_one_chunk_root(input: &[u8], key: &CVWords, flags: u8) -> Hash {
     assert!(input.len() <= CHUNK_LEN, "one chunk or less");
@@ -1100,26 +1106,40 @@ fn hash_one_chunk_root(input: &[u8], key: &CVWords, flags: u8) -> Hash {
             &padded
         }
     };
-    let mut out = [0u8; OUT_LEN];
-    // Sound: `blocks` is in 1..=16 and `last` is 64 readable bytes; when
-    // `blocks == 1`, `c1` selects `last` before loading and never reads
-    // `input.as_ptr()`; when `blocks >= 2`, `input` holds `(blocks - 1) * BLOCK_LEN`
-    // readable bytes before `tail`.
-    unsafe {
-        neon_hybrid::hash_chunk(
-            input.as_ptr(),
-            blocks,
-            last,
-            u8::try_from(tail.len()).expect("tail block <= 64"),
-            key,
-            0,
-            flags,
-            CHUNK_START,
-            CHUNK_END | ROOT,
-            &mut out,
-        );
+    #[cfg(target_arch = "riscv64")]
+    {
+        let platform = crate::platform::Platform::detect_unchecked();
+        let mut cv = *key;
+        if blocks > 1 {
+            platform.compress_blocks(&mut cv, &input[..whole], blocks - 1, 0, flags, CHUNK_START);
+        }
+        let last_flags = flags | if blocks == 1 { CHUNK_START } else { 0 } | CHUNK_END | ROOT;
+        platform.compress_in_place(&mut cv, last, u8::try_from(tail.len()).expect("tail block <= 64"), 0, last_flags);
+        return Hash(crate::hasher::le_bytes(&cv));
     }
-    Hash(out)
+    #[cfg(target_arch = "aarch64")]
+    {
+        let mut out = [0u8; OUT_LEN];
+        // Sound: `blocks` is in 1..=16 and `last` is 64 readable bytes; when
+        // `blocks == 1`, `c1` selects `last` before loading and never reads
+        // `input.as_ptr()`; when `blocks >= 2`, `input` holds `(blocks - 1) * BLOCK_LEN`
+        // readable bytes before `tail`.
+        unsafe {
+            neon_hybrid::hash_chunk(
+                input.as_ptr(),
+                blocks,
+                last,
+                u8::try_from(tail.len()).expect("tail block <= 64"),
+                key,
+                0,
+                flags,
+                CHUNK_START,
+                CHUNK_END | ROOT,
+                &mut out,
+            );
+        }
+        Hash(out)
+    }
 }
 
 /// Run the startup self-test and detect the CPU: every program calls this

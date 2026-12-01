@@ -19,16 +19,21 @@ mod arch;
 #[cfg(target_arch = "x86_64")]
 #[path = "ffi_counter_x86.rs"]
 mod arch;
+#[cfg(target_arch = "riscv64")]
+#[path = "ffi_counter_riscv.rs"]
+mod arch;
 
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) use arch::{call_sme2_counter, call_sme2_find};
 
 /// Output length in bytes of [`crate::throughput::hash_counter_range_trunc16`].
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 pub(crate) const TRUNC16_LEN: usize = 16;
 
 /// Cap per FFI `find` call so `groups_done << 18` stays well below `u64::MAX`
 /// (SME2's declined sentinel) while running up to `18 * 2^40` compressions per
 /// call.
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 const MAX_FIND_GROUPS: u64 = 1 << 40;
 
 /// A validated single-block counter-range template and counter-word index.
@@ -94,16 +99,19 @@ fn wrapping_add_u64(start: u32, delta: u64) -> u32 {
 }
 
 #[inline]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 fn base_and_word(base: u32, counter_word: usize) -> u64 {
     u64::from(base) + ((counter_word as u64) << 32)
 }
 
 #[inline]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 fn mask_and_target_u64(mask: u32, target: u32) -> u64 {
     u64::from(mask) + (u64::from(target) << 32)
 }
 
 #[inline]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 fn find_chunk_groups(remaining: u64, lanes: u64) -> u64 {
     (remaining / lanes).min(MAX_FIND_GROUPS)
 }
@@ -145,6 +153,7 @@ pub(crate) fn hash_counter_range_on<const OUT: usize>(
 }
 
 /// Shared immutable context for recording matching counters inside `find`.
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 pub(super) struct FindHitCtx<'a> {
     pub(super) counter_word: usize,
     pub(super) cw_off: usize,
@@ -159,6 +168,7 @@ pub(super) struct FindHitCtx<'a> {
 /// Record every matching lane in `hit_mask` (ascending lane order) into
 /// `matches[*found..]`, computing each matching counter's full 32-byte digest
 /// and verifying the predicate fail-stop before recording.
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 pub(super) fn record_find_hits(
     base_off: u64,
     mut hit_mask: u64,
@@ -596,7 +606,9 @@ mod tests {
             #[cfg(target_arch = "x86_64")]
             Platform::AVX2 { .. } => 8,
             #[cfg(target_arch = "x86_64")]
-            Platform::SSE41 { .. } => return,
+            Platform::SSE41 { .. } => return, // (riscv64 arm follows; kept adjacent so the diff hunk stays anchored)
+            #[cfg(target_arch = "riscv64")]
+            Platform::RISCV { .. } => return, // Tier 2 scalar: no counter kernel dispatch
         };
 
         // Independent literal symbol table (never calling the production

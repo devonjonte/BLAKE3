@@ -396,6 +396,12 @@ pub(crate) fn fail_stop_bytes(_bytes: &[u8]) -> ! {
     unsafe {
         core::arch::asm!("brk #1", options(noreturn, nomem, nostack));
     }
+    #[cfg(target_arch = "riscv64")]
+    // Sound: bare-metal fail-stop executes an architectural trap instruction
+    // so execution halts immediately and cannot be caught or continued.
+    unsafe {
+        core::arch::asm!("ebreak", options(noreturn, nomem, nostack));
+    }
 }
 
 #[cold]
