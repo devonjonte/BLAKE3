@@ -708,6 +708,7 @@ pub struct TreeHasher {
 
 impl TreeHasher {
     /// The tree of messages hashed in `mode`.
+    #[inline]
     pub fn new(mode: Mode) -> Self {
         Self { domain: crate::Domain::from_mode(mode), on_this_core: false }
     }
@@ -822,7 +823,7 @@ impl TreeHasher {
     /// let tree = TreeHasher::new(Mode::DeriveKey("example.com 2026-11-16 session keys"));
     /// assert_eq!(tree.hash(b"material"), convenience::hash_with(Mode::DeriveKey("example.com 2026-11-16 session keys"), b"material"));
     /// ```
-    #[cfg_attr(target_arch = "aarch64", inline)]
+    #[inline]
     pub fn hash(&self, input: &[u8]) -> Hash {
         #[cfg(target_arch = "aarch64")]
         {

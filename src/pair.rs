@@ -52,12 +52,17 @@ pub(crate) fn parent(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8,
     unsafe {
         hash_many_blocks(platform, &[rest], CHUNK_LEN / BLOCK_LEN - paired, &cv, chunk_counter, false, flags, 0, CHUNK_END, &mut out[..OUT_LEN]);
     }
-    // The partial chunk's last block, zero-padded.
+    // The partial chunk's last block, zero-padded with 16-byte stores to avoid
+    // store-to-load forwarding stalls on x86-64 (as in `chunk_root::pad_block`).
     let mut cv = words_from_le_bytes_32(halfway[OUT_LEN..].try_into().unwrap());
     let last = &partial[paired * BLOCK_LEN..];
-    let mut block = [0u8; BLOCK_LEN];
-    block[..last.len()].copy_from_slice(last);
-    platform.compress_in_place(&mut cv, &block, u8::try_from(last.len()).expect("last block <= 64"), chunk_counter + 1, flags | CHUNK_END);
+    #[repr(align(64))]
+    struct Padded([core::mem::MaybeUninit<u8>; BLOCK_LEN]);
+    let mut padded = Padded([core::mem::MaybeUninit::uninit(); BLOCK_LEN]);
+    crate::chunk_root::pad_block(&mut padded.0, last);
+    // Sound: `pad_block` initialized all 64 bytes of `padded.0`.
+    let block: &[u8; BLOCK_LEN] = unsafe { &*(padded.0.as_ptr().cast::<[u8; BLOCK_LEN]>()) };
+    platform.compress_in_place(&mut cv, block, u8::try_from(last.len()).expect("last block <= 64"), chunk_counter + 1, flags | CHUNK_END);
     out[OUT_LEN..].copy_from_slice(&crate::hasher::le_bytes(&cv));
     out
 }
