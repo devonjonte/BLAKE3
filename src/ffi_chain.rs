@@ -47,6 +47,21 @@ fn root_flags_u32(flags: u8) -> u32 {
     u32::from(flags + ROOT_BLOCK_FLAGS)
 }
 
+/// Pad `1..N` remaining 32-byte chain inputs into a stack-allocated `N`-lane
+/// slot array, invoke a single-group `N`-lane SIMD kernel via `call_one`, and
+/// copy out `out.len()` 16-byte digests.
+#[inline(never)]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
+pub(super) fn hash_chain_padded<const N: usize>(init: &[[u8; CHAIN_IN_LEN]], out: &mut [[u8; CHAIN_OUT_LEN]], call_one: impl FnOnce(*const u8, *mut u8)) {
+    assert!((1..N).contains(&init.len()), "padded chain count must be in 1..{N}");
+    assert_eq!(init.len(), out.len());
+    let mut pad_in = [[0u8; CHAIN_IN_LEN]; N];
+    pad_in[..init.len()].copy_from_slice(init);
+    let mut pad_out = [[0u8; CHAIN_OUT_LEN]; N];
+    call_one(pad_in.as_ptr().cast(), pad_out.as_mut_ptr().cast());
+    out.copy_from_slice(&pad_out[..out.len()]);
+}
+
 #[inline]
 fn advance_step_in_slot(slot: &mut [u8; CHAIN_IN_LEN], delta: u32) {
     let cur = u32::from_le_bytes([slot[12], slot[13], slot[14], slot[15]]);

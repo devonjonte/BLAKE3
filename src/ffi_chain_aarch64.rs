@@ -1,7 +1,7 @@
 //! AArch64 SME2 + 2-integer hybrid (18-lane) and NEON 8+3 (11-lane) fused
 //! multi-step 32-byte hash-chain FFI wrappers (#584).
 
-use super::{CHAIN_IN_LEN, CHAIN_OUT_LEN};
+use super::{CHAIN_IN_LEN, CHAIN_OUT_LEN, hash_chain_padded};
 use crate::{CVWords, platform::Platform};
 
 /// Minimum chain count to enter the 18-lane (16 SME2 + 2 integer) hybrid kernel.
@@ -19,23 +19,6 @@ const SME2_VARLEN_MIN_WORK: u64 = 18 * 64;
 /// loops (on Apple M6, 3 serial chains of 59 steps take ~8.5 us vs ~6.9 us for
 /// an 11-lane fused NEON burst).
 pub(super) const PAD_SIMD_MIN: usize = 3;
-
-#[inline(never)]
-fn neon_p11_chain_padded(init: &[[u8; CHAIN_IN_LEN]], steps: u32, key: &CVWords, rflags: u32, out: &mut [[u8; CHAIN_OUT_LEN]]) {
-    assert!((1..11).contains(&init.len()), "NEON padded chain count must be in 1..11");
-    assert_eq!(init.len(), out.len());
-    let mut pad_in = [[0u8; CHAIN_IN_LEN]; 11];
-    pad_in[..init.len()].copy_from_slice(init);
-    let mut pad_out = [[0u8; CHAIN_OUT_LEN]; 11];
-    crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_chain32_trunc16 as *const ());
-    // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `pad_in`
-    // holds 11 initialized 32-byte chain slots, `key` holds 8 `u32` words, and
-    // `pad_out` holds 11 writable 16-byte output slots.
-    unsafe {
-        ffi_neon::blake3_servil_neon_p11_chain32_trunc16(pad_in.as_ptr().cast(), 1, key.as_ptr(), rflags, pad_out.as_mut_ptr().cast(), steps);
-    }
-    out.copy_from_slice(&pad_out[..out.len()]);
-}
 
 #[inline]
 pub(super) fn varlen_lane_width(platform: Platform, active_count: usize, total_work: u64) -> usize {
@@ -98,7 +81,15 @@ pub(super) fn hash_chain_groups(
         }
         let rem = init.len() - done;
         if rem >= PAD_SIMD_MIN {
-            neon_p11_chain_padded(&init[done..], steps, key, rflags, &mut out[done..]);
+            hash_chain_padded::<11>(&init[done..], &mut out[done..], |pin, pout| {
+                crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_chain32_trunc16 as *const ());
+                // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
+                // `pin` holds 11 initialized 32-byte chain slots, `key` holds 8
+                // `u32` words, and `pout` holds 11 writable 16-byte output slots.
+                unsafe {
+                    ffi_neon::blake3_servil_neon_p11_chain32_trunc16(pin, 1, key.as_ptr(), rflags, pout, steps);
+                }
+            });
             done += rem;
         }
     }

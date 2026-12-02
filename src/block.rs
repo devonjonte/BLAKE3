@@ -103,6 +103,14 @@ pub struct Batch<'a> {
     message_len: usize,
 }
 
+#[inline]
+fn batch_slot_bytes(blocks_len: usize, message_len: usize) -> usize {
+    let slot = message_len.checked_next_multiple_of(BLOCK_LEN).expect("batch slot overflow").max(BLOCK_LEN);
+    let per = slot / BLOCK_LEN;
+    assert!(blocks_len % per == 0, "{blocks_len} blocks hold no whole number of {message_len}-byte messages");
+    slot
+}
+
 impl<'a> Batch<'a> {
     /// The messages of `message_len` bytes that `blocks` holds, borrowed
     /// with no copy, where they fill their blocks: `message_len` a
@@ -115,8 +123,7 @@ impl<'a> Batch<'a> {
             message_len % BLOCK_LEN == 0,
             "Batch::from_blocks takes messages that fill their blocks, not {message_len} B (use Batch::from_blocks_with for arbitrary lengths)"
         );
-        let per = blocks_per(message_len);
-        assert!(blocks.len() % per == 0, "{} blocks hold no whole number of {message_len}-byte messages", blocks.len());
+        batch_slot_bytes(blocks.len(), message_len);
         Batch { blocks, message_len }
     }
 
@@ -129,9 +136,7 @@ impl<'a> Batch<'a> {
     /// does not hold a whole number of slots.
     #[inline]
     pub fn from_blocks_with(blocks: &'a mut [Block], message_len: usize, mut write_message: impl FnMut(usize, &mut [u8])) -> Self {
-        let slot = message_len.checked_next_multiple_of(BLOCK_LEN).expect("batch slot overflow").max(BLOCK_LEN);
-        let per = slot / BLOCK_LEN;
-        assert!(blocks.len() % per == 0, "{} blocks hold no whole number of {message_len}-byte messages", blocks.len());
+        let slot = batch_slot_bytes(blocks.len(), message_len);
         for (i, slot_bytes) in Block::bytes_mut(blocks).chunks_exact_mut(slot).enumerate() {
             let (msg, pad) = slot_bytes.split_at_mut(message_len);
             if message_len > 0 {
@@ -148,9 +153,7 @@ impl<'a> Batch<'a> {
     /// batches beside guard pages among them.
     #[doc(hidden)]
     pub fn in_place(blocks: &'a [Block], message_len: usize) -> Self {
-        let per = blocks_per(message_len);
-        assert!(blocks.len() % per == 0, "{} blocks hold no whole number of {message_len}-byte messages", blocks.len());
-        let slot = per.checked_mul(BLOCK_LEN).expect("batch slot overflow");
+        let slot = batch_slot_bytes(blocks.len(), message_len);
         assert!(
             Block::bytes(blocks).chunks_exact(slot).all(|s| message_len == 0 || s[message_len..].iter().all(|&b| b == 0)),
             "a test's batch has a nonzero byte past a message"

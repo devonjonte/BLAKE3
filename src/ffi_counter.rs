@@ -112,8 +112,54 @@ fn mask_and_target_u64(mask: u32, target: u32) -> u64 {
 
 #[inline]
 #[cfg_attr(target_arch = "riscv64", allow(dead_code))]
+pub(super) fn pack_flags_and_len(root_flags: u8, blen_u8: u8, trunc16: bool) -> u64 {
+    u64::from_le_bytes([root_flags, blen_u8, u8::from(trunc16), 0, 0, 0, 0, 0])
+}
+
+#[inline]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
 fn find_chunk_groups(remaining: u64, lanes: u64) -> u64 {
     (remaining / lanes).min(MAX_FIND_GROUPS)
+}
+
+/// Drive a `LANES`-wide SIMD `find` kernel across remaining groups, recording
+/// hits in ascending counter order until `matches` is full, fewer than `LANES`
+/// counters remain, or `call_kernel` declines (returning `None`).
+#[inline(always)]
+#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_find_loop<const LANES: u64>(
+    off: &mut u64,
+    count: u64,
+    start: u32,
+    block: &mut [u8; BLOCK_LEN],
+    ctx: &FindHitCtx<'_>,
+    matches: &mut [(u32, [u8; OUT_LEN])],
+    found: &mut usize,
+    mut call_kernel: impl FnMut(u32, u64) -> Option<u64>,
+) {
+    while *found != matches.len() {
+        let rem = count.checked_sub(*off).expect("off <= count");
+        if rem < LANES {
+            break;
+        }
+        let groups = find_chunk_groups(rem, LANES);
+        let cur = wrapping_add_u64(start, *off);
+        let Some(res) = call_kernel(cur, groups) else {
+            break;
+        };
+        let hit_mask = res & ((1u64 << LANES) - 1);
+        let g_idx = res >> LANES;
+        let next_off = if hit_mask != 0 {
+            let base_off = *off + g_idx * LANES;
+            record_find_hits(base_off, hit_mask, start, block, ctx, matches, found);
+            base_off + LANES
+        } else {
+            *off + g_idx * LANES
+        };
+        assert!(next_off > *off, "find kernel failed to advance");
+        *off = next_off;
+    }
 }
 
 /// Hash `out.len()` single-block messages derived from a validated template on
