@@ -89,6 +89,11 @@ criteria = "agent-safe-to-run"
 version = "3.5.0"
 criteria = "agent-safe-to-run"
 
+[[exemptions.pin-project-lite]]
+version = "0.2.19"
+criteria = "agent-safe-to-run"
+notes = "Dev-only transitive dependency via shuttle 0.8.1 -> tracing 0.1.44 (zero shipped dependency). 0.2.18 was yanked 2026-12-02 for PinnedDrop macro soundness bugs fixed in 0.2.19 (diff reviewed with cross-family claude-fable-5.2, zero new UB); held as exemption rather than certified due to prior soundness-yank history."
+
 [[exemptions.shuttle]]
 version = "0.8.1"
 criteria = "agent-safe-to-run"

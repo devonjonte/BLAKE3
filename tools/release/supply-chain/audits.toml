@@ -58,12 +58,6 @@ criteria = "agent-safe-to-deploy"
 delta = "0.4.29 -> 0.4.35"
 notes = "Shipped-code delta review off Mozilla 0.4.29 safe-to-deploy: adds alloc feature for Box<dyn Log>/set_boxed_logger, Key::from_str_static/to_static_str via value-comparing MaybeStaticStr, Display-based ToValue for std::net address types, and typo fixes; zero new unsafe."
 
-[[audits.pin-project-lite]]
-who = "Devon Jonte (AI coding agent)"
-criteria = "agent-safe-to-run"
-version = "0.2.18"
-notes = "Line-by-line review of Cargo.toml and src/lib.rs (1,772 lines, no build script, no runtime dependencies, #![no_std]). Pure declarative macro_rules! generating Pin projections with #[forbid(unaligned_references, safe_packed_borrows)], MustNotImplDrop, PinnedFieldsOf negative-impl workaround, __drop_inner double-drop guard, and panic-safe UnsafeOverwriteGuard/UnsafeDropInPlaceGuard in project_replace."
-
 [[audits.proc-macro2]]
 who = "Devon Jonte <devonjonte@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
