@@ -8,7 +8,7 @@ pub(crate) const MAX_SIMD_DEGREE: usize = 32;
 #[cfg(target_arch = "aarch64")]
 // See sme2::DEGREE.
 pub(crate) const MAX_SIMD_DEGREE: usize = crate::sme2::DEGREE;
-#[cfg(target_arch = "riscv64")]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) const MAX_SIMD_DEGREE: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,10 @@ pub(crate) enum Platform {
     #[cfg(target_arch = "riscv64")]
     #[non_exhaustive]
     RISCV = 8,
+    /// Tier 2 Arm Cortex-M (Armv8-M Mainline / Armv8.1-M scalar, #616).
+    #[cfg(target_arch = "arm")]
+    #[non_exhaustive]
+    CortexM = 9,
 }
 
 /// One SME2 call at a time per process (all but always: two calls taking
@@ -330,6 +334,12 @@ impl Platform {
             // Zbb/RVV dispatch arrives with their kernels in later phases.
             Platform::RISCV
         }
+        #[cfg(target_arch = "arm")]
+        {
+            // Tier 2 (#616): Armv8-M Mainline Thumb-2 scalar backend; Helium
+            // MVE dispatch arrives in Phase 2 under `target_feature = "mve"`.
+            Platform::CortexM
+        }
     }
 
     /// The selection's name, for reports.
@@ -347,6 +357,8 @@ impl Platform {
             Platform::SME2 => "SME2",
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV => "RISC-V scalar",
+            #[cfg(target_arch = "arm")]
+            Platform::CortexM => "Cortex-M Thumb-2 scalar",
         }
     }
 
@@ -387,6 +399,8 @@ impl Platform {
             // them); the tree walk requires a degree of at least 2.
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV => 4,
+            #[cfg(target_arch = "arm")]
+            Platform::CortexM => 4,
         }
     }
 
@@ -405,6 +419,8 @@ impl Platform {
             Platform::NEON | Platform::SME2 => crate::neon_hybrid::compress_in_place(cv, block, block_len, counter, flags),
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV => crate::riscv::compress_in_place(cv, block, block_len, counter, flags),
+            #[cfg(target_arch = "arm")]
+            Platform::CortexM => crate::cortex_m::compress_in_place(cv, block, block_len, counter, flags),
         }
     }
 
@@ -429,7 +445,7 @@ impl Platform {
                 crate::neon_hybrid::compress_blocks(cv, blocks.as_ptr(), count, counter, flags, flags_start);
             }
         }
-        #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
+        #[cfg(not(target_arch = "aarch64"))]
         {
             let mut block_flags = flags | flags_start;
             for block in blocks[..count * BLOCK_LEN].chunks_exact(BLOCK_LEN) {
@@ -453,6 +469,8 @@ impl Platform {
             Platform::NEON | Platform::SME2 => crate::neon_hybrid::xof_block(cv, block, block_len, counter, flags),
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV => crate::riscv::compress_xof(cv, block, block_len, counter, flags),
+            #[cfg(target_arch = "arm")]
+            Platform::CortexM => crate::cortex_m::compress_xof(cv, block, block_len, counter, flags),
         }
     }
 
@@ -509,6 +527,8 @@ impl Platform {
             Platform::SME2 => unsafe { crate::sme2::hash_many(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out) },
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV => crate::riscv::hash_many(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out),
+            #[cfg(target_arch = "arm")]
+            Platform::CortexM => crate::cortex_m::hash_many(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out),
         }
     }
 
@@ -547,8 +567,8 @@ impl Platform {
                         crate::neon_hybrid::xof_tail(cv, block, block_len, counter.wrapping_add((done / BLOCK_LEN) as u64), flags, &mut out[done..]);
                     }
                 }
-                // SSE4.1/AVX2 (x86-64) and RISC-V scalar, without an xof_many kernel: block by block.
-                #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
+                // SSE4.1/AVX2 (x86-64) and Tier 2 scalar targets, without an xof_many kernel: block by block.
+                #[cfg(not(target_arch = "aarch64"))]
                 for out_array in out.as_chunks_mut::<BLOCK_LEN>().0 {
                     *out_array = self.compress_xof(cv, block, block_len, counter, flags);
                     counter += 1;
@@ -609,6 +629,13 @@ impl Platform {
         // Tier 2 (#598)
         Self::require_initialized();
         Some(Self::RISCV)
+    }
+
+    #[cfg(target_arch = "arm")]
+    pub(crate) fn cortex_m() -> Option<Self> {
+        // Tier 2 (#616)
+        Self::require_initialized();
+        Some(Self::CortexM)
     }
 }
 

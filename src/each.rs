@@ -157,7 +157,7 @@ pub fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OU
     crate::ffi_partial::finalize_each(hashers, which, out);
     #[cfg(target_arch = "aarch64")]
     crate::ffi_output::finalize_each(hashers, which, out);
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     for (k, &i) in which.iter().enumerate() {
         out[k] = *hashers[i].take_root_hash().as_bytes();
         hashers[i].reset();
@@ -741,15 +741,15 @@ fn by_blocks_at_once(items: &[&[u8]], key: &CVWords, counter: u64, flags: u8, fl
                         &mut lanes[..group.len() * OUT_LEN],
                     )
                 };
-                #[cfg(target_arch = "riscv64")]
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 for &i in group {
                     let mut cv = *key;
                     platform.compress_blocks(&mut cv, &items[usize::from(i)][..k * crate::BLOCK_LEN], k, counter, flags, CHUNK_START);
                     cvs[usize::from(i)] = cv;
                 }
-                // On RISC-V the loop above already stored each CV directly;
+                // On Tier 2 scalar targets the loop above already stored each CV directly;
                 // the lanes buffer is only written by the x86-64/AArch64 kernels.
-                #[cfg(not(target_arch = "riscv64"))]
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 for (n, &i) in group.iter().enumerate() {
                     cvs[usize::from(i)] = crate::platform::words_from_le_bytes_32(lanes[n * OUT_LEN..][..OUT_LEN].try_into().unwrap());
                 }
@@ -809,7 +809,7 @@ pub(crate) fn hash_each_on<I: Item>(key: &CVWords, flags: u8, items: &[I], out: 
     // selects SHA-3 or plain instructions itself.
     #[cfg(target_arch = "aarch64")]
     let platform_takes = true;
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let platform_takes = false;
     let by_blocks = platform_takes && items.iter().filter(|i| i.bytes().len() <= CHUNK_LEN).take(2).count() == 2;
     if by_blocks {

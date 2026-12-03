@@ -101,7 +101,7 @@ fn preprocess_asm(src_rel: &str, src: &str, is_apple: bool, tag: &str) -> String
             continue;
         }
         if !is_apple && (trimmed == ".text" || trimmed == ".section .text") {
-            filtered.push(".section .text.blake3_servil_asm,\"ax\",@progbits".to_owned());
+            filtered.push(".section .text.blake3_servil_asm,\"ax\",%progbits".to_owned());
             continue;
         }
 
@@ -234,20 +234,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target_abi = var("CARGO_CFG_TARGET_ABI");
     let supported_linux_env = matches!(target_env.as_str(), "gnu" | "musl") && target_abi.is_empty();
     let supported_bare_metal = os == "none" && target_env.is_empty() && target_abi.is_empty();
+    // Tier 2 Arm Cortex-M (#616): Armv8-M Mainline & Armv8.1-M (32-bit
+    // little-endian bare-metal only; unlisted 32-bit targets like x32,
+    // ilp32, armv7, or thumbv6m remain rejected).
+    let supported_cortex_m =
+        arch == "arm" && os == "none" && target_env.is_empty() && matches!(target.as_str(), "thumbv8m.main-none-eabi" | "thumbv8m.main-none-eabihf");
     let supported = var("CARGO_CFG_TARGET_ENDIAN") == "little"
-        && var("CARGO_CFG_TARGET_POINTER_WIDTH") == "64"
-        && !target.starts_with("arm64e-")
-        && match arch.as_str() {
-            "x86_64" => (os == "linux" && supported_linux_env) || supported_bare_metal,
-            "aarch64" => (os == "linux" && supported_linux_env) || (os == "macos" && target_abi.is_empty()) || supported_bare_metal,
-            // Tier 2 (Proved & Emulated-Tested, Best-Effort Speed, #598):
-            // same proof/test/audit bar as Tier 1, no native timing gate.
-            "riscv64" => (os == "linux" && supported_linux_env) || supported_bare_metal,
-            _ => false,
-        };
+        && ((var("CARGO_CFG_TARGET_POINTER_WIDTH") == "64"
+            && !target.starts_with("arm64e-")
+            && match arch.as_str() {
+                "x86_64" => (os == "linux" && supported_linux_env) || supported_bare_metal,
+                "aarch64" => (os == "linux" && supported_linux_env) || (os == "macos" && target_abi.is_empty()) || supported_bare_metal,
+                // Tier 2 (Proved & Emulated-Tested, Best-Effort Speed, #598):
+                // same proof/test/audit bar as Tier 1, no native timing gate.
+                "riscv64" => (os == "linux" && supported_linux_env) || supported_bare_metal,
+                _ => false,
+            })
+            || (var("CARGO_CFG_TARGET_POINTER_WIDTH") == "32" && supported_cortex_m));
     assert!(
         supported,
-        "blake3-servil-core runs on 64-bit little-endian x86-64 (Linux GNU/musl and bare-metal), AArch64 (Linux GNU/musl, macOS, and bare-metal), and RISC-V (Tier 2: Linux GNU/musl and bare-metal); for {target}, use official BLAKE3 (https://github.com/BLAKE3-team/BLAKE3)",
+        "blake3-servil-core runs on 64-bit little-endian x86-64 (Linux GNU/musl and bare-metal), AArch64 (Linux GNU/musl, macOS, and bare-metal), RISC-V (Tier 2: Linux GNU/musl and bare-metal), and Arm Cortex-M (Tier 2: thumbv8m.main-none-eabi/eabihf); for {target}, use official BLAKE3 (https://github.com/BLAKE3-team/BLAKE3)",
     );
 
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
@@ -291,6 +297,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if arch == "riscv64" {
         emit_asm("c/blake3_scalar_riscv64.S", "blake3_scalar_riscv64.s", false, "scalar_riscv64");
+    }
+
+    if arch == "arm" {
+        emit_asm("c/blake3_scalar_thumbv8m.S", "blake3_scalar_thumbv8m.s", false, "scalar_thumbv8m");
     }
 
     fs::write(out_dir.join("asm_includes.rs"), asm_includes)?;

@@ -26,8 +26,8 @@ mod arch;
 #[cfg(target_arch = "x86_64")]
 #[path = "ffi_chain_x86.rs"]
 mod arch;
-#[cfg(target_arch = "riscv64")]
-#[path = "ffi_chain_riscv.rs"]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "ffi_chain_serial.rs"]
 mod arch;
 
 #[cfg(all(test, target_arch = "aarch64"))]
@@ -53,7 +53,7 @@ fn root_flags_u32(flags: u8) -> u32 {
 /// slot array, invoke a single-group `N`-lane SIMD kernel via `call_one`, and
 /// copy out `out.len()` 16-byte digests.
 #[inline(never)]
-#[cfg_attr(target_arch = "riscv64", allow(dead_code))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(super) fn hash_chain_padded<const N: usize>(init: &[[u8; CHAIN_IN_LEN]], out: &mut [[u8; CHAIN_OUT_LEN]], call_one: impl FnOnce(*const u8, *mut u8)) {
     assert!((1..N).contains(&init.len()), "padded chain count must be in 1..{N}");
     assert_eq!(init.len(), out.len());
@@ -138,7 +138,7 @@ fn varlen_lane_width(platform: Platform, active_count: usize, total_work: u64) -
 /// Uses fixed stack storage (zero heap allocations) in waves of up to 128
 /// nonzero chains, covering typical hash-based signature verification waves
 /// (e.g., 21 WOTS+C, 27 U-PORS, or 126 batched chains) in a single wave.
-#[cfg_attr(target_arch = "riscv64", allow(unreachable_code))]
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unreachable_code))]
 pub(crate) fn hash_chains_varlen_32_trunc16_on(
     init: &[[u8; CHAIN_IN_LEN]],
     steps: &[u32],
@@ -153,8 +153,8 @@ pub(crate) fn hash_chains_varlen_32_trunc16_on(
         return;
     }
 
-    // Serial-only platforms (SSE4.1, RISC-V Tier 2) need neither queuing nor LPT sorting.
-    #[cfg(target_arch = "riscv64")]
+    // Serial-only platforms (SSE4.1, Tier 2 scalar) need neither queuing nor LPT sorting.
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let _ = platform;
         for ((src, &st), dst) in init.iter().zip(steps.iter()).zip(out.iter_mut()) {

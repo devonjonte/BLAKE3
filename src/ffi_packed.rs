@@ -519,6 +519,8 @@ mod tests {
             Platform::SSE41 { .. } => return, // (riscv64 arm follows; kept adjacent so the diff hunk stays anchored)
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV { .. } => return, // Tier 2 scalar: no packed kernel dispatch
+            #[cfg(target_arch = "arm")]
+            Platform::CortexM { .. } => return, // Tier 2 scalar: no packed kernel dispatch
         };
 
         for (idx, len) in [16usize, 32, 48].into_iter().enumerate() {

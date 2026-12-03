@@ -11,6 +11,17 @@
 /// Constant-time equality over two 32-byte digests.
 #[inline]
 pub(crate) fn eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    #[cfg(target_arch = "arm")]
+    {
+        // Data-independent XOR/OR reduction over eight 32-bit words.
+        let mut acc = 0u32;
+        for i in 0..8 {
+            let aw = u32::from_le_bytes(a[i * 4..i * 4 + 4].try_into().expect("4-byte word"));
+            let bw = u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().expect("4-byte word"));
+            acc |= aw ^ bw;
+        }
+        return (acc | acc.wrapping_neg()) >> 31 == 0;
+    }
     #[cfg(target_arch = "riscv64")]
     {
         // Data-independent XOR/OR reduction over four 64-bit words.

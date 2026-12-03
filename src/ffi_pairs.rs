@@ -521,6 +521,8 @@ mod tests {
             Platform::SSE41 { .. } => return,
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV { .. } => return,
+            #[cfg(target_arch = "arm")]
+            Platform::CortexM { .. } => return,
         };
         let children = std::vec![[0x3cu8; 16]; 2 * group_len];
         let mut out = std::vec![[0u8; 16]; group_len];
