@@ -16,11 +16,14 @@ pub(super) const SME2_CHAIN_MIN: usize = 12;
 const SME2_STEP1_NONMULT_MIN: usize = 72;
 
 /// Minimum total compressions for `hash_chains_varlen_32_trunc16` to enter the
-/// single-entry streaming 18-lane SME2 varlen kernel (avoids `smstart`/`smstop`
-/// on tiny 1-step waves while accelerating BLINCS Verify `N = 24` [~705 comps],
-/// WOTS+C 21 [~750], U-PORS 27 [~733], Top-Sign 48 [~2,257], and Batched 126
-/// [~3,796]).
-pub(super) const SME2_VARLEN_MIN_WORK: u64 = 64;
+/// single-entry streaming 18-lane SME2 varlen kernel instead of the single-entry
+/// 11-lane NEON varlen kernel. Below ~960 compressions (e.g. BLINCS-q40 Verify
+/// `N = 24` [~705 comps/layer] and BLINCS-48-X Verify `N = 21..27` [~200–405]),
+/// the Apple M6 `SME2 <-> NEON` transition stall from interleaved `WOTS_OTK` /
+/// Merkle hashing exceeds the 18-vs-11 lane throughput gain; larger waves
+/// (heavy 24-chain layers `>= 960`, `N = 36` [~1,134], Top-Sign 48 [~2,257],
+/// Batched 126 [~3,796]) decisively win on SME2 even with interleaved NEON.
+pub(super) const SME2_VARLEN_MIN_WORK: u64 = 960;
 
 /// Minimum chain remainder padded into one SIMD group instead of pure scalar
 /// integer loops (on Apple M6, 3 serial chains take ~133 ns/step vs ~114 ns/step
@@ -44,12 +47,16 @@ pub(super) fn varlen_lane_width(_platform: Platform, _active_count: usize, _tota
     11
 }
 
-/// Fast-path whole-slice SME2 varlen entry for waves with `<= 128` chains and
-/// every `steps[i] <= 64` (covering BLINCS Verify 24, WOTS+C 21, U-PORS 27,
+/// Fast-path whole-slice varlen entry for waves with `<= 128` chains and
+/// every `steps[i] <= 64` (covering BLINCS-q40 Verify 24, BLINCS-48-X 21/27,
 /// Top-Sign 48, and Batched 126). Avoids allocating/zeroing Rust stack buffers
-/// or NEON-vectorized copies adjacent to `smstart`/`smstop` (~1.45 us stall on
-/// Apple M6); the assembly kernel copies `st == 0` slots and counting-sorts
-/// into LPT order in pure integer registers before entering streaming mode.
+/// or repeated FFI entries; the assembly kernel copies `st == 0` slots and
+/// counting-sorts into LPT order in pure integer registers.
+///
+/// Dispatches to the 18-lane SME2 varlen kernel when `Platform::SME2`,
+/// `nz >= SME2_CHAIN_MIN`, `total_work >= SME2_VARLEN_MIN_WORK`, and the SME2
+/// turn is uncontended; otherwise runs the single-entry 11-lane NEON varlen
+/// kernel whenever `nz >= PAD_SIMD_MIN` (zero `SME2 <-> NEON` transition stall).
 ///
 /// # Safety
 /// Caller must ensure `init.len() == steps.len() == out.len()`.
@@ -62,7 +69,9 @@ pub(super) unsafe fn try_hash_chains_varlen_slice(
     out: &mut [[u8; CHAIN_OUT_LEN]],
     platform: Platform,
 ) -> bool {
-    if !matches!(platform, Platform::SME2 { .. }) || init.len() < SME2_CHAIN_MIN || init.len() > STACK_QUEUE_CAP {
+    const _: () = assert!(STACK_QUEUE_CAP <= 128);
+    const _: () = assert!(core::mem::size_of::<usize>() == 8);
+    if !matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) || init.len() < PAD_SIMD_MIN || init.len() > STACK_QUEUE_CAP {
         return false;
     }
     let mut nz = 0usize;
@@ -76,33 +85,46 @@ pub(super) unsafe fn try_hash_chains_varlen_slice(
             total_work += u64::from(st);
         }
     }
-    if nz < SME2_CHAIN_MIN || total_work < SME2_VARLEN_MIN_WORK {
+    if nz < PAD_SIMD_MIN {
         return false;
     }
-    let turn = crate::platform::Sme2Turn::take(platform, true);
-    if !matches!(turn.platform(), Platform::SME2 { .. }) {
-        return false;
+    if matches!(platform, Platform::SME2 { .. }) && nz >= SME2_CHAIN_MIN && total_work >= SME2_VARLEN_MIN_WORK {
+        let turn = crate::platform::Sme2Turn::take(platform, true);
+        if matches!(turn.platform(), Platform::SME2 { .. }) {
+            let kernel = ffi_sme2::blake3_servil_sme2_chain32_varlen_trunc16;
+            // Sound: `Platform::SME2` verified SME2 support, `init.len() == steps.len() == out.len()`,
+            // `12 <= init.len() <= 128`, every `steps[i] <= 64`, `key` holds 8 `u32` words,
+            // and passing `order == null` instructs the kernel to handle `st == 0` copies
+            // and in-assembly counting sort over `0..init.len()`. The kernel checks SVL == 16
+            // and `TPIDR2_EL0` reserved bytes before touching ZA state or writing `out`,
+            // returning 16 iff all `init.len()` outputs were written (so a `svl != 16`
+            // fallback to NEON starts from unmodified `out`).
+            let svl =
+                unsafe { kernel(init.as_ptr().cast(), steps.as_ptr(), core::ptr::null(), init.len() as u64, key.as_ptr(), rflags, out.as_mut_ptr().cast()) };
+            drop(turn);
+            if svl == 16 {
+                crate::ran_kernel(kernel as *const ());
+                return true;
+            }
+        }
     }
-    let kernel = ffi_sme2::blake3_servil_sme2_chain32_varlen_trunc16;
-    // Sound: `Platform::SME2` verified SME2 support, `init.len() == steps.len() == out.len()`,
-    // `12 <= init.len() <= 128`, every `steps[i] <= 64`, `key` holds 8 `u32` words,
-    // and passing `order == null` instructs the kernel to handle `st == 0` copies
-    // and in-assembly counting sort over `0..init.len()`. The kernel checks SVL == 16
-    // and `TPIDR2_EL0` reserved bytes before touching ZA state and returns 16 iff
-    // all `init.len()` outputs were written.
-    let svl = unsafe { kernel(init.as_ptr().cast(), steps.as_ptr(), core::ptr::null(), init.len() as u64, key.as_ptr(), rflags, out.as_mut_ptr().cast()) };
-    drop(turn);
-    if svl != 16 {
-        return false;
-    }
+    let kernel = ffi_neon::blake3_servil_neon_p11_chain32_varlen_trunc16;
     crate::ran_kernel(kernel as *const ());
+    // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`,
+    // `init.len() == steps.len() == out.len()`, `1 <= init.len() <= 128`
+    // (`STACK_QUEUE_CAP <= 128` asserted above), every `steps[i] <= 64`,
+    // `key` holds 8 `u32` words, and passing `order == null` runs the
+    // in-assembly counting sort and `st == 0` copies over `0..init.len()`.
+    unsafe {
+        kernel(init.as_ptr().cast(), steps.as_ptr(), core::ptr::null(), init.len() as u64, key.as_ptr(), rflags, out.as_mut_ptr().cast());
+    }
     true
 }
 
 /// Evaluate an entire LPT-ordered wave directly against caller slices (`init`,
-/// `steps`, `out`) inside a single SME2 `smstart`/`smstop` session (zero copy,
-/// zero stack buffers, zero NEON transition). Returns `true` when the wave
-/// completed on SME2, or `false` to fall back to the 11-lane NEON LPT loop.
+/// `steps`, `out`) inside a single assembly call (18-lane SME2 when above
+/// `SME2_VARLEN_MIN_WORK` and uncontended, otherwise single-entry 11-lane NEON
+/// for `order.len() >= PAD_SIMD_MIN`).
 ///
 /// # Safety
 /// Caller must ensure `init.len() == steps.len() == out.len()` and that every
@@ -118,26 +140,39 @@ pub(super) unsafe fn try_hash_chains_varlen_wave(
     out: &mut [[u8; CHAIN_OUT_LEN]],
     platform: Platform,
 ) -> bool {
-    if !matches!(platform, Platform::SME2 { .. }) || order.len() < SME2_CHAIN_MIN || total_work < SME2_VARLEN_MIN_WORK {
+    if !matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) || order.len() < PAD_SIMD_MIN {
         return false;
     }
-    let turn = crate::platform::Sme2Turn::take(platform, true);
-    if !matches!(turn.platform(), Platform::SME2 { .. }) {
-        return false;
+    if matches!(platform, Platform::SME2 { .. }) && order.len() >= SME2_CHAIN_MIN && total_work >= SME2_VARLEN_MIN_WORK {
+        let turn = crate::platform::Sme2Turn::take(platform, true);
+        if matches!(turn.platform(), Platform::SME2 { .. }) {
+            let kernel = ffi_sme2::blake3_servil_sme2_chain32_varlen_trunc16;
+            // Sound: `Platform::SME2` verified SME2 support, `init.len() == steps.len() == out.len()`,
+            // every `idx` in `order` is strictly `< init.len() < usize::MAX` with
+            // `steps[idx] > 0` (caller filtered zeros and bounded indices), `key` holds
+            // 8 `u32` words, and `order` holds `order.len()` distinct 64-bit indices. The
+            // kernel checks SVL == 16 and `TPIDR2_EL0` reserved bytes before touching
+            // ZA/streaming state or writing `out`, returning 16 iff all `order.len()`
+            // outputs were written (so a `svl != 16` fallback to NEON starts clean).
+            let svl =
+                unsafe { kernel(init.as_ptr().cast(), steps.as_ptr(), order.as_ptr(), order.len() as u64, key.as_ptr(), rflags, out.as_mut_ptr().cast()) };
+            drop(turn);
+            if svl == 16 {
+                crate::ran_kernel(kernel as *const ());
+                return true;
+            }
+        }
     }
-    let kernel = ffi_sme2::blake3_servil_sme2_chain32_varlen_trunc16;
-    // Sound: `Platform::SME2` verified SME2 support, `init.len() == steps.len() == out.len()`,
-    // every `idx` in `order` is strictly `< init.len() < usize::MAX` with
-    // `steps[idx] > 0` (caller filtered zeros and bounded indices), `key` holds
-    // 8 `u32` words, and `order` holds `order.len()` distinct indices. The
-    // kernel checks SVL == 16 and `TPIDR2_EL0` reserved bytes before touching
-    // ZA/streaming state and returns 16 iff all `order.len()` outputs were written.
-    let svl = unsafe { kernel(init.as_ptr().cast(), steps.as_ptr(), order.as_ptr(), order.len() as u64, key.as_ptr(), rflags, out.as_mut_ptr().cast()) };
-    drop(turn);
-    if svl != 16 {
-        return false;
-    }
+    const _: () = assert!(core::mem::size_of::<usize>() == 8);
+    let kernel = ffi_neon::blake3_servil_neon_p11_chain32_varlen_trunc16;
     crate::ran_kernel(kernel as *const ());
+    // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`,
+    // `init.len() == steps.len() == out.len()`, every `idx` in `order` is
+    // distinct and strictly `< init.len()` with `steps[idx] > 0`, `usize` is
+    // 64-bit (`size_of::<usize>() == 8` asserted above), and `key` holds 8 `u32` words.
+    unsafe {
+        kernel(init.as_ptr().cast(), steps.as_ptr(), order.as_ptr(), order.len() as u64, key.as_ptr(), rflags, out.as_mut_ptr().cast());
+    }
     true
 }
 
@@ -236,8 +271,11 @@ pub(super) fn hash_chain_groups(
 }
 
 #[cfg(test)]
-pub(crate) fn entries_neon() -> [(&'static str, *const ()); 1] {
-    [("neon_p11_chain32_trunc16", ffi_neon::blake3_servil_neon_p11_chain32_trunc16 as *const ())]
+pub(crate) fn entries_neon() -> [(&'static str, *const ()); 2] {
+    [
+        ("neon_p11_chain32_trunc16", ffi_neon::blake3_servil_neon_p11_chain32_trunc16 as *const ()),
+        ("neon_p11_chain32_varlen_trunc16", ffi_neon::blake3_servil_neon_p11_chain32_varlen_trunc16 as *const ()),
+    ]
 }
 
 #[cfg(test)]
@@ -281,5 +319,14 @@ mod ffi_sme2 {
 mod ffi_neon {
     unsafe extern "C" {
         pub fn blake3_servil_neon_p11_chain32_trunc16(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
+        pub fn blake3_servil_neon_p11_chain32_varlen_trunc16(
+            init: *const u8,
+            steps: *const u32,
+            order: *const usize,
+            n: u64,
+            key: *const u32,
+            flags: u32,
+            out: *mut u8,
+        );
     }
 }

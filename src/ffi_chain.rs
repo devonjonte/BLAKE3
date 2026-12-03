@@ -658,9 +658,11 @@ mod tests {
         #[cfg(target_arch = "aarch64")]
         {
             let neon = entries_neon()[0].1 as usize;
+            let neon_varlen = entries_neon()[1].1 as usize;
             let sme2 = entries_sme2()[0].1 as usize;
             let sme2_varlen = entries_sme2()[1].1 as usize;
             assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)));
+            assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon_varlen)));
             assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)));
             assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)));
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
@@ -669,14 +671,36 @@ mod tests {
             assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)));
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             hash_chains_varlen_32_trunc16_on(&init[..at_pad], &at_steps, &crate::IV, 0, &mut out[..at_pad], platform);
-            assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "PAD_SIMD_MIN varlen chains must pad into NEON p11");
+            assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon_varlen)), "PAD_SIMD_MIN varlen chains must run single-entry NEON varlen");
+            assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)));
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             hash_chains_varlen_32_trunc16_on(&init[..below_pad], &below_steps, &crate::IV, 0, &mut out[..below_pad], platform);
             assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "below-PAD_SIMD_MIN varlen chains stay serial");
+            assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon_varlen)), "below-PAD_SIMD_MIN varlen chains stay serial");
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             hash_chains_32_trunc16_on(&init[..11], 2, &crate::IV, 0, &mut out[..11], platform);
             assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "11 chains must run NEON p11");
             assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)));
+            // Typical BLINCS-q40 Verify layer (N=24, ~705 comps < SME2_VARLEN_MIN_WORK)
+            // stays on single-entry NEON varlen (zero SME2<->NEON transition stall).
+            let mut blincs_steps = [32u32; 24];
+            blincs_steps[0] = 0;
+            blincs_steps[13] = 0;
+            crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+            hash_chains_varlen_32_trunc16_on(&init[..24], &blincs_steps, &crate::IV, 0, &mut out[..24], platform);
+            assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon_varlen)), "BLINCS N=24 (~704 comps) must run single-entry NEON varlen");
+            assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)), "BLINCS N=24 (< SME2_VARLEN_MIN_WORK) must not enter SME2");
+            assert_eq!(out[0], init[0][16..32]);
+            assert_eq!(out[13], init[13][16..32]);
+            assert_eq!(out[1], official_chain(Mode::Plain, &init[1], 32));
+            // General external-order wave (max_step > 64) on NEON varlen!
+            let mut neon_hi = [2u32; 12];
+            neon_hi[5] = 80;
+            crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+            hash_chains_varlen_32_trunc16_on(&init[..12], &neon_hi, &crate::IV, 0, &mut out[..12], platform);
+            assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon_varlen)), "external-order subthreshold wave must run NEON varlen");
+            assert_eq!(out[5], official_chain(Mode::Plain, &init[5], 80));
+            assert_eq!(out[0], official_chain(Mode::Plain, &init[0], 2));
             if matches!(platform, Platform::SME2 { .. }) {
                 // 24 x 1-step (BLINCS active-24 capture) stays on pure NEON (avoids SME2->NEON stall).
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
@@ -698,26 +722,26 @@ mod tests {
                 hash_chains_32_trunc16_on(&init[..18], 1, &crate::IV, 0, &mut out[..18], platform);
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2)), "18 x 1-step must run SME2");
                 assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)));
-                // Varlen N=24 with st == 0 gaps (order == NULL csort path) enters SME2 varlen.
-                let mut vsteps = [5u32; 24];
+                // Large varlen N=24 with st == 0 gaps (22 x 56 = 1,232 >= SME2_VARLEN_MIN_WORK) enters SME2 varlen.
+                let mut vsteps = [56u32; 24];
                 vsteps[0] = 0;
                 vsteps[13] = 0;
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 hash_chains_varlen_32_trunc16_on(&init[..24], &vsteps, &crate::IV, 0, &mut out[..24], platform);
-                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)), "varlen N=24 must run streaming SME2 varlen");
-                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "varlen N=24 must not transition to NEON");
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)), "large varlen N=24 must run streaming SME2 varlen");
+                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon_varlen)), "large varlen N=24 must not transition to NEON");
                 assert_eq!(out[0], init[0][16..32]);
                 assert_eq!(out[13], init[13][16..32]);
-                // Varlen with max_step > 64 (lone >20-step outlier path + external order) enters SME2 varlen cleanly.
-                let mut outlier_steps = [2u32; 18];
-                outlier_steps[5] = 80;
+                // Varlen with max_step > 64 above SME2_VARLEN_MIN_WORK (lone >20-step outlier + external order) enters SME2 varlen cleanly.
+                let mut outlier_steps = [60u32; 19];
+                outlier_steps[5] = 95;
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                hash_chains_varlen_32_trunc16_on(&init[..18], &outlier_steps, &crate::IV, 0, &mut out[..18], platform);
-                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)), "varlen outlier >64 must run streaming SME2 varlen");
-                assert_eq!(out[5], official_chain(Mode::Plain, &init[5], 80));
-                assert_eq!(out[0], official_chain(Mode::Plain, &init[0], 2));
-                // Phase-1 refill producing a lone integer-lane-17 outlier (17x60, 50, 50).
-                let mut l17_steps = [60u32; 19];
+                hash_chains_varlen_32_trunc16_on(&init[..19], &outlier_steps, &crate::IV, 0, &mut out[..19], platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&sme2_varlen)), "large varlen outlier >64 must run streaming SME2 varlen");
+                assert_eq!(out[5], official_chain(Mode::Plain, &init[5], 95));
+                assert_eq!(out[0], official_chain(Mode::Plain, &init[0], 60));
+                // Phase-1 refill producing a lone integer-lane-17 outlier (17x64, 50, 50 -> work=1,188 >= 960).
+                let mut l17_steps = [64u32; 19];
                 l17_steps[17] = 50;
                 l17_steps[18] = 50;
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());

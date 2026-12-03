@@ -110,7 +110,7 @@ def prove_kernel(obj, name, lanes_per_group, steps, groups, is_sme2):
     return m.steps
 
 
-def prove_varlen_kernel(obj, name, step_list, order=None, null_order=False):
+def prove_varlen_kernel(obj, name, step_list, order=None, null_order=False, is_sme2=True):
     # `step_list` is indexed by original slot index (may include 0-step skipped slots);
     # when `null_order=True`, pass `order = NULL` (`x2 = 0`, `n = len(step_list)`) to
     # formally verify the in-assembly pure-integer counting sort & `st == 0` copy!
@@ -152,10 +152,11 @@ def prove_varlen_kernel(obj, name, step_list, order=None, null_order=False):
     m.x[6] = Ptr("out", 0)
     s.run_and_check_abi()
 
-    if not same(m.x[0], BitVecVal(16, 64)):
-        raise Unproved(f"{name}: expected return 16, got {m.x[0]}")
-    if getattr(m, "streaming", False) or getattr(m, "za", None) is not None:
-        raise Unproved(f"{name}: SME streaming/ZA left enabled")
+    if is_sme2:
+        if not same(m.x[0], BitVecVal(16, 64)):
+            raise Unproved(f"{name}: expected return 16, got {m.x[0]}")
+        if getattr(m, "streaming", False) or getattr(m, "za", None) is not None:
+            raise Unproved(f"{name}: SME streaming/ZA left enabled")
 
     out = m.regions["out"]
     if n == 0:
@@ -260,6 +261,46 @@ def main():
         print(
             f"PROVED blake3_servil_neon_p11_chain32_trunc16 steps={steps} groups={groups} "
             f"({11 * groups:2d} symbolic lanes, {nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
+        )
+    # Prove single-entry 11-lane NEON varlen kernel across empty, 1- and 2-chain
+    # direct scalar fast paths (including rem0>rem1, rem0<rem1, rem0==rem1),
+    # 3-chain Phase-1 -> Phase-2/Phase-3 compaction from both scalar and NEON
+    # lanes, non-identity order with skipped 0-step slots, exact 11-lane tie,
+    # multi-refill waves (15, 24), and pure-integer counting sort (order == NULL)
+    # at upper bounds (n=128, step=64, all-zero, all-128 ties).
+    neon_varlen_cases = [
+        ([], None, False),
+        ([2], None, False),
+        ([3, 1], None, False),
+        ([1, 3], None, False),
+        ([2, 2], None, False),
+        ([3, 2, 1], None, False),
+        ([1, 3, 2], None, False),         # Scalar compaction moves 1->0 and 2->1!
+        ([1, 1, 3], None, False),         # Scalar compaction moves 2->0!
+        ([5, 2, 2], None, False),
+        ([0, 3, 2, 0, 3, 2, 2, 2, 1, 1, 1, 1], [1, 4, 2, 5, 6, 7, 8, 9, 10, 11], False),
+        ([2] * 11, None, False),
+        ([2] + [1] * 9 + [2], None, False),  # Mixed scalar lane-0 + NEON lane-10 -> Phase 2!
+        ([1] * 9 + [4, 2], None, False),
+        ([1] * 10 + [4], None, False),
+        ([65, 2, 1], None, False),        # External order with step > 64!
+        ([3] * 11 + [2], None, False),    # Exact nz == 12 single-refill!
+        ([4, 4, 3, 3, 3, 2, 2, 2, 2, 1, 1, 2, 2, 1, 1], None, False),
+        ([4, 3, 3, 3, 2, 2, 2, 2, 2, 2, 1, 2, 2, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1], None, False),
+        ([0, 0, 0, 0], None, True),
+        ([1, 0, 4, 2, 3, 1, 2, 0, 3, 2, 1, 4, 2, 1, 3, 2, 1, 2, 3, 1, 2, 1, 3, 2], None, True),
+        ([64] + [1] * 126 + [0], None, True),
+        ([1] * 128, None, True),
+    ]
+    for sched, order, null_ord in neon_varlen_cases:
+        tk = time.monotonic()
+        nsteps = prove_varlen_kernel(neon_obj, "blake3_servil_neon_p11_chain32_varlen_trunc16", sched, order, null_ord, is_sme2=False)
+        cases += 1
+        n_eff = len(sched) if null_ord else (len(order) if order is not None else sum(1 for x in sched if x > 0))
+        tag = "csort" if null_ord else "order"
+        print(
+            f"PROVED blake3_servil_neon_p11_chain32_varlen  {tag} n={n_eff:2d} sum={sum(sched):2d} "
+            f"({nsteps:5d} steps) in {time.monotonic() - tk:.2f}s"
         )
     print(f"prove_chain_aarch64: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
 

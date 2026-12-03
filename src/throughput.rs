@@ -1602,8 +1602,8 @@ mod tree_test {
         let mut got_chain = [[0u8; 16]; 24];
         let mut expected_chain = [[0u8; 16]; 24];
         tree.clone().on_this_core().hash_chains_32_trunc16(&chain_init[..18], 3, &mut expected_chain[..18]);
-        let chain_steps_small = [3u32; 18]; // 54 < 64 (SME2_VARLEN_MIN_WORK)
-        let chain_steps_large = [4u32; 18]; // 72 >= 64 (SME2_VARLEN_MIN_WORK)
+        let chain_steps_small = [53u32; 18]; // 954 < 960 (SME2_VARLEN_MIN_WORK)
+        let chain_steps_large = [54u32; 18]; // 972 >= 960 (SME2_VARLEN_MIN_WORK)
         let mut expected_chain_large = [[0u8; 16]; 18];
         tree.clone().on_this_core().hash_chains_varlen_32_trunc16(&chain_init[..18], &chain_steps_large, &mut expected_chain_large);
 
