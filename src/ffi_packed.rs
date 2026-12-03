@@ -10,7 +10,12 @@
 //! out-of-line size-matched `[[u8; N]; 11]` input scratch (`176`/`352`/`528` B)
 //! and `[[u8; 32]; 11]` output scratch for a lone `8..=10`-message batch (#583).
 
-use crate::{CHUNK_END, CHUNK_START, CVWords, OUT_LEN, ROOT, platform::Platform};
+use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
+
+/// Bit 8 of `root_flags` requests 16-byte truncated digests from the packed
+/// SIMD kernels (`OUT == 16`), skipping upper-half XORs and transposes.
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+const PACKED_TRUNC16_BIT: u32 = 0x100;
 
 /// Minimum AArch64 NEON remainder count hashed by padding into one 11-lane
 /// `blake3_servil_neon_p11_packed{16,32,48}` call instead of expanding into a
@@ -83,17 +88,18 @@ unsafe fn call_neon_packed(
 
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
-fn neon_packed_tail<const N: usize>(input: &[u8], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT_LEN]]) {
+fn neon_packed_tail<const N: usize, const OUT: usize>(input: &[u8], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT]]) {
     const { assert!(N == 16 || N == 32 || N == 48, "packed messages are 16, 32, or 48 bytes") };
+    const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
     assert!((NEON_PACKED_PAD_MIN..11).contains(&outputs.len()), "NEON packed tail count must be in {NEON_PACKED_PAD_MIN}..11");
     assert_eq!(input.len(), outputs.len() * N, "NEON packed tail input size mismatch");
     let kernel = neon_packed_kernel(N);
     let mut pad_in = [[0u8; N]; 11];
     pad_in.as_flattened_mut()[..input.len()].copy_from_slice(input);
-    let mut pad_out = [[0u8; OUT_LEN]; 11];
+    let mut pad_out = [[0u8; OUT]; 11];
     // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `kernel`
     // matches `N`, so `pad_in` holds `11 * N` initialized readable bytes and
-    // `pad_out` holds 11 writable 32-byte slots.
+    // `pad_out` holds 11 writable `OUT`-byte slots (matching `PACKED_TRUNC16_BIT`).
     unsafe {
         call_neon_packed(kernel, pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast());
     }
@@ -102,17 +108,18 @@ fn neon_packed_tail<const N: usize>(input: &[u8], key: &CVWords, root_flags: u32
 
 /// Hash full SIMD groups (and on AArch64 NEON, a padded `8..=10`-message tail
 /// via `neon_p11_packed`) of `len`-byte packed messages (`len` in
-/// `{16, 32, 48}`) on `platform`, writing one 32-byte digest per message to
-/// `outputs` and returning the number of messages hashed. On x86-64 AVX-512,
-/// a `10..=15`-message remainder after full 16-lane groups is left for
-/// `one_block_groups` so it finishes in one padded `output16` call.
+/// `{16, 32, 48}`) on `platform`, writing one `OUT`-byte digest (`16` or `32`)
+/// per message to `outputs` and returning the number of messages hashed. On
+/// x86-64 AVX-512, a `10..=15`-message remainder after full 16-lane groups is
+/// left for `one_block_groups` so it finishes in one padded `output16` call.
 ///
 /// Requires `input.len() == len * outputs.len()`.
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unused_variables, unused_mut))]
-pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) -> usize {
+pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) -> usize {
+    const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
     assert!(matches!(len, 16 | 32 | 48), "packed messages are 16, 32, or 48 bytes, not {len}");
     assert_eq!(input.len(), len.checked_mul(outputs.len()).expect("packed input size overflow"), "packed input length must equal len * outputs.len()");
-    let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+    let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | if OUT == 16 { PACKED_TRUNC16_BIT } else { 0 };
     let mut done = 0usize;
 
     #[cfg(target_arch = "aarch64")]
@@ -174,9 +181,9 @@ pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags:
                 }
             } else {
                 match len {
-                    16 => neon_packed_tail::<16>(input, key, root_flags, outputs),
-                    32 => neon_packed_tail::<32>(input, key, root_flags, outputs),
-                    48 => neon_packed_tail::<48>(input, key, root_flags, outputs),
+                    16 => neon_packed_tail::<16, OUT>(input, key, root_flags, outputs),
+                    32 => neon_packed_tail::<32, OUT>(input, key, root_flags, outputs),
+                    48 => neon_packed_tail::<48, OUT>(input, key, root_flags, outputs),
                     _ => unreachable!("asserted len in {{16, 32, 48}}"),
                 }
             }
@@ -328,6 +335,7 @@ mod ffi_neon {
 mod tests {
     use super::*;
     use crate::Mode;
+    use crate::OUT_LEN;
     use crate::throughput::hash_many;
 
     fn check_width<const N: usize>()
@@ -584,6 +592,36 @@ mod tests {
                         crate::many::hash_many_on(input.bytes(), len, len, &crate::IV, 0, out_slice, platform);
                         for (i, (msg, got)) in input.bytes().chunks_exact(len).zip(out_slice.iter()).enumerate() {
                             assert_eq!(*got, crate::test::official::hash(Mode::Plain, msg), "len={len} count={count} at_end={at_end} i={i}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_trunc16_respects_guard_pages_and_dispatches_direct_load_kernels() {
+        use crate::test::guard::Guarded;
+        crate::initialize();
+        let detected = Platform::detect();
+        let own = Platform::own_core();
+        let platforms: &[Platform] = if own == detected { &[detected] } else { &[detected, own] };
+        for &platform in platforms {
+            for len in [16usize, 32, 48] {
+                for count in [8usize, 10, 11, 16, 19, 22, 32, 33, 43, 64] {
+                    for at_end in [false, true] {
+                        let mut input = Guarded::new(count * len, at_end);
+                        for (msg_idx, msg) in input.bytes().chunks_exact_mut(len).enumerate() {
+                            msg[..4].copy_from_slice(&(msg_idx as u32).to_le_bytes());
+                            for (j, b) in msg[4..].iter_mut().enumerate() {
+                                *b = ((msg_idx.wrapping_mul(37) ^ j.wrapping_mul(17) ^ 0x43) & 0xff) as u8;
+                            }
+                        }
+                        let mut out = Guarded::new(count * 16, at_end);
+                        let out_slice = out.bytes().as_chunks_mut::<16>().0;
+                        crate::many::hash_many_trunc16_on(input.bytes(), len, len, &crate::IV, 0, out_slice, platform);
+                        for (i, (msg, got)) in input.bytes().chunks_exact(len).zip(out_slice.iter()).enumerate() {
+                            assert_eq!(*got, crate::test::official::hash(Mode::Plain, msg)[..16], "trunc16 len={len} count={count} at_end={at_end} i={i}");
                         }
                     }
                 }

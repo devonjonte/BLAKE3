@@ -34,7 +34,9 @@ blake3_servil_avx512_packed16_x32:
     mov eax, 16
     vpbroadcastd zmm0, eax
     vmovdqa32 zmmword ptr [rsp + 768], zmm0
-    vpbroadcastd zmm0, ecx
+    mov eax, ecx
+    and eax, 255
+    vpbroadcastd zmm0, eax
     vmovdqa32 zmmword ptr [rsp + 832], zmm0
 .p2align 5
 .L_blake3_servil_avx512_packed16_x32_loop:
@@ -1502,6 +1504,8 @@ blake3_servil_avx512_packed16_x32:
     vprord zmm23, zmm23, 7
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
+    test ecx, 256
+    jnz .L_blake3_servil_avx512_packed16_x32_t16
     vpxord zmm0, zmm0, zmm8
     vpxord zmm16, zmm16, zmm24
     vpxord zmm1, zmm1, zmm9
@@ -1598,8 +1602,44 @@ blake3_servil_avx512_packed16_x32:
     vshufi32x4 zmm1, zmm19, zmm23, 0xee
     vshufi32x4 zmm1, zmm1, zmm1, 0xd8
     vmovdqu32 zmmword ptr [r8 + 960], zmm1
-    add rdi, 512
     add r8, 1024
+    jmp .L_blake3_servil_avx512_packed16_x32_next
+.L_blake3_servil_avx512_packed16_x32_t16:
+    vpxord zmm0, zmm0, zmm8
+    vpxord zmm16, zmm16, zmm24
+    vpxord zmm1, zmm1, zmm9
+    vpxord zmm17, zmm17, zmm25
+    vpxord zmm2, zmm2, zmm10
+    vpxord zmm18, zmm18, zmm26
+    vpxord zmm3, zmm3, zmm11
+    vpxord zmm19, zmm19, zmm27
+    vpunpckldq zmm8, zmm0, zmm1
+    vpunpckhdq zmm9, zmm0, zmm1
+    vpunpckldq zmm10, zmm2, zmm3
+    vpunpckhdq zmm11, zmm2, zmm3
+    vpunpcklqdq zmm0, zmm8, zmm10
+    vpunpckhqdq zmm1, zmm8, zmm10
+    vpunpcklqdq zmm2, zmm9, zmm11
+    vpunpckhqdq zmm3, zmm9, zmm11
+    vmovdqu32 zmmword ptr [r8], zmm0
+    vmovdqu32 zmmword ptr [r8 + 64], zmm1
+    vmovdqu32 zmmword ptr [r8 + 128], zmm2
+    vmovdqu32 zmmword ptr [r8 + 192], zmm3
+    vpunpckldq zmm0, zmm16, zmm17
+    vpunpckhdq zmm1, zmm16, zmm17
+    vpunpckldq zmm2, zmm18, zmm19
+    vpunpckhdq zmm3, zmm18, zmm19
+    vpunpcklqdq zmm16, zmm0, zmm2
+    vpunpckhqdq zmm17, zmm0, zmm2
+    vpunpcklqdq zmm18, zmm1, zmm3
+    vpunpckhqdq zmm19, zmm1, zmm3
+    vmovdqu32 zmmword ptr [r8 + 256], zmm16
+    vmovdqu32 zmmword ptr [r8 + 320], zmm17
+    vmovdqu32 zmmword ptr [r8 + 384], zmm18
+    vmovdqu32 zmmword ptr [r8 + 448], zmm19
+    add r8, 512
+.L_blake3_servil_avx512_packed16_x32_next:
+    add rdi, 512
     dec rsi
     jnz .L_blake3_servil_avx512_packed16_x32_loop
     vzeroupper
@@ -1643,7 +1683,9 @@ blake3_servil_avx512_packed32_x32:
     mov eax, 32
     vpbroadcastd zmm0, eax
     vmovdqa32 zmmword ptr [rsp + 1280], zmm0
-    vpbroadcastd zmm0, ecx
+    mov eax, ecx
+    and eax, 255
+    vpbroadcastd zmm0, eax
     vmovdqa32 zmmword ptr [rsp + 1344], zmm0
 .p2align 5
 .L_blake3_servil_avx512_packed32_x32_loop:
@@ -3215,6 +3257,8 @@ blake3_servil_avx512_packed32_x32:
     vprord zmm23, zmm23, 7
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
+    test ecx, 256
+    jnz .L_blake3_servil_avx512_packed32_x32_t16
     vpxord zmm0, zmm0, zmm8
     vpxord zmm16, zmm16, zmm24
     vpxord zmm1, zmm1, zmm9
@@ -3311,8 +3355,44 @@ blake3_servil_avx512_packed32_x32:
     vshufi32x4 zmm1, zmm19, zmm23, 0xee
     vshufi32x4 zmm1, zmm1, zmm1, 0xd8
     vmovdqu32 zmmword ptr [r8 + 960], zmm1
-    add rdi, 1024
     add r8, 1024
+    jmp .L_blake3_servil_avx512_packed32_x32_next
+.L_blake3_servil_avx512_packed32_x32_t16:
+    vpxord zmm0, zmm0, zmm8
+    vpxord zmm16, zmm16, zmm24
+    vpxord zmm1, zmm1, zmm9
+    vpxord zmm17, zmm17, zmm25
+    vpxord zmm2, zmm2, zmm10
+    vpxord zmm18, zmm18, zmm26
+    vpxord zmm3, zmm3, zmm11
+    vpxord zmm19, zmm19, zmm27
+    vpunpckldq zmm8, zmm0, zmm1
+    vpunpckhdq zmm9, zmm0, zmm1
+    vpunpckldq zmm10, zmm2, zmm3
+    vpunpckhdq zmm11, zmm2, zmm3
+    vpunpcklqdq zmm0, zmm8, zmm10
+    vpunpckhqdq zmm1, zmm8, zmm10
+    vpunpcklqdq zmm2, zmm9, zmm11
+    vpunpckhqdq zmm3, zmm9, zmm11
+    vmovdqu32 zmmword ptr [r8], zmm0
+    vmovdqu32 zmmword ptr [r8 + 64], zmm1
+    vmovdqu32 zmmword ptr [r8 + 128], zmm2
+    vmovdqu32 zmmword ptr [r8 + 192], zmm3
+    vpunpckldq zmm0, zmm16, zmm17
+    vpunpckhdq zmm1, zmm16, zmm17
+    vpunpckldq zmm2, zmm18, zmm19
+    vpunpckhdq zmm3, zmm18, zmm19
+    vpunpcklqdq zmm16, zmm0, zmm2
+    vpunpckhqdq zmm17, zmm0, zmm2
+    vpunpcklqdq zmm18, zmm1, zmm3
+    vpunpckhqdq zmm19, zmm1, zmm3
+    vmovdqu32 zmmword ptr [r8 + 256], zmm16
+    vmovdqu32 zmmword ptr [r8 + 320], zmm17
+    vmovdqu32 zmmword ptr [r8 + 384], zmm18
+    vmovdqu32 zmmword ptr [r8 + 448], zmm19
+    add r8, 512
+.L_blake3_servil_avx512_packed32_x32_next:
+    add rdi, 1024
     dec rsi
     jnz .L_blake3_servil_avx512_packed32_x32_loop
     vzeroupper
@@ -3356,7 +3436,9 @@ blake3_servil_avx512_packed48_x32:
     mov eax, 48
     vpbroadcastd zmm0, eax
     vmovdqa32 zmmword ptr [rsp + 1792], zmm0
-    vpbroadcastd zmm0, ecx
+    mov eax, ecx
+    and eax, 255
+    vpbroadcastd zmm0, eax
     vmovdqa32 zmmword ptr [rsp + 1856], zmm0
 .p2align 5
 .L_blake3_servil_avx512_packed48_x32_loop:
@@ -5056,6 +5138,8 @@ blake3_servil_avx512_packed48_x32:
     vprord zmm23, zmm23, 7
     vprord zmm4, zmm4, 7
     vprord zmm20, zmm20, 7
+    test ecx, 256
+    jnz .L_blake3_servil_avx512_packed48_x32_t16
     vpxord zmm0, zmm0, zmm8
     vpxord zmm16, zmm16, zmm24
     vpxord zmm1, zmm1, zmm9
@@ -5152,8 +5236,44 @@ blake3_servil_avx512_packed48_x32:
     vshufi32x4 zmm1, zmm19, zmm23, 0xee
     vshufi32x4 zmm1, zmm1, zmm1, 0xd8
     vmovdqu32 zmmword ptr [r8 + 960], zmm1
-    add rdi, 1536
     add r8, 1024
+    jmp .L_blake3_servil_avx512_packed48_x32_next
+.L_blake3_servil_avx512_packed48_x32_t16:
+    vpxord zmm0, zmm0, zmm8
+    vpxord zmm16, zmm16, zmm24
+    vpxord zmm1, zmm1, zmm9
+    vpxord zmm17, zmm17, zmm25
+    vpxord zmm2, zmm2, zmm10
+    vpxord zmm18, zmm18, zmm26
+    vpxord zmm3, zmm3, zmm11
+    vpxord zmm19, zmm19, zmm27
+    vpunpckldq zmm8, zmm0, zmm1
+    vpunpckhdq zmm9, zmm0, zmm1
+    vpunpckldq zmm10, zmm2, zmm3
+    vpunpckhdq zmm11, zmm2, zmm3
+    vpunpcklqdq zmm0, zmm8, zmm10
+    vpunpckhqdq zmm1, zmm8, zmm10
+    vpunpcklqdq zmm2, zmm9, zmm11
+    vpunpckhqdq zmm3, zmm9, zmm11
+    vmovdqu32 zmmword ptr [r8], zmm0
+    vmovdqu32 zmmword ptr [r8 + 64], zmm1
+    vmovdqu32 zmmword ptr [r8 + 128], zmm2
+    vmovdqu32 zmmword ptr [r8 + 192], zmm3
+    vpunpckldq zmm0, zmm16, zmm17
+    vpunpckhdq zmm1, zmm16, zmm17
+    vpunpckldq zmm2, zmm18, zmm19
+    vpunpckhdq zmm3, zmm18, zmm19
+    vpunpcklqdq zmm16, zmm0, zmm2
+    vpunpckhqdq zmm17, zmm0, zmm2
+    vpunpcklqdq zmm18, zmm1, zmm3
+    vpunpckhqdq zmm19, zmm1, zmm3
+    vmovdqu32 zmmword ptr [r8 + 256], zmm16
+    vmovdqu32 zmmword ptr [r8 + 320], zmm17
+    vmovdqu32 zmmword ptr [r8 + 384], zmm18
+    vmovdqu32 zmmword ptr [r8 + 448], zmm19
+    add r8, 512
+.L_blake3_servil_avx512_packed48_x32_next:
+    add rdi, 1536
     dec rsi
     jnz .L_blake3_servil_avx512_packed48_x32_loop
     vzeroupper
@@ -5209,7 +5329,9 @@ blake3_servil_avx512_packed16:
     vpxord zmm13, zmm13, zmm13
     mov eax, 16
     vpbroadcastd zmm14, eax
-    vpbroadcastd zmm15, ecx
+    mov eax, ecx
+    and eax, 255
+    vpbroadcastd zmm15, eax
     vpaddd zmm0, zmm0, zmm16
     vpaddd zmm1, zmm1, zmm18
     vpaddd zmm0, zmm0, zmm4
@@ -5910,6 +6032,8 @@ blake3_servil_avx512_packed16:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
+    test ecx, 256
+    jnz .L_blake3_servil_avx512_packed16_t16
     vpxord zmm0, zmm0, zmm8
     vpxord zmm1, zmm1, zmm9
     vpxord zmm2, zmm2, zmm10
@@ -5958,8 +6082,28 @@ blake3_servil_avx512_packed16:
     vshufi32x4 zmm29, zmm3, zmm7, 0xee
     vshufi32x4 zmm29, zmm29, zmm29, 0xd8
     vmovdqu32 zmmword ptr [r8 + 448], zmm29
-    add rdi, 256
     add r8, 512
+    jmp .L_blake3_servil_avx512_packed16_next
+.L_blake3_servil_avx512_packed16_t16:
+    vpxord zmm0, zmm0, zmm8
+    vpxord zmm1, zmm1, zmm9
+    vpxord zmm2, zmm2, zmm10
+    vpxord zmm3, zmm3, zmm11
+    vpunpckldq zmm28, zmm0, zmm1
+    vpunpckhdq zmm29, zmm0, zmm1
+    vpunpckldq zmm30, zmm2, zmm3
+    vpunpckhdq zmm31, zmm2, zmm3
+    vpunpcklqdq zmm0, zmm28, zmm30
+    vpunpckhqdq zmm1, zmm28, zmm30
+    vpunpcklqdq zmm2, zmm29, zmm31
+    vpunpckhqdq zmm3, zmm29, zmm31
+    vmovdqu32 zmmword ptr [r8], zmm0
+    vmovdqu32 zmmword ptr [r8 + 64], zmm1
+    vmovdqu32 zmmword ptr [r8 + 128], zmm2
+    vmovdqu32 zmmword ptr [r8 + 192], zmm3
+    add r8, 256
+.L_blake3_servil_avx512_packed16_next:
+    add rdi, 256
     dec rsi
     jnz .L_blake3_servil_avx512_packed16_loop
     vzeroupper
@@ -6031,7 +6175,9 @@ blake3_servil_avx512_packed32:
     vpxord zmm13, zmm13, zmm13
     mov eax, 32
     vpbroadcastd zmm14, eax
-    vpbroadcastd zmm15, ecx
+    mov eax, ecx
+    and eax, 255
+    vpbroadcastd zmm15, eax
     vpaddd zmm0, zmm0, zmm16
     vpaddd zmm1, zmm1, zmm18
     vpaddd zmm2, zmm2, zmm20
@@ -6760,6 +6906,8 @@ blake3_servil_avx512_packed32:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
+    test ecx, 256
+    jnz .L_blake3_servil_avx512_packed32_t16
     vpxord zmm0, zmm0, zmm8
     vpxord zmm1, zmm1, zmm9
     vpxord zmm2, zmm2, zmm10
@@ -6808,8 +6956,28 @@ blake3_servil_avx512_packed32:
     vshufi32x4 zmm29, zmm3, zmm7, 0xee
     vshufi32x4 zmm29, zmm29, zmm29, 0xd8
     vmovdqu32 zmmword ptr [r8 + 448], zmm29
-    add rdi, 512
     add r8, 512
+    jmp .L_blake3_servil_avx512_packed32_next
+.L_blake3_servil_avx512_packed32_t16:
+    vpxord zmm0, zmm0, zmm8
+    vpxord zmm1, zmm1, zmm9
+    vpxord zmm2, zmm2, zmm10
+    vpxord zmm3, zmm3, zmm11
+    vpunpckldq zmm28, zmm0, zmm1
+    vpunpckhdq zmm29, zmm0, zmm1
+    vpunpckldq zmm30, zmm2, zmm3
+    vpunpckhdq zmm31, zmm2, zmm3
+    vpunpcklqdq zmm0, zmm28, zmm30
+    vpunpckhqdq zmm1, zmm28, zmm30
+    vpunpcklqdq zmm2, zmm29, zmm31
+    vpunpckhqdq zmm3, zmm29, zmm31
+    vmovdqu32 zmmword ptr [r8], zmm0
+    vmovdqu32 zmmword ptr [r8 + 64], zmm1
+    vmovdqu32 zmmword ptr [r8 + 128], zmm2
+    vmovdqu32 zmmword ptr [r8 + 192], zmm3
+    add r8, 256
+.L_blake3_servil_avx512_packed32_next:
+    add rdi, 512
     dec rsi
     jnz .L_blake3_servil_avx512_packed32_loop
     vzeroupper
@@ -6913,7 +7081,9 @@ blake3_servil_avx512_packed48:
     vpxord zmm13, zmm13, zmm13
     mov eax, 48
     vpbroadcastd zmm14, eax
-    vpbroadcastd zmm15, ecx
+    mov eax, ecx
+    and eax, 255
+    vpbroadcastd zmm15, eax
     vpaddd zmm0, zmm0, zmm16
     vpaddd zmm1, zmm1, zmm18
     vpaddd zmm2, zmm2, zmm20
@@ -7670,6 +7840,8 @@ blake3_servil_avx512_packed48:
     vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vprord zmm4, zmm4, 7
+    test ecx, 256
+    jnz .L_blake3_servil_avx512_packed48_t16
     vpxord zmm0, zmm0, zmm8
     vpxord zmm1, zmm1, zmm9
     vpxord zmm2, zmm2, zmm10
@@ -7718,8 +7890,28 @@ blake3_servil_avx512_packed48:
     vshufi32x4 zmm29, zmm3, zmm7, 0xee
     vshufi32x4 zmm29, zmm29, zmm29, 0xd8
     vmovdqu32 zmmword ptr [r8 + 448], zmm29
-    add rdi, 768
     add r8, 512
+    jmp .L_blake3_servil_avx512_packed48_next
+.L_blake3_servil_avx512_packed48_t16:
+    vpxord zmm0, zmm0, zmm8
+    vpxord zmm1, zmm1, zmm9
+    vpxord zmm2, zmm2, zmm10
+    vpxord zmm3, zmm3, zmm11
+    vpunpckldq zmm28, zmm0, zmm1
+    vpunpckhdq zmm29, zmm0, zmm1
+    vpunpckldq zmm30, zmm2, zmm3
+    vpunpckhdq zmm31, zmm2, zmm3
+    vpunpcklqdq zmm0, zmm28, zmm30
+    vpunpckhqdq zmm1, zmm28, zmm30
+    vpunpcklqdq zmm2, zmm29, zmm31
+    vpunpckhqdq zmm3, zmm29, zmm31
+    vmovdqu32 zmmword ptr [r8], zmm0
+    vmovdqu32 zmmword ptr [r8 + 64], zmm1
+    vmovdqu32 zmmword ptr [r8 + 128], zmm2
+    vmovdqu32 zmmword ptr [r8 + 192], zmm3
+    add r8, 256
+.L_blake3_servil_avx512_packed48_next:
+    add rdi, 768
     dec rsi
     jnz .L_blake3_servil_avx512_packed48_loop
     vzeroupper
@@ -7803,7 +7995,9 @@ blake3_servil_avx2_packed16:
     vmovd xmm12, eax
     vpbroadcastd ymm12, xmm12
     vmovdqa ymmword ptr [rsp + 448], ymm12
-    vmovd xmm12, ecx
+    mov eax, ecx
+    and eax, 255
+    vmovd xmm12, eax
     vpbroadcastd ymm12, xmm12
     vmovdqa ymmword ptr [rsp + 480], ymm12
     vmovdqa ymm12, ymmword ptr [rsp + 384]
@@ -8846,6 +9040,8 @@ blake3_servil_avx2_packed16:
     vpxor ymm1, ymm1, ymm9
     vpxor ymm2, ymm2, ymm10
     vpxor ymm3, ymm3, ymm11
+    test ecx, 256
+    jnz .L_blake3_servil_avx2_packed16_t16
     vpxor ymm4, ymm4, ymmword ptr [rsp + 384]
     vpxor ymm5, ymm5, ymmword ptr [rsp + 416]
     vpxor ymm6, ymm6, ymmword ptr [rsp + 448]
@@ -8882,8 +9078,24 @@ blake3_servil_avx2_packed16:
     vperm2i128 ymm9, ymm3, ymm7, 0x31
     vmovdqu ymmword ptr [r8 + 192], ymm8
     vmovdqu ymmword ptr [r8 + 224], ymm9
-    add rdi, 128
     add r8, 256
+    jmp .L_blake3_servil_avx2_packed16_next
+.L_blake3_servil_avx2_packed16_t16:
+    vpunpckldq ymm8, ymm0, ymm1
+    vpunpckhdq ymm9, ymm0, ymm1
+    vpunpckldq ymm10, ymm2, ymm3
+    vpunpckhdq ymm11, ymm2, ymm3
+    vpunpcklqdq ymm0, ymm8, ymm10
+    vpunpckhqdq ymm1, ymm8, ymm10
+    vpunpcklqdq ymm2, ymm9, ymm11
+    vpunpckhqdq ymm3, ymm9, ymm11
+    vmovdqu ymmword ptr [r8], ymm0
+    vmovdqu ymmword ptr [r8 + 32], ymm1
+    vmovdqu ymmword ptr [r8 + 64], ymm2
+    vmovdqu ymmword ptr [r8 + 96], ymm3
+    add r8, 128
+.L_blake3_servil_avx2_packed16_next:
+    add rdi, 128
     dec rsi
     jnz .L_blake3_servil_avx2_packed16_loop
     vzeroupper
@@ -8995,7 +9207,9 @@ blake3_servil_avx2_packed32:
     vmovd xmm12, eax
     vpbroadcastd ymm12, xmm12
     vmovdqa ymmword ptr [rsp + 448], ymm12
-    vmovd xmm12, ecx
+    mov eax, ecx
+    and eax, 255
+    vmovd xmm12, eax
     vpbroadcastd ymm12, xmm12
     vmovdqa ymmword ptr [rsp + 480], ymm12
     vmovdqa ymm12, ymmword ptr [rsp + 384]
@@ -10066,6 +10280,8 @@ blake3_servil_avx2_packed32:
     vpxor ymm1, ymm1, ymm9
     vpxor ymm2, ymm2, ymm10
     vpxor ymm3, ymm3, ymm11
+    test ecx, 256
+    jnz .L_blake3_servil_avx2_packed32_t16
     vpxor ymm4, ymm4, ymmword ptr [rsp + 384]
     vpxor ymm5, ymm5, ymmword ptr [rsp + 416]
     vpxor ymm6, ymm6, ymmword ptr [rsp + 448]
@@ -10102,8 +10318,24 @@ blake3_servil_avx2_packed32:
     vperm2i128 ymm9, ymm3, ymm7, 0x31
     vmovdqu ymmword ptr [r8 + 192], ymm8
     vmovdqu ymmword ptr [r8 + 224], ymm9
-    add rdi, 256
     add r8, 256
+    jmp .L_blake3_servil_avx2_packed32_next
+.L_blake3_servil_avx2_packed32_t16:
+    vpunpckldq ymm8, ymm0, ymm1
+    vpunpckhdq ymm9, ymm0, ymm1
+    vpunpckldq ymm10, ymm2, ymm3
+    vpunpckhdq ymm11, ymm2, ymm3
+    vpunpcklqdq ymm0, ymm8, ymm10
+    vpunpckhqdq ymm1, ymm8, ymm10
+    vpunpcklqdq ymm2, ymm9, ymm11
+    vpunpckhqdq ymm3, ymm9, ymm11
+    vmovdqu ymmword ptr [r8], ymm0
+    vmovdqu ymmword ptr [r8 + 32], ymm1
+    vmovdqu ymmword ptr [r8 + 64], ymm2
+    vmovdqu ymmword ptr [r8 + 96], ymm3
+    add r8, 128
+.L_blake3_servil_avx2_packed32_next:
+    add rdi, 256
     dec rsi
     jnz .L_blake3_servil_avx2_packed32_loop
     vzeroupper
@@ -10235,7 +10467,9 @@ blake3_servil_avx2_packed48:
     vmovd xmm12, eax
     vpbroadcastd ymm12, xmm12
     vmovdqa ymmword ptr [rsp + 448], ymm12
-    vmovd xmm12, ecx
+    mov eax, ecx
+    and eax, 255
+    vmovd xmm12, eax
     vpbroadcastd ymm12, xmm12
     vmovdqa ymmword ptr [rsp + 480], ymm12
     vmovdqa ymm12, ymmword ptr [rsp + 384]
@@ -11334,6 +11568,8 @@ blake3_servil_avx2_packed48:
     vpxor ymm1, ymm1, ymm9
     vpxor ymm2, ymm2, ymm10
     vpxor ymm3, ymm3, ymm11
+    test ecx, 256
+    jnz .L_blake3_servil_avx2_packed48_t16
     vpxor ymm4, ymm4, ymmword ptr [rsp + 384]
     vpxor ymm5, ymm5, ymmword ptr [rsp + 416]
     vpxor ymm6, ymm6, ymmword ptr [rsp + 448]
@@ -11370,8 +11606,24 @@ blake3_servil_avx2_packed48:
     vperm2i128 ymm9, ymm3, ymm7, 0x31
     vmovdqu ymmword ptr [r8 + 192], ymm8
     vmovdqu ymmword ptr [r8 + 224], ymm9
-    add rdi, 384
     add r8, 256
+    jmp .L_blake3_servil_avx2_packed48_next
+.L_blake3_servil_avx2_packed48_t16:
+    vpunpckldq ymm8, ymm0, ymm1
+    vpunpckhdq ymm9, ymm0, ymm1
+    vpunpckldq ymm10, ymm2, ymm3
+    vpunpckhdq ymm11, ymm2, ymm3
+    vpunpcklqdq ymm0, ymm8, ymm10
+    vpunpckhqdq ymm1, ymm8, ymm10
+    vpunpcklqdq ymm2, ymm9, ymm11
+    vpunpckhqdq ymm3, ymm9, ymm11
+    vmovdqu ymmword ptr [r8], ymm0
+    vmovdqu ymmword ptr [r8 + 32], ymm1
+    vmovdqu ymmword ptr [r8 + 64], ymm2
+    vmovdqu ymmword ptr [r8 + 96], ymm3
+    add r8, 128
+.L_blake3_servil_avx2_packed48_next:
+    add rdi, 384
     dec rsi
     jnz .L_blake3_servil_avx2_packed48_loop
     vzeroupper
