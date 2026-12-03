@@ -774,7 +774,7 @@ class CommandLine(Repository):
 
     def test_a_tag_that_is_no_releases_stops_saying_so(self):
         code, _ = self.run_main("v0.3.0", "some-file")
-        self.assertEqual(code, "release_artifacts: v0.3.0 is no release tag (vX.Y.Z+<the code commit's 40 hex digits>)")
+        self.assertEqual(code, "release_artifacts: v0.3.0 is no release tag (vX.Y.Z+blake3-<64 hex> or vX.Y.Z+<the code commit's 40 hex digits>)")
 
     def test_the_token_goes_to_githubs_api_and_nowhere_else(self):
         """The address was searched for the API's name: a path or a longer
@@ -822,12 +822,12 @@ class CommandLine(Repository):
     def test_a_tag_with_a_zero_before_a_digit_is_no_release_tag(self):
         tag = "v01.0.0+" + "a" * 40
         code, _ = self.run_main(tag, "some-file")
-        self.assertEqual(code, f"release_artifacts: {tag} is no release tag (vX.Y.Z+<the code commit's 40 hex digits>)")
+        self.assertEqual(code, f"release_artifacts: {tag} is no release tag (vX.Y.Z+blake3-<64 hex> or vX.Y.Z+<the code commit's 40 hex digits>)")
 
     def test_a_tag_whose_version_is_in_another_scripts_digits_is_no_release_tag(self):
         tag = "v\u0660.\u0663.\u0660+" + "a" * 40
         code, _ = self.run_main(tag, "some-file")
-        self.assertEqual(code, f"release_artifacts: {tag} is no release tag (vX.Y.Z+<the code commit's 40 hex digits>)")
+        self.assertEqual(code, f"release_artifacts: {tag} is no release tag (vX.Y.Z+blake3-<64 hex> or vX.Y.Z+<the code commit's 40 hex digits>)")
 
 
 class Image(unittest.TestCase):
@@ -943,6 +943,106 @@ class PostSplitRelease(unittest.TestCase):
                 f.write(b"stray")
             problems = ra.rebuilt_problems(next(iter(crates)), next(iter(crates.values())), rebuilt, named=builders, release=self.release)
             self.assertTrue(any("unexpected file" in p for p in problems), problems)
+
+
+class DigestBoundTags(Repository):
+    """Digest-bound `vX.Y.Z+blake3-<64 hex>` tags and git-bolt header checks."""
+
+    def _raw_commit_with_bolt(self, tree_oid="1" * 40, parent_oid="2" * 40, tree_b3="a" * 64, parent_b3="b" * 64):
+        return (
+            f"tree {tree_oid}\n"
+            f"parent {parent_oid}\n"
+            "author A Test <test@example.invalid> 1700000000 +0000\n"
+            "committer A Test <test@example.invalid> 1700000000 +0000\n"
+            f"bolt-tree blake3 {tree_oid} {tree_b3}\n"
+            f"bolt-parent blake3 {parent_b3}\n"
+            "\n"
+            "Version 0.3.0\n"
+        )
+
+    def test_bolt_headers_reject_missing_forged_body_or_tree_mismatch(self):
+        self.assertIsNone(ra.bolt_headers_problems(self._raw_commit_with_bolt()))
+        # Missing headers (plain commit).
+        plain = "tree " + "1" * 40 + "\nparent " + "2" * 40 + "\n\nVersion 0.3.0\n"
+        self.assertIn("expected 1 bolt-tree", ra.bolt_headers_problems(plain))
+        # Forged bolt headers placed inside the commit message body (LF and CRLF).
+        for sep in ("\n\n", "\r\n\r\n"):
+            forged = f"tree {'1' * 40}\r\nparent {'2' * 40}{sep}bolt-tree blake3 {'1' * 40} {'a' * 64}\r\nbolt-parent blake3 {'b' * 64}\r\n"
+            self.assertIn("expected 1 bolt-tree", ra.bolt_headers_problems(forged))
+        # Missing tree header, duplicate tree header, or bolt-tree before disagreeing tree.
+        no_tree = f"parent {'2' * 40}\nbolt-tree blake3 {'1' * 40} {'a' * 64}\nbolt-parent blake3 {'b' * 64}\n\nMsg\n"
+        self.assertIn("expected 1 tree", ra.bolt_headers_problems(no_tree))
+        reordered = f"bolt-tree blake3 {'9' * 40} {'a' * 64}\ntree {'1' * 40}\nparent {'2' * 40}\nbolt-parent blake3 {'b' * 64}\n\nMsg\n"
+        self.assertIn("disagrees with commit tree", ra.bolt_headers_problems(reordered))
+        dup_tree = f"tree {'1' * 40}\nbolt-tree blake3 {'1' * 40} {'a' * 64}\ntree {'9' * 40}\nparent {'2' * 40}\nbolt-parent blake3 {'b' * 64}\n\nMsg\n"
+        self.assertIn("expected 1 tree", ra.bolt_headers_problems(dup_tree))
+
+    def test_digest_bound_tag_accepted_when_headers_and_id_match_and_rejected_otherwise(self):
+        bid = "c" * 64
+        bound_tag = f"v0.3.0+blake3-{bid}"
+        self.git("tag", bound_tag, self.commit)
+        tree_oid = self.git("rev-parse", f"{self.commit}^{{tree}}")
+        raw_ok = self._raw_commit_with_bolt(tree_oid=tree_oid, parent_oid=self.code)
+        real_git = ra.Release.git
+
+        def fake_git(rel_self, *args):
+            if args[:2] == ("cat-file", "-p"):
+                return raw_ok
+            return real_git(rel_self, *args)
+
+        with patch.object(ra.Release, "git", fake_git), patch.object(ra, "bolt_commit_id", return_value=bid):
+            rel = ra.Release(bound_tag, self.repo)
+            self.assertEqual(rel.version, self.version)
+            self.assertEqual(rel.digest_bound, bid)
+            self.assertEqual(rel.commit, self.commit)
+
+        # Absent git-bolt MUST fail closed (never silently accept an unverified digest).
+        with patch.object(ra.Release, "git", fake_git), patch.object(ra.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(ra.NotARelease, "git-bolt is not on PATH"):
+                ra.Release(bound_tag, self.repo)
+
+        # OSError launching git-bolt and non-UTF-8 subprocess output translate cleanly to NotARelease.
+        with patch.object(ra.shutil, "which", return_value="/bin/git-bolt"), \
+             patch.object(ra.subprocess, "run", side_effect=OSError("exec format error")):
+            with self.assertRaisesRegex(ra.NotARelease, "failed to run git-bolt check"):
+                ra.bolt_commit_id(self.repo, self.commit)
+        with patch.object(ra.shutil, "which", return_value="/bin/git-bolt"), \
+             patch.object(ra.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"", b"\xff\xfe bad bytes")):
+            with self.assertRaisesRegex(ra.NotARelease, "git-bolt check failed"):
+                ra.bolt_commit_id(self.repo, self.commit)
+        with patch.object(ra.shutil, "which", return_value="/bin/git-bolt"), \
+             patch.object(ra.subprocess, "run", side_effect=[
+                 subprocess.CompletedProcess([], 0, b"OK\n", b""),
+                 subprocess.CompletedProcess([], 0, b"\xff\xfe\n", b""),
+             ]):
+            with self.assertRaisesRegex(ra.NotARelease, "unexpected git-bolt id output"):
+                ra.bolt_commit_id(self.repo, self.commit)
+
+        # Wrong 64-hex digest in tag must be rejected.
+        wrong_tag = f"v0.3.0+blake3-{'d' * 64}"
+        self.git("tag", wrong_tag, self.commit)
+        with patch.object(ra.Release, "git", fake_git), patch.object(ra, "bolt_commit_id", return_value=bid):
+            with self.assertRaisesRegex(ra.NotARelease, "expects git-bolt BLAKE3"):
+                ra.Release(wrong_tag, self.repo)
+
+        # Wrong semver in tag must be rejected.
+        wrong_ver = f"v0.3.1+blake3-{bid}"
+        self.git("tag", wrong_ver, self.commit)
+        with patch.object(ra.Release, "git", fake_git), patch.object(ra, "bolt_commit_id", return_value=bid):
+            with self.assertRaisesRegex(ra.NotARelease, "expects Cargo.toml version 0.3.1"):
+                ra.Release(wrong_ver, self.repo)
+
+        # Invalid Cargo.toml (bad UTF-8 or non-string version) raises NotARelease, not an unhandled error.
+        for bad_bytes in (b"\xff\xfe", b"[package]\nversion = 123\n"):
+            with patch.object(ra.Release, "git", fake_git), patch.object(ra, "bolt_commit_id", return_value=bid), \
+                 patch.object(ra.Release, "file", return_value=bad_bytes):
+                with self.assertRaises(ra.NotARelease):
+                    ra.Release(bound_tag, self.repo)
+
+        # Plain commit (missing bolt headers) must fail closed.
+        with patch.object(ra, "bolt_commit_id", return_value=bid):
+            with self.assertRaisesRegex(ra.NotARelease, "invalid git-bolt headers"):
+                ra.Release(bound_tag, self.repo)
 
 
 if __name__ == "__main__":
