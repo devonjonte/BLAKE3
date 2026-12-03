@@ -98,7 +98,12 @@ pub(super) unsafe fn try_hash_chains_varlen_wave(
     platform: Platform,
 ) -> bool {
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
-    if !matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) || order.len() < PAD_SIMD_MIN {
+    if !matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. })
+        || init.len() != steps.len()
+        || init.len() != out.len()
+        || order.len() < PAD_SIMD_MIN
+        || order.len() > STACK_QUEUE_CAP
+    {
         return false;
     }
     let Ok(n) = u32::try_from(order.len()) else {

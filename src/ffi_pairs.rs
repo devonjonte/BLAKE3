@@ -10,6 +10,41 @@ use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
 
 #[cfg(target_arch = "aarch64")]
 const NEON_PAIRS_PAD_MIN: usize = 8;
+/// Minimum pairs remainder padded into 8-lane AVX2 on x86-64 (`N = 1..=2`
+/// stay serial on AVX2 and `!wide` AVX-512).
+#[cfg(target_arch = "x86_64")]
+const X86_PAIRS_PAD_MIN: usize = 3;
+/// Minimum pairs remainder padded into 16-lane AVX-512 on wide AVX-512 (Zen 5):
+/// measured `-41.7%` faster at `N = 2` (`102.6 ns` padded vs `176.0 ns` serial).
+#[cfg(target_arch = "x86_64")]
+const X86_PAIRS_PAD_MIN_WIDE: usize = 2;
+
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+fn x86_pairs_tail<const W: usize>(
+    kernel: unsafe extern "C" fn(*const u8, u64, *const u32, u64, *const u32, *mut u8),
+    prefix_w: &[u32; 3],
+    start_u: u32,
+    children: &[[u8; 16]],
+    key: &CVWords,
+    root_flags: u32,
+    out: &mut [[u8; 16]],
+) {
+    const { assert!(W == 8 || W == 16, "x86 pairs tail width is 8 or 16") };
+    assert!((X86_PAIRS_PAD_MIN_WIDE..W).contains(&out.len()), "x86 pairs tail count must be in {X86_PAIRS_PAD_MIN_WIDE}..{W}");
+    assert_eq!(children.len(), out.len() * 2, "x86 pairs tail children count mismatch");
+    let mut pad_in = [[0u8; 16]; 32];
+    pad_in[..children.len()].copy_from_slice(children);
+    let mut pad_out = [[0u8; 16]; W];
+    crate::ran_kernel(kernel as *const ());
+    // Sound: caller verified AVX-512 (W == 16) or AVX2 (W == 8); `pad_in`
+    // holds at least `2 * W` initialized 16-byte items (`32 * W` bytes) and
+    // `pad_out` holds `W` writable 16-byte slots.
+    unsafe {
+        kernel(pad_in.as_ptr().cast(), 1, prefix_w.as_ptr(), start_and_flags_u64(start_u, root_flags), key.as_ptr(), pad_out.as_mut_ptr().cast());
+    }
+    out.copy_from_slice(&pad_out[..out.len()]);
+}
 
 #[inline]
 fn wrapping_add_usize(start: u32, delta: usize) -> u32 {
@@ -162,6 +197,70 @@ pub(crate) fn hash_pairs_16_trunc16_on(
     }
 
     #[cfg(target_arch = "x86_64")]
+    {
+        done += hash_pairs_x86(&prefix_w, start_u, children, key, root_flags, out, platform, crate::platform::wide_avx512());
+    }
+
+    // Tail (1 pair on wide AVX-512, 1..=2 pairs on AVX2/!wide AVX-512, < 8 on
+    // NEON, or full slice on SSE4.1/RISC-V). On AArch64, downgrade to own-core
+    // NEON so sub-8 tails never touch SME2.
+    let rem = out.len() - done;
+    if rem == 0 {
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    let tail_platform = Platform::own_core();
+    #[cfg(not(target_arch = "aarch64"))]
+    let tail_platform = platform;
+    #[cfg(target_arch = "x86_64")]
+    let serial_limit = if matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) { 2 } else { 1 };
+    #[cfg(not(target_arch = "x86_64"))]
+    let serial_limit = 1usize;
+    if rem <= serial_limit {
+        for idx in done..out.len() {
+            let mut msg = [0u8; 48];
+            msg[..12].copy_from_slice(prefix);
+            msg[12..16].copy_from_slice(&wrapping_add_usize(start_u, idx).to_le_bytes());
+            msg[16..32].copy_from_slice(&children[2 * idx]);
+            msg[32..48].copy_from_slice(&children[2 * idx + 1]);
+            let h = crate::hash_serial_on(&msg, key, flags, tail_platform);
+            out[idx].copy_from_slice(&h.as_bytes()[..16]);
+        }
+        return;
+    }
+    // Chunk tail in <= 16-pair stack batches so SSE4.1 / RISC-V / small tails stay bounded.
+    let mut tail_buf = [[0u8; 48]; 16];
+    let mut off = done;
+    while off < out.len() {
+        let chunk = (out.len() - off).min(16);
+        for j in 0..chunk {
+            let idx = off + j;
+            let dst = &mut tail_buf[j];
+            dst[..12].copy_from_slice(prefix);
+            dst[12..16].copy_from_slice(&wrapping_add_usize(start_u, idx).to_le_bytes());
+            dst[16..32].copy_from_slice(&children[2 * idx]);
+            dst[32..48].copy_from_slice(&children[2 * idx + 1]);
+        }
+        crate::many::hash_many_trunc16_on(tail_buf[..chunk].as_flattened(), 48, 48, key, flags, &mut out[off..off + chunk], tail_platform);
+        off += chunk;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn hash_pairs_x86(
+    prefix_w: &[u32; 3],
+    start_u: u32,
+    children: &[[u8; 16]],
+    key: &CVWords,
+    root_flags: u32,
+    out: &mut [[u8; 16]],
+    platform: Platform,
+    wide: bool,
+) -> usize {
+    let mut done = 0usize;
+
     if matches!(platform, Platform::AVX512 { .. }) {
         let groups32 = out.len() / 32;
         if groups32 > 0 {
@@ -201,9 +300,31 @@ pub(crate) fn hash_pairs_16_trunc16_on(
             }
             done += groups16 * 16;
         }
+        let rem = out.len() - done;
+        if (wide && rem >= X86_PAIRS_PAD_MIN_WIDE) || rem >= 9 {
+            if done > 0 {
+                let tail_start = out.len() - 16;
+                let u = wrapping_add_usize(start_u, tail_start);
+                crate::ran_kernel(ffi_x86::blake3_servil_avx512_pairs16_trunc16 as *const ());
+                // Sound: `done > 0` guarantees `out.len() >= 16`; recomputing
+                // overlapping trailing pairs writes identical bytes in place.
+                unsafe {
+                    ffi_x86::blake3_servil_avx512_pairs16_trunc16(
+                        children[2 * tail_start..].as_ptr().cast(),
+                        1,
+                        prefix_w.as_ptr(),
+                        start_and_flags_u64(u, root_flags),
+                        key.as_ptr(),
+                        out[tail_start..].as_mut_ptr().cast(),
+                    );
+                }
+            } else {
+                x86_pairs_tail::<16>(ffi_x86::blake3_servil_avx512_pairs16_trunc16, prefix_w, start_u, children, key, root_flags, out);
+            }
+            done += rem;
+        }
     }
 
-    #[cfg(target_arch = "x86_64")]
     if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
         let rem = out.len() - done;
         let groups8 = rem / 8;
@@ -225,44 +346,32 @@ pub(crate) fn hash_pairs_16_trunc16_on(
             }
             done += groups8 * 8;
         }
+        let rem = out.len() - done;
+        if rem >= X86_PAIRS_PAD_MIN {
+            if done > 0 {
+                let tail_start = out.len() - 8;
+                let u = wrapping_add_usize(start_u, tail_start);
+                crate::ran_kernel(ffi_x86::blake3_servil_avx2_pairs16_trunc16 as *const ());
+                // Sound: `done > 0` guarantees `out.len() >= 8`; recomputing
+                // overlapping trailing pairs writes identical bytes in place.
+                unsafe {
+                    ffi_x86::blake3_servil_avx2_pairs16_trunc16(
+                        children[2 * tail_start..].as_ptr().cast(),
+                        1,
+                        prefix_w.as_ptr(),
+                        start_and_flags_u64(u, root_flags),
+                        key.as_ptr(),
+                        out[tail_start..].as_mut_ptr().cast(),
+                    );
+                }
+            } else {
+                x86_pairs_tail::<8>(ffi_x86::blake3_servil_avx2_pairs16_trunc16, prefix_w, start_u, children, key, root_flags, out);
+            }
+            done += rem;
+        }
     }
 
-    // Tail (< 8 pairs on x86-64/NEON, or full slice on SSE4.1/RISC-V).
-    // On AArch64, downgrade to own-core NEON so sub-8 tails never touch SME2.
-    let rem = out.len() - done;
-    if rem == 0 {
-        return;
-    }
-    #[cfg(target_arch = "aarch64")]
-    let tail_platform = Platform::own_core();
-    #[cfg(not(target_arch = "aarch64"))]
-    let tail_platform = platform;
-    if rem == 1 {
-        let mut msg = [0u8; 48];
-        msg[..12].copy_from_slice(prefix);
-        msg[12..16].copy_from_slice(&wrapping_add_usize(start_u, done).to_le_bytes());
-        msg[16..32].copy_from_slice(&children[2 * done]);
-        msg[32..48].copy_from_slice(&children[2 * done + 1]);
-        let h = crate::hash_serial_on(&msg, key, flags, tail_platform);
-        out[done].copy_from_slice(&h.as_bytes()[..16]);
-        return;
-    }
-    // Chunk tail in <= 16-pair stack batches so SSE4.1 / RISC-V / small tails stay bounded.
-    let mut tail_buf = [[0u8; 48]; 16];
-    let mut off = done;
-    while off < out.len() {
-        let chunk = (out.len() - off).min(16);
-        for j in 0..chunk {
-            let idx = off + j;
-            let dst = &mut tail_buf[j];
-            dst[..12].copy_from_slice(prefix);
-            dst[12..16].copy_from_slice(&wrapping_add_usize(start_u, idx).to_le_bytes());
-            dst[16..32].copy_from_slice(&children[2 * idx]);
-            dst[32..48].copy_from_slice(&children[2 * idx + 1]);
-        }
-        crate::many::hash_many_trunc16_on(tail_buf[..chunk].as_flattened(), 48, 48, key, flags, &mut out[off..off + chunk], tail_platform);
-        off += chunk;
-    }
+    done
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -431,5 +540,85 @@ mod tests {
             return;
         }
         assert!(ran.contains(&entry), "pairs group={group_len} did not dispatch to expected kernel");
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn pairs_x86_small_batch_and_overlapping_tails_dispatch_and_wrap() {
+        crate::initialize();
+        let prefix = *b"x86-pairs16!";
+        let prefix_w = [
+            u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]),
+            u32::from_le_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]),
+            u32::from_le_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]),
+        ];
+        let p2 = ffi_x86::blake3_servil_avx2_pairs16_trunc16 as *const () as usize;
+        let p512 = ffi_x86::blake3_servil_avx512_pairs16_trunc16 as *const () as usize;
+        let key_bytes = [0x6bu8; 32];
+        let counts = [1usize, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 24, 31, 32, 33];
+
+        // Test both wide=false and wide=true on AVX-512 when available, plus AVX2 and SSE4.1.
+        let mut cases: std::vec::Vec<(Platform, bool)> = std::vec::Vec::new();
+        if let Some(p) = Platform::avx512() {
+            cases.push((p, false));
+            cases.push((p, true));
+        }
+        if let Some(p) = Platform::avx2() {
+            cases.push((p, false));
+        }
+        if let Some(p) = Platform::sse41() {
+            cases.push((p, false));
+        }
+
+        for &(platform, wide) in &cases {
+            for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("pairs-tail-ctx")] {
+                let (key, flags) = mode.key_and_flags();
+                let rflags = u32::from(flags) | u32::from(crate::CHUNK_START | crate::CHUNK_END | crate::ROOT);
+                for start_u in [0u32, u32::MAX - 5] {
+                    for &pairs in &counts {
+                        let children: std::vec::Vec<[u8; 16]> =
+                            (0..2 * pairs).map(|idx| core::array::from_fn(|j| ((idx.wrapping_mul(43) ^ j.wrapping_mul(23) ^ 0x51) & 0xff) as u8)).collect();
+                        let mut out = std::vec![[0u8; 16]; pairs];
+                        crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                        let done = hash_pairs_x86(&prefix_w, start_u, &children, &key, rflags, &mut out, platform, wide);
+                        let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                        match platform {
+                            Platform::AVX512 { .. } => {
+                                let rem = pairs % 16;
+                                let min_pad = if wide { X86_PAIRS_PAD_MIN_WIDE } else { X86_PAIRS_PAD_MIN };
+                                let want_done = if rem < min_pad { pairs - rem } else { pairs };
+                                assert_eq!(done, want_done, "AVX512 wide={wide} pairs={pairs}");
+                                let want_p512 = (pairs % 32) >= 16 || (wide && rem >= X86_PAIRS_PAD_MIN_WIDE) || (!wide && rem >= 9);
+                                let want_p2 = !wide && (X86_PAIRS_PAD_MIN..=8).contains(&rem);
+                                assert_eq!(ran.contains(&p512), want_p512, "AVX512 wide={wide} pairs={pairs} p512");
+                                assert_eq!(ran.contains(&p2), want_p2, "AVX512 wide={wide} pairs={pairs} p2");
+                            }
+                            Platform::AVX2 { .. } => {
+                                let rem = pairs % 8;
+                                let want_done = if rem < X86_PAIRS_PAD_MIN { pairs - rem } else { pairs };
+                                assert_eq!(done, want_done, "AVX2 pairs={pairs}");
+                                assert_eq!(ran.contains(&p2), pairs >= X86_PAIRS_PAD_MIN, "AVX2 pairs={pairs} p2");
+                                assert!(!ran.contains(&p512));
+                            }
+                            Platform::SSE41 { .. } => {
+                                assert_eq!(done, 0);
+                                assert!(ran.is_empty());
+                            }
+                        }
+                        for i in 0..done {
+                            let want = official_pair(mode, &prefix, start_u.wrapping_add(i as u32), &children[2 * i], &children[2 * i + 1]);
+                            assert_eq!(out[i], want, "wide={wide} pairs={pairs} start_u={start_u} lane={i}");
+                        }
+                        // Also verify end-to-end `hash_pairs_16_trunc16_on` matches every slot.
+                        out.fill([0u8; 16]);
+                        hash_pairs_16_trunc16_on(&prefix, start_u, &children, &key, flags, &mut out, platform);
+                        for i in 0..pairs {
+                            let want = official_pair(mode, &prefix, start_u.wrapping_add(i as u32), &children[2 * i], &children[2 * i + 1]);
+                            assert_eq!(out[i], want, "e2e pairs={pairs} start_u={start_u} lane={i}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

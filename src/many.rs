@@ -203,7 +203,16 @@ pub fn hash_many_trunc16_on(input: &[u8], len: usize, slot: usize, key: &CVWords
     }
     if packed(len, slot) {
         let done = crate::ffi_packed::hash_packed_groups::<16>(input, len, key, flags, outputs, platform);
-        if done < outputs.len() {
+        let rem = outputs.len() - done;
+        if rem > 0 {
+            #[cfg(target_arch = "x86_64")]
+            if rem <= 2 && matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) {
+                for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
+                    let h = crate::hash_serial_on(msg, key, flags, platform);
+                    dst.copy_from_slice(&h.as_bytes()[..16]);
+                }
+                return;
+            }
             hash_packed_expand_trunc16(&input[done * len..], len, key, flags, &mut outputs[done..], platform);
         }
         return;
@@ -236,7 +245,15 @@ fn hash_packed(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut
     // here would hash right and slow (a mutant of `packed` did).
     assert!(matches!(len, 16 | 32 | 48), "packed messages are 16, 32, or 48 bytes, not {len}");
     let done = crate::ffi_packed::hash_packed_groups(input, len, key, flags, outputs, platform);
-    if done == outputs.len() {
+    let rem = outputs.len() - done;
+    if rem == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if rem <= 2 && matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) {
+        for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
+            *dst = *crate::hash_serial_on(msg, key, flags, platform).as_bytes();
+        }
         return;
     }
     hash_packed_expand(&input[done * len..], len, key, flags, &mut outputs[done..], platform);

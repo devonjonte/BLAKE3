@@ -1580,6 +1580,13 @@ mod test {
         ref_slot[16..32].copy_from_slice(&h1.as_bytes()[..16]);
         let h2 = blake3::hash(&ref_slot);
         assert_eq!(chain_out[0], h2.as_bytes()[..16]);
+        let mut ref18 = chain_in[18];
+        let s18 = u32::from_le_bytes(ref18[12..16].try_into().unwrap());
+        let h18_1 = blake3::hash(&ref18);
+        ref18[12..16].copy_from_slice(&s18.wrapping_add(1).to_le_bytes());
+        ref18[16..32].copy_from_slice(&h18_1.as_bytes()[..16]);
+        let h18_2 = blake3::hash(&ref18);
+        assert_eq!(chain_out[18], h18_2.as_bytes()[..16]);
 
         // Single-entry streaming variable-length 18-lane SME2 chain kernel (#607).
         let mut varlen_steps = [2u32; 18];
