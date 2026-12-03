@@ -164,12 +164,10 @@ fn neon_packed_tail<const N: usize, const OUT: usize>(input: &[u8], key: &CVWord
     outputs.copy_from_slice(&pad_out[..outputs.len()]);
 }
 
-/// Hash full SIMD groups (and on AArch64 NEON, a padded `8..=10`-message tail
-/// via `neon_p11_packed`) of `len`-byte packed messages (`len` in
-/// `{16, 32, 48}`) on `platform`, writing one `OUT`-byte digest (`16` or `32`)
-/// per message to `outputs` and returning the number of messages hashed. On
-/// x86-64 AVX-512, a `10..=15`-message remainder after full 16-lane groups is
-/// left for `one_block_groups` so it finishes in one padded `output16` call.
+/// Hash full SIMD groups (and padded or overlapping small-batch remainders on
+/// x86-64 AVX-512/AVX2 and AArch64 NEON) of `len`-byte packed messages (`len`
+/// in `{16, 32, 48}`) on `platform`, writing one `OUT`-byte digest (`16` or
+/// `32`) per message to `outputs` and returning the number of messages hashed.
 ///
 /// Requires `input.len() == len * outputs.len()`.
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unused_variables, unused_mut))]

@@ -84,7 +84,14 @@ def _emit_asm(fl):
     """f_i(state): state = 4 Z registers (256 bytes), the four ZA .S tiles (4 KiB),
     x9, x11 (a pointer to 64 bytes of memory, for slice loads and stores),
     w12-w15, a predicate mask. Loads it, runs the form, stores it back."""
-    src = [".arch armv9-a+sme2+sve2-sha3", ".text"]
+    src = [
+        ".arch armv9-a+sme2+sve2-sha3",
+        ".text",
+        ".global svl_bytes",
+        "svl_bytes:",
+        "  rdsvl x0, #1",
+        "  ret",
+    ]
     for i, (mnem, text) in enumerate(fl):
         src += [f".global f{i}", f"f{i}:",
                 "  stp d8, d9, [sp, #-64]!", "  stp d10, d11, [sp, #16]", "  stp d12, d13, [sp, #32]", "  stp d14, d15, [sp, #48]",
@@ -131,10 +138,17 @@ def build_runner(fl):
     c_src = f"""#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+extern uint64_t svl_bytes(void);
 {decls}
 typedef void (*fn_t)(void *);
 static const fn_t FNS[{len(fl)}] = {{ {table} }};
 int main(void) {{
+    uint64_t svl = svl_bytes();
+    if (svl != {L * 4}) {{
+        fprintf(stderr, "cross_check_sme: unsupported streaming vector length %llu bytes (model requires %d)\\n",
+                (unsigned long long)svl, {L * 4});
+        return 77;
+    }}
     uint32_t idx;
     uint8_t state[{STATE_BYTES}] __attribute__((aligned(64)));
     uint8_t mem[{MEM_BYTES}] __attribute__((aligned(64)));
@@ -230,6 +244,11 @@ def main():
         proc = subprocess.Popen(shlex.split(runner_cmd) + [exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     else:
         lib = build(fl)
+        lib.svl_bytes.restype = ctypes.c_uint64
+        svl = lib.svl_bytes()
+        if svl != L * 4:
+            print(f"cross_check_sme: unsupported streaming vector length {svl} bytes (model requires {L * 4})", file=sys.stderr)
+            sys.exit(2)
     mem = (ctypes.c_uint8 * MEM_BYTES)()
     bad = 0
     try:
@@ -271,7 +290,7 @@ def main():
                 cpu = ([state[k] for k in range(64)], [state[64 + k] for k in range(1024)], buf[4352 // 8], out_mem,
                        [bool((praw >> (4 * k)) & 1) for k in range(16)])
                 mod = model(mnem, text, z, za, x9, data, ws, [bool((pbits >> k) & 1) for k in range(16)])
-                if cpu[0] != mod[0] or cpu[1] != mod[1] or cpu[3] != mod[3] or cpu[4] != mod[4]:
+                if cpu != mod:
                     print(f"MISMATCH: {mnem} {text}")
                     bad += 1
                     break

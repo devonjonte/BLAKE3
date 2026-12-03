@@ -30,32 +30,41 @@ def assemble_so():
     return x86.link(obj)
 
 
-def prove_kernel(so, name, lanes_per_group, groups):
+def prove_kernel(so, name, lanes_per_group, groups, in_place=False):
     n = lanes_per_group * groups
     raw = byte_symbols("ch_", max(32 * n, 1))
     pfx = byte_symbols("pfx", 12)
     key = byte_symbols("key", 32)
-    regions = {
-        "children": Region("children", max(32 * n, 1), False, lambda o: raw[o]),
-        "prefix": Region("prefix", 12, False, lambda o: pfx[o]),
-        "key": Region("key", 32, False, lambda o: key[o]),
-        "out": Region("out", max(16 * n, 1), True, None),
-    }
+    if in_place:
+        regions = {
+            "buf": Region("buf", max(32 * n, 1), True, lambda o: raw[o]),
+            "prefix": Region("prefix", 12, False, lambda o: pfx[o]),
+            "key": Region("key", 32, False, lambda o: key[o]),
+        }
+        in_ptr, out_ptr, out_name = Ptr("buf", 0), Ptr("buf", 0), "buf"
+    else:
+        regions = {
+            "children": Region("children", max(32 * n, 1), False, lambda o: raw[o]),
+            "prefix": Region("prefix", 12, False, lambda o: pfx[o]),
+            "key": Region("key", 32, False, lambda o: key[o]),
+            "out": Region("out", max(16 * n, 1), True, None),
+        }
+        in_ptr, out_ptr, out_name = Ptr("children", 0), Ptr("out", 0), "out"
     start_u = BitVec("start_u", 32)
     flags = BitVec("flags", 8)
     start_and_flags = Concat(ZeroExt(24, flags), start_u)
     args = [
-        Ptr("children", 0),
+        in_ptr,
         BitVecVal(groups, 64),
         Ptr("prefix", 0),
         start_and_flags,
         Ptr("key", 0),
-        Ptr("out", 0),
+        out_ptr,
     ]
     s = prove_x86.Setup(so, name, regions, args)
     m = s.run()
 
-    out = m.regions["out"]
+    out = m.regions[out_name]
     if groups == 0:
         if out.bytes:
             raise Unproved(f"{name}: groups=0 wrote output bytes")
@@ -79,6 +88,10 @@ def prove_kernel(so, name, lanes_per_group, groups):
         for wi in range(4):
             if not same(got[wi], want[wi]):
                 raise Unproved(f"{name}: lane {lane} word {wi} differs!")
+    if in_place:
+        for off in range(16 * n, 32 * n):
+            if off in out.bytes and not same(out.bytes[off], raw[off]):
+                raise Unproved(f"{name}: in-place fold clobbered suffix byte {off}")
     return m.steps
 
 
@@ -92,12 +105,13 @@ def main():
     ]
     cases = 0
     for name, lpg in specs:
-        for groups in (0, 1, 2):
+        for groups, in_place in [(0, False), (1, False), (2, False), (2, True)]:
             tk = time.monotonic()
-            steps = prove_kernel(so, name, lpg, groups)
+            steps = prove_kernel(so, name, lpg, groups, in_place=in_place)
             cases += 1
+            mode = "in-place" if in_place else "disjoint"
             print(
-                f"PROVED {name:42s} groups={groups} ({lpg * groups:2d} symbolic pairs, "
+                f"PROVED {name:42s} groups={groups} {mode:8s} ({lpg * groups:2d} symbolic pairs, "
                 f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
             )
     print(f"prove_pairs_x86: all {cases} cases proved in {time.monotonic() - t0:.2f}s")

@@ -225,12 +225,15 @@ pub fn hash_many_trunc16_on(input: &[u8], len: usize, slot: usize, key: &CVWords
         return;
     }
     let mut full = [[0u8; OUT_LEN]; TABLE];
-    for (messages, digests) in input.chunks(slot * TABLE).zip(outputs.chunks_mut(TABLE)) {
+    let mut offset = 0usize;
+    for digests in outputs.chunks_mut(TABLE) {
         let n = digests.len();
-        hash_many_on(messages, len, slot, key, flags, &mut full[..n], platform);
+        let bytes = n * slot;
+        hash_many_on(&input[offset..offset + bytes], len, slot, key, flags, &mut full[..n], platform);
         for (dst, src) in digests.iter_mut().zip(&full[..n]) {
             dst.copy_from_slice(&src[..16]);
         }
+        offset += bytes;
     }
 }
 

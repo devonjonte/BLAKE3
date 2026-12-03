@@ -655,20 +655,31 @@ def step(m, pc, mnem, ops, nxt):
         a = gval(m, ops[0], bits)
         if isinstance(a, Ptr):
             raise Unproved(f"{mnem} on a pointer")
-        if mnem == "shl":
-            r = a << (imm(ops[1]) if len(ops) > 1 else 1)
-        elif mnem == "shr":
-            r = LShR(a, imm(ops[1]) if len(ops) > 1 else 1)
+        keep_flags = False
+        if mnem in ("shl", "shr"):
+            cnt = (imm(ops[1]) if len(ops) > 1 else 1) & (63 if bits == 64 else 31)
+            if cnt == 0:
+                r = a
+                keep_flags = True
+            elif cnt >= bits:
+                r = BitVecVal(0, bits)
+            else:
+                r = (a << cnt) if mnem == "shl" else LShR(a, cnt)
         elif mnem == "ror":
-            r = RotateRight(a, (imm(ops[1]) if len(ops) > 1 else 1) % bits)
+            cnt = (imm(ops[1]) if len(ops) > 1 else 1) & (63 if bits == 64 else 31)
+            keep_flags = cnt == 0
+            r = a if cnt == 0 else RotateRight(a, cnt % bits)
         elif mnem == "rol":
-            r = RotateLeft(a, (imm(ops[1]) if len(ops) > 1 else 1) % bits)
+            cnt = (imm(ops[1]) if len(ops) > 1 else 1) & (63 if bits == 64 else 31)
+            keep_flags = cnt == 0
+            r = a if cnt == 0 else RotateLeft(a, cnt % bits)
         elif mnem == "neg":
             r = -a
         else:
             r = a - 1 if mnem == "dec" else a + 1
         r = tidy(r)
-        m.flags = ("dec", r) if mnem in ("dec", "inc") else None
+        if not keep_flags:
+            m.flags = ("dec", r) if mnem in ("dec", "inc") else None
         m.gwrite(ops[0], r)
         return nxt
     if mnem.startswith("cmov"):

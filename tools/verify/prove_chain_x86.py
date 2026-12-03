@@ -179,6 +179,7 @@ def main():
             ([0, 0, 0], True),
             ([3], False),
             ([0, 2, 0], True),
+            ([0, 2, 0], False),
             ([2, 2, 2], True),
             ([2, 2, 2], False),
             ([3, 1, 2], True),
@@ -191,6 +192,8 @@ def main():
             # csort exact upper bounds: n=128 & step=64 (exercises V_CNT[64] and V_ORD[127]).
             ([64] + [1] * 126 + [0], True),
             ([1] * 128, True),
+            # External-order path with arg_n=129 (> csort 128 cap) & skipped slot 0 (n_total=130).
+            ([0] + [1] * 129, False),
         ]),
         ("blake3_servil_avx2_chain32_varlen_trunc16", [
             ([], False),
@@ -198,6 +201,7 @@ def main():
             ([0, 0, 0], True),
             ([3], False),
             ([0, 2, 0], True),
+            ([0, 2, 0], False),
             ([2, 2, 2], True),
             ([2, 2, 2], False),
             ([3, 1, 2], True),
@@ -210,6 +214,8 @@ def main():
             # csort exact upper bounds: n=128 & step=64 (exercises V_CNT[64] and V_ORD[127]).
             ([64] + [1] * 126 + [0], True),
             ([1] * 128, True),
+            # External-order path with arg_n=129 (> csort 128 cap) & skipped slot 0 (n_total=130).
+            ([0] + [1] * 129, False),
         ]),
     ]
     for name, clist in varlen_cases:
