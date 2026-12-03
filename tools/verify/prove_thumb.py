@@ -36,7 +36,7 @@ def same(a, b):
     if canon.canon(a) == canon.canon(b):
         return True
     s = Solver()
-    s.set("timeout", 120_000)
+    s.set("timeout", 5_000)
     s.add(a != b)
     return s.check() == unsat
 
@@ -122,11 +122,116 @@ def prove_compress16(obj):
     return len(code)
 
 
+def prove_compress4_mve(obj):
+    syms = thumb.symbols(obj)
+    for name in ("blake3_servil_compress4_mve", "blake3_servil_compress4_mve_end"):
+        if name not in syms:
+            raise Unproved(f"symbol {name} not found in assembled MVE kernel")
+    entry = syms["blake3_servil_compress4_mve"]
+    stop = syms["blake3_servil_compress4_mve_end"]
+    if not entry < stop:
+        raise Unproved(f"MVE kernel end ({stop:#x}) is not after entry ({entry:#x})")
+    code = thumb.disassemble(obj, entry, stop, mcpu="cortex-m55")
+    if not code:
+        raise Unproved("no MVE instructions disassembled")
+
+    # 4 independent symbolic lanes: each lane has its own CV, 64-byte block,
+    # 64-bit counter, 8-bit block_len, and 8-bit flags.
+    cv_lanes = [[BitVec(f"cv_l{l}_w{w}", 32) for w in range(8)] for l in range(4)]
+    msg_lanes = [[BitVec(f"msg_l{l}_w{w}", 32) for w in range(16)] for l in range(4)]
+    counters = [BitVec(f"cnt_l{l}", 64) for l in range(4)]
+    block_lens = [BitVec(f"blen_l{l}", 8) for l in range(4)]
+    flags_list = [BitVec(f"flags_l{l}", 8) for l in range(4)]
+
+    def pack_transposed(rows):
+        out_bytes = []
+        for row in rows:
+            for w in row:
+                for b in range(4):
+                    out_bytes.append(Extract(8 * b + 7, 8 * b, w))
+        return out_bytes
+
+    cv4_bytes = pack_transposed([[cv_lanes[l][w] for l in range(4)] for w in range(8)])
+    msg4_bytes = pack_transposed([[msg_lanes[l][w] for l in range(4)] for w in range(16)])
+    meta4_bytes = pack_transposed([
+        [Extract(31, 0, counters[l]) for l in range(4)],
+        [Extract(63, 32, counters[l]) for l in range(4)],
+        [ZeroExt(24, block_lens[l]) for l in range(4)],
+        [ZeroExt(24, flags_list[l]) for l in range(4)],
+    ])
+
+    regions = {
+        "cv4": Region("cv4", 128, True, lambda o: cv4_bytes[o], align=4),
+        "msg4": Region("msg4", 256, False, lambda o: msg4_bytes[o], align=4),
+        "meta4": Region("meta4", 64, False, lambda o: meta4_bytes[o], align=4),
+        "stack": Region("stack", STACK, True, None, align=8),
+        "return": Region("return", 0, False, None, align=4),
+    }
+    m = Machine(code, regions)
+
+    saved_r = {}
+    for i in range(4, 12):
+        v = BitVec(f"r{i}_in", 32)
+        m.r[f"r{i}"] = v
+        saved_r[f"r{i}"] = v
+    # Seed unconstrained caller-saved registers symbolically too so any read
+    # of an uninitialized scratch register (e.g. q0..q3, r3, r12) fails the proof.
+    m.r["r3"] = BitVec("r3_in", 32)
+    m.r["r12"] = BitVec("r12_in", 32)
+    for q in range(4):
+        m.set_q(f"q{q}", [BitVec(f"q{q}_l{l}_in", 32) for l in range(4)])
+    saved_q = {}
+    for q in range(4, 8):
+        lanes = [BitVec(f"q{q}_l{l}_in", 32) for l in range(4)]
+        m.set_q(f"q{q}", lanes)
+        saved_q[f"q{q}"] = lanes
+    sp0 = m.r["sp"]
+    assert sp0.offset % 8 == 0
+
+    m.r["r0"] = Ptr("cv4", 0)
+    m.r["r1"] = Ptr("msg4", 0)
+    m.r["r2"] = Ptr("meta4", 0)
+
+    thumb.run(m, entry)
+
+    # AAPCS-VFP / MVE ABI preservation: sp, r4..r11, and q4..q7 (d8..d15).
+    if not (isinstance(m.r["sp"], Ptr) and m.r["sp"].region == "stack" and m.r["sp"].offset == sp0.offset):
+        raise Unproved(f"sp not restored in MVE kernel: {m.r['sp']!r} vs {sp0!r}")
+    for name, val in saved_r.items():
+        if not same(m.r[name], val):
+            raise Unproved(f"callee-saved {name} changed in MVE kernel")
+    for qname, lanes in saved_q.items():
+        for l, (g, w) in enumerate(zip(m.qreg(qname), lanes)):
+            if not same(g, w):
+                raise Unproved(f"callee-saved {qname}[{l}] changed in MVE kernel")
+
+    # All 4 lanes' 8 output CV words must equal BLAKE3's Lean specification.
+    for l in range(4):
+        want = spec.compress(
+            cv_lanes[l],
+            msg_lanes[l],
+            counters[l],
+            ZeroExt(24, block_lens[l]),
+            ZeroExt(24, flags_list[l]),
+        )[:8]
+        for w in range(8):
+            off = 16 * w + 4 * l
+            got_w = Concat(*reversed([regions["cv4"].read_byte(off + b) for b in range(4)]))
+            if not same(got_w, want[w]):
+                raise Unproved(f"MVE lane {l} output word {w} differs from BLAKE3 Lean specification")
+    return len(code)
+
+
 def main():
     t0 = time.time()
-    obj = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_thumbv8m.S"))
-    n = prove_compress16(obj)
-    print(f"prove_thumb: compress16 proved ({n} instructions, {time.time() - t0:.1f}s)")
+    obj_scalar = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_thumbv8m.S"), mcpu="cortex-m33")
+    n_scalar = prove_compress16(obj_scalar)
+    t1 = time.time()
+    print(f"prove_thumb: compress16 proved ({n_scalar} instructions, {t1 - t0:.1f}s)")
+
+    obj_mve = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_mve_thumbv8m.S"), mcpu="cortex-m55")
+    n_mve = prove_compress4_mve(obj_mve)
+    print(f"prove_thumb: compress4_mve proved ({n_mve} instructions, 4 lanes, {time.time() - t1:.1f}s)")
 
 
 if __name__ == "__main__":

@@ -10,9 +10,13 @@ strict contract checking:
   - 8-byte AAPCS stack alignment at entry and return;
   - full disassembly coverage with zero gaps between entry and end symbols.
 
-Instruction subset (everything c/blake3_scalar_thumbv8m.S uses):
-push, pop, sub, add, str, ldr, ldrb, orr (with optional lsl #imm), movw, movt,
-eor, ror. Anything else raises Unproved.
+Instruction subset (everything c/blake3_scalar_thumbv8m.S and
+c/blake3_mve_thumbv8m.S use):
+  Thumb-2 scalar: push, pop, sub, add, str, ldr, ldrb, orr (with optional
+                  lsl #imm), movw, movt, eor, ror, bx lr.
+  Helium MVE:     vpush, vpop, vdup.32, vldrw.u32, vstrw.32, vadd.i32, veor,
+                  vrev32.16, vshr.u32, vsli.32.
+Anything else raises Unproved.
 """
 
 import os
@@ -21,7 +25,7 @@ import shutil
 import subprocess
 import tempfile
 
-from z3 import BitVecVal, Concat, Extract, RotateRight, ZeroExt
+from z3 import BitVecVal, Concat, Extract, LShR, RotateRight, ZeroExt, Z3_OP_BLSHR, is_app_of, is_bv_value
 
 
 class Unproved(Exception):
@@ -97,6 +101,8 @@ class Region:
 
 REGS = [f"r{i}" for i in range(13)] + ["sp", "lr", "pc"]
 REG_ALIASES = {"ip": "r12", "fp": "r11", "sl": "r10", "sb": "r9"}
+QREGS = [f"q{i}" for i in range(8)]
+DREGS = [f"d{i}" for i in range(16)]
 
 
 def norm_reg(name):
@@ -107,12 +113,50 @@ def norm_reg(name):
     return name
 
 
+def norm_qreg(name):
+    name = name.strip().lower()
+    if name not in QREGS:
+        raise Unproved(f"unknown MVE Q register {name!r}")
+    return name
+
+
+def _parse_dreglist(op):
+    op = op.strip()
+    if not (op.startswith("{") and op.endswith("}")):
+        raise Unproved(f"bad VFP register list {op!r}")
+    dregs = []
+    for part in op[1:-1].split(","):
+        part = part.strip().lower()
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            lo, hi = lo.strip(), hi.strip()
+            if lo not in DREGS or hi not in DREGS:
+                raise Unproved(f"unsupported VFP register range {part!r}")
+            lo_i, hi_i = int(lo[1:]), int(hi[1:])
+            if lo_i > hi_i:
+                raise Unproved(f"descending VFP register range {part!r}")
+            for i in range(lo_i, hi_i + 1):
+                dregs.append(i)
+        else:
+            if part not in DREGS:
+                raise Unproved(f"unknown VFP register {part!r}")
+            dregs.append(int(part[1:]))
+    if not dregs:
+        raise Unproved("empty VFP register list")
+    # ARM vpush/vpop require strictly ascending contiguous D registers.
+    for a, b in zip(dregs, dregs[1:]):
+        if b != a + 1:
+            raise Unproved(f"non-contiguous VFP register list {op!r}")
+    return dregs
+
+
 class Machine:
     def __init__(self, code, regions):
         """`code`: {address: (size, mnemonic, [operands])}; `regions`: {name: Region}."""
         self.code = code
         self.regions = regions
         self.r = {reg: BitVecVal(0, 32) for reg in REGS}
+        self.q = {q: [BitVecVal(0, 32) for _ in range(4)] for q in QREGS}
         self.r["sp"] = Ptr("stack", regions["stack"].size)
         self.r["lr"] = Ptr("return", 0)
         self.steps = 0
@@ -130,7 +174,14 @@ class Machine:
             val = BitVecVal(val & 0xFFFF_FFFF, 32)
         self.r[name] = val
 
-    def access(self, addr, n, write):
+    def qreg(self, name):
+        return self.q[norm_qreg(name)]
+
+    def set_q(self, name, lanes):
+        assert len(lanes) == 4
+        self.q[norm_qreg(name)] = list(lanes)
+
+    def access(self, addr, n, write, elem_align=None):
         if not isinstance(addr, Ptr):
             raise Unproved(f"access through non-pointer {addr!r}")
         if not isinstance(addr.offset, int):
@@ -148,8 +199,11 @@ class Machine:
                 raise Unproved(f"{'write' if write else 'read'} below active stack pointer {addr} < {sp}")
         if write and not reg.writable:
             raise Unproved(f"write to read-only region {reg.name}")
-        if n > 1 and (reg.align % n != 0 or addr.offset % n != 0):
-            raise Unproved(f"unaligned {n}-byte {'write' if write else 'read'} at {addr} (region align={reg.align})")
+        req_align = n if elem_align is None else elem_align
+        if req_align > 1 and (reg.align % req_align != 0 or addr.offset % req_align != 0):
+            raise Unproved(
+                f"unaligned {n}-byte {'write' if write else 'read'} (need {req_align}B align) at {addr} (region align={reg.align})"
+            )
         return reg
 
     def set_sp(self, new_sp):
@@ -173,6 +227,19 @@ class Machine:
     def store_word(self, addr, val):
         reg = self.access(addr, 4, True)
         reg.write_word(addr.offset, val)
+
+    def load_vec32(self, addr):
+        reg = self.access(addr, 16, False, elem_align=4)
+        lanes = [reg.read_word(addr.offset + 4 * i) for i in range(4)]
+        for w in lanes:
+            if isinstance(w, Ptr):
+                raise Unproved(f"vector load of pointer at {addr}")
+        return lanes
+
+    def store_vec32(self, addr, lanes):
+        reg = self.access(addr, 16, True, elem_align=4)
+        for i, w in enumerate(lanes):
+            reg.write_word(addr.offset + 4 * i, w)
 
 
 def _imm(s):
@@ -353,6 +420,120 @@ def step(m, pc, sz, mnem, ops):
         m.set(dst, m.reg(lhs) | rhs)
         return nxt
 
+    if base_mnem == "bx" and len(ops) == 1:
+        tgt = _check_gpr(ops[0], allow_lr=True)
+        val = m.r[tgt]
+        if not (isinstance(val, Ptr) and val.region == "return" and val.offset == 0):
+            raise Unproved(f"bx {tgt} targeted non-return address {val!r}")
+        return "ret"
+
+    # --- Armv8.1-M Helium MVE vector instructions ---
+    if base_mnem == "vpush" and len(ops) == 1:
+        dregs = _parse_dreglist(ops[0])
+        sp = m.r["sp"]
+        if not isinstance(sp, Ptr):
+            raise Unproved("vpush with non-pointer sp")
+        new_sp = sp - 8 * len(dregs)
+        m.set_sp(new_sp)
+        for i, d in enumerate(dregs):
+            q = m.q[f"q{d // 2}"]
+            lo_lane = 2 * (d % 2)
+            m.store_word(new_sp + 8 * i, q[lo_lane])
+            m.store_word(new_sp + 8 * i + 4, q[lo_lane + 1])
+        return nxt
+
+    if base_mnem == "vpop" and len(ops) == 1:
+        dregs = _parse_dreglist(ops[0])
+        sp = m.r["sp"]
+        if not isinstance(sp, Ptr):
+            raise Unproved("vpop with non-pointer sp")
+        for i, d in enumerate(dregs):
+            w0 = m.load_word(sp + 8 * i)
+            w1 = m.load_word(sp + 8 * i + 4)
+            if isinstance(w0, Ptr) or isinstance(w1, Ptr):
+                raise Unproved(f"vpop loaded pointer into d{d}")
+            q = m.q[f"q{d // 2}"]
+            lo_lane = 2 * (d % 2)
+            q[lo_lane] = w0
+            q[lo_lane + 1] = w1
+        m.set_sp(sp + 8 * len(dregs))
+        return nxt
+
+    if base_mnem == "vdup.32" and len(ops) == 2:
+        qd = norm_qreg(ops[0])
+        rn = _check_gpr(ops[1], allow_lr=False)
+        v = m.reg(rn)
+        m.set_q(qd, [v, v, v, v])
+        return nxt
+
+    if base_mnem == "vldrw.u32" and len(ops) == 2:
+        qd = norm_qreg(ops[0])
+        base, off = _parse_mem(ops[1])
+        if base == "pc":
+            raise Unproved("pc-relative vldrw.u32 is unmodelled")
+        m.set_q(qd, m.load_vec32(m.r[base] + off))
+        return nxt
+
+    if base_mnem == "vstrw.32" and len(ops) == 2:
+        qs = norm_qreg(ops[0])
+        base, off = _parse_mem(ops[1])
+        if base == "pc":
+            raise Unproved("pc-relative vstrw.32 is unmodelled")
+        m.store_vec32(m.r[base] + off, m.qreg(qs))
+        return nxt
+
+    if base_mnem == "vadd.i32" and len(ops) == 3:
+        qd, qn, qm = norm_qreg(ops[0]), norm_qreg(ops[1]), norm_qreg(ops[2])
+        a, b = m.qreg(qn), m.qreg(qm)
+        m.set_q(qd, [a[i] + b[i] for i in range(4)])
+        return nxt
+
+    if base_mnem == "veor" and len(ops) == 3:
+        qd, qn, qm = norm_qreg(ops[0]), norm_qreg(ops[1]), norm_qreg(ops[2])
+        a, b = m.qreg(qn), m.qreg(qm)
+        m.set_q(qd, [a[i] ^ b[i] for i in range(4)])
+        return nxt
+
+    if base_mnem == "vrev32.16" and len(ops) == 2:
+        qd, qn = norm_qreg(ops[0]), norm_qreg(ops[1])
+        a = m.qreg(qn)
+        # Halfword swap of a 32-bit word is identically RotateRight(x, 16).
+        m.set_q(qd, [RotateRight(x, 16) for x in a])
+        return nxt
+
+    if base_mnem == "vshr.u32" and len(ops) == 3:
+        qd, qn = norm_qreg(ops[0]), norm_qreg(ops[1])
+        cnt = _imm(ops[2])
+        if not (1 <= cnt <= 31):
+            raise Unproved(f"unexpected vshr.u32 count {cnt}")
+        a = m.qreg(qn)
+        m.set_q(qd, [LShR(x, cnt) for x in a])
+        return nxt
+
+    if base_mnem == "vsli.32" and len(ops) == 3:
+        qd, qn = norm_qreg(ops[0]), norm_qreg(ops[1])
+        cnt = _imm(ops[2])
+        if not (1 <= cnt <= 31):
+            raise Unproved(f"unexpected vsli.32 shift {cnt}")
+        dst_lanes = m.qreg(qd)
+        src_lanes = m.qreg(qn)
+        # Armv8.1-M VSLI.32: inserts (src << cnt)[31:cnt] into dst[31:cnt],
+        # preserving dst[cnt-1:0]. When dst == LShR(src, 32 - cnt), this is
+        # identically RotateRight(src, 32 - cnt) (same canon.py idiom as x86.py).
+        out_lanes = []
+        for d_lane, s_lane in zip(dst_lanes, src_lanes):
+            if (
+                is_app_of(d_lane, Z3_OP_BLSHR)
+                and is_bv_value(d_lane.arg(1))
+                and d_lane.arg(1).as_long() == 32 - cnt
+                and d_lane.arg(0).eq(s_lane)
+            ):
+                out_lanes.append(RotateRight(s_lane, 32 - cnt))
+            else:
+                out_lanes.append(Concat(Extract(31 - cnt, 0, s_lane), Extract(cnt - 1, 0, d_lane)))
+        m.set_q(qd, out_lanes)
+        return nxt
+
     raise Unproved(f"unmodelled instruction at {pc:#x}: {mnem} {', '.join(ops)}")
 
 
@@ -439,6 +620,6 @@ def parse_disassembly(text, entry, stop):
     return code
 
 
-def disassemble(obj, entry, stop):
-    out = subprocess.check_output([_objdump(), "-d", obj], text=True)
+def disassemble(obj, entry, stop, mcpu="cortex-m33"):
+    out = subprocess.check_output([_objdump(), "-d", f"--mcpu={mcpu}", obj], text=True)
     return parse_disassembly(out, entry, stop)

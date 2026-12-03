@@ -336,8 +336,8 @@ impl Platform {
         }
         #[cfg(target_arch = "arm")]
         {
-            // Tier 2 (#616): Armv8-M Mainline Thumb-2 scalar backend; Helium
-            // MVE dispatch arrives in Phase 2 under `target_feature = "mve"`.
+            // Tier 2 (#616): Armv8-M Mainline Thumb-2 scalar backend, plus
+            // 4-lane Armv8.1-M Helium MVE when built with `blake3_cortex_m_mve`.
             Platform::CortexM
         }
     }
@@ -357,8 +357,10 @@ impl Platform {
             Platform::SME2 => "SME2",
             #[cfg(target_arch = "riscv64")]
             Platform::RISCV => "RISC-V scalar",
-            #[cfg(target_arch = "arm")]
+            #[cfg(all(target_arch = "arm", not(blake3_cortex_m_mve)))]
             Platform::CortexM => "Cortex-M Thumb-2 scalar",
+            #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+            Platform::CortexM => "Cortex-M Helium MVE",
         }
     }
 

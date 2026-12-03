@@ -18,7 +18,12 @@ fn main() {
         other => panic!("unsupported CORTEX_M_BOARD={other} (expected an505 or an547)"),
     };
     let link_script = manifest_dir.join(link_name);
+    println!("cargo::rustc-check-cfg=cfg(expect_mve)");
     println!("cargo::rerun-if-env-changed=CORTEX_M_BOARD");
+    println!("cargo::rerun-if-env-changed=CORTEX_M_EXPECT_MVE");
+    if env::var("CORTEX_M_EXPECT_MVE").ok().as_deref() == Some("1") {
+        println!("cargo::rustc-cfg=expect_mve");
+    }
     println!("cargo::rerun-if-changed={}", link_script.display());
     println!("cargo::rustc-link-search={}", manifest_dir.display());
     println!("cargo::rustc-link-arg=-T{link_name}");

@@ -16,7 +16,7 @@
 #![no_std]
 #![no_main]
 
-use core::arch::asm;
+use core::arch::{asm, naked_asm};
 use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -90,16 +90,29 @@ unsafe extern "C" {
     static _sidata: u32;
 
     fn blake3_servil_compress16_thumbv8m(cv: *const u32, block: *const u8, meta: *const u32, out: *mut u32);
+    #[cfg(expect_mve)]
+    fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
 }
 
+// Naked reset vector: enable CP10+CP11 (FPU / Helium MVE) in SCB->CPACR BEFORE
+// any compiler-generated prologue can emit VFP/MVE instructions on Cortex-M55.
 #[unsafe(no_mangle)]
+#[unsafe(naked)]
 unsafe extern "C" fn Reset() -> ! {
-    unsafe {
-        // Enable CP10 & CP11 full access (FPU / Helium MVE) in SCB->CPACR.
-        let cpacr = 0xE000_ED88 as *mut u32;
-        write_volatile(cpacr, read_volatile(cpacr) | (0xF << 20));
-        asm!("dsb", "isb", options(nostack));
+    naked_asm!(
+        "ldr r0, =0xE000ED88",
+        "ldr r1, [r0]",
+        "orr r1, r1, #(0xF << 20)",
+        "str r1, [r0]",
+        "dsb",
+        "isb",
+        "b {entry}",
+        entry = sym cortex_m_entry,
+    );
+}
 
+extern "C" fn cortex_m_entry() -> ! {
+    unsafe {
         // Zero .bss and copy .data from flash.
         let mut bss = &raw mut _sbss;
         let ebss = &raw mut _ebss;
@@ -218,6 +231,54 @@ fn run_tests() {
         asm!("dsb", "isb", options(nostack));
     }
     puts(b"  [ok] compress16_thumbv8m with CCR.UNALIGN_TRP=1 at offsets +1/+2/+3\n\0");
+
+    // 3b. When built with Helium MVE enabled, directly verify compress4_mve
+    //     linked & matches 4 independent scalar compressions under UNALIGN_TRP=1.
+    #[cfg(expect_mve)]
+    {
+        let mut cv4 = [[0u32; 4]; 8];
+        let mut msg4 = [[0u32; 4]; 16];
+        let mut meta4 = [[0u32; 4]; 4];
+        let mut scalar_cv = [[0u32; 8]; 4];
+        let mut scalar_blk = [[0u8; 64]; 4];
+        let mut scalar_meta = [[0u32; 4]; 4];
+        for lane in 0..4usize {
+            for w in 0..8usize {
+                let v = cv[w].wrapping_add((lane as u32 + 1).wrapping_mul(0x1111_1111));
+                cv4[w][lane] = v;
+                scalar_cv[lane][w] = v;
+            }
+            for w in 0..16usize {
+                let v = 0x0102_0304u32.wrapping_mul((w as u32 + 1) ^ ((lane as u32 + 1) << 5));
+                msg4[w][lane] = v;
+                scalar_blk[lane][w * 4..w * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            let m = [0x1000_0000u32 + lane as u32, lane as u32 * 7, 64, 0x0B];
+            scalar_meta[lane] = m;
+            for k in 0..4 {
+                meta4[k][lane] = m[k];
+            }
+        }
+        unsafe {
+            let ccr = 0xE000_ED14 as *mut u32;
+            let old_ccr = read_volatile(ccr);
+            write_volatile(ccr, old_ccr | (1 << 3));
+            asm!("dsb", "isb", options(nostack));
+            blake3_servil_compress4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
+            write_volatile(ccr, old_ccr);
+            asm!("dsb", "isb", options(nostack));
+        }
+        for lane in 0..4usize {
+            let mut out16 = [0u32; 16];
+            unsafe {
+                blake3_servil_compress16_thumbv8m(scalar_cv[lane].as_ptr(), scalar_blk[lane].as_ptr(), scalar_meta[lane].as_ptr(), out16.as_mut_ptr());
+            }
+            for w in 0..8usize {
+                check(cv4[w][lane] == out16[w], b"compress4_mve vs scalar mismatch\0");
+            }
+        }
+        puts(b"  [ok] compress4_mve (4-lane Helium MVE) verified under CCR.UNALIGN_TRP=1\n\0");
+    }
 
     // 4. TreeHasher batch, trunc16, pairs16, chains, varlen chains, counter-range, find.
     let tree = TreeHasher::new(Mode::Plain);

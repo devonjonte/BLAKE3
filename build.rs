@@ -215,7 +215,57 @@ fn stage_asm(out_dir: &PathBuf, src_rel: &str, out_name: &str, is_apple: bool, t
     fs::write(out_dir.join(out_name), processed).unwrap_or_else(|e| panic!("failed to write {out_name}: {e}"));
 }
 
+/// Detect whether the caller compiled this Arm Cortex-M build for an Armv8.1-M
+/// Helium MVE target (`-C target-cpu=cortex-m55|cortex-m85|cortex-m52`,
+/// `-C target-feature=+mve|+mve.fp`, or future `CARGO_CFG_TARGET_FEATURE`).
+///
+/// Matches rustc precedence: resolve the final `target-cpu` baseline first,
+/// then apply all `target-feature` overrides left-to-right so `-C
+/// target-feature=-mve -C target-cpu=cortex-m55` stays disabled. Recognizes
+/// both `-C`/`-C...` and `--codegen`/`--codegen=...`.
+fn cortex_m_mve_enabled() -> bool {
+    let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+    let tokens: Vec<&str> = encoded.split('\x1f').filter(|s| !s.is_empty()).collect();
+
+    let mut target_cpu: Option<&str> = None;
+    let mut feature_ops: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let opt = if tokens[i] == "-C" || tokens[i] == "--codegen" {
+            i += 1;
+            tokens.get(i).copied()
+        } else {
+            tokens[i].strip_prefix("-C").or_else(|| tokens[i].strip_prefix("--codegen="))
+        };
+        if let Some(kv) = opt {
+            if let Some(cpu) = kv.strip_prefix("target-cpu=") {
+                target_cpu = Some(cpu);
+            } else if let Some(feats) = kv.strip_prefix("target-feature=") {
+                feature_ops.extend(feats.split(',').filter(|f| !f.is_empty()));
+            }
+        }
+        i += 1;
+    }
+
+    // Baseline: CFG target_feature (if rustc ever exposes mve) or final target-cpu.
+    let mut mve = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default().split(',').any(|f| matches!(f, "mve" | "mve.fp"))
+        || matches!(target_cpu, Some("cortex-m55" | "cortex-m85" | "cortex-m52"));
+
+    // Apply explicit target-feature overrides in order after resolving the CPU baseline.
+    // Note: `-mve.fp` disables only FP MVE, keeping integer MVE enabled.
+    for f in feature_ops {
+        match f {
+            "+mve" | "+mve.fp" => mve = true,
+            "-mve" => mve = false,
+            _ => {}
+        }
+    }
+    mve
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo::rustc-check-cfg=cfg(blake3_cortex_m_mve)");
+    println!("cargo::rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     // The supported targets, and every other one stopped here, before
     // anything is built: a build elsewhere would run code no machine of
     // ours tests, where official BLAKE3 supports it (#160, #180).
@@ -301,6 +351,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if arch == "arm" {
         emit_asm("c/blake3_scalar_thumbv8m.S", "blake3_scalar_thumbv8m.s", false, "scalar_thumbv8m");
+        if cortex_m_mve_enabled() {
+            println!("cargo::rustc-cfg=blake3_cortex_m_mve");
+            emit_asm("c/blake3_mve_thumbv8m.S", "blake3_mve_thumbv8m.s", false, "mve_thumbv8m");
+        }
     }
 
     fs::write(out_dir.join("asm_includes.rs"), asm_includes)?;
