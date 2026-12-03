@@ -442,6 +442,8 @@ def cond(m, cc):
     elif kind == "dec":
         _, r = f
         table = {"e": r == 0, "z": r == 0, "ne": r != 0, "nz": r != 0}
+    elif kind == "ptr_nz":
+        table = {"e": False, "z": False, "ne": True, "nz": True}
     else:
         raise Unproved(f"flags of {kind}")
     if cc not in table:
@@ -459,12 +461,13 @@ def flag_operands(a, b):
 
 
 def tidy(t):
-    """`t` simplified, unless it holds round arithmetic: Z3's simplify
+    """`t` simplified, unless it holds symbolic round arithmetic: Z3's simplify
     rewrites a rotation into shifts and concatenations, and sums into
     products, forms canon does not read; canon normalizes those itself.
+    Concrete terms (no symbolic leaves) always fold to a BitVecVal.
     (A kernel computing its rounds in general registers met this first:
     BLAKE3 #150.)"""
-    return t if canon.has_arith(t) else simplify(t)
+    return t if (canon.has_arith(t) and terms.symbols(t)) else simplify(t)
 
 
 def lanes128(x):
@@ -633,6 +636,13 @@ def step(m, pc, mnem, ops, nxt):
             m.gwrite(ops[0], Ptr("stack", aligned))
             m.flags = None
             return nxt
+        if mnem == "test" and ops[0] == ops[1] and bits == 64 and isinstance(a, Ptr):
+            # A valid 64-bit in-bounds region pointer is non-null (matching
+            # aarch64.py's cbz on Ptr); expose ZF only.
+            reg = m.regions.get(a.region)
+            if reg is not None and isinstance(a.offset, int) and 0 <= a.offset <= reg.size:
+                m.flags = ("ptr_nz",)
+                return nxt
         if isinstance(a, Ptr) or isinstance(b, Ptr):
             raise Unproved(f"{mnem} on a pointer")
         r = tidy({"and": a & b, "or": a | b, "xor": a ^ b, "test": a & b}[mnem])
@@ -646,13 +656,13 @@ def step(m, pc, mnem, ops, nxt):
         if isinstance(a, Ptr):
             raise Unproved(f"{mnem} on a pointer")
         if mnem == "shl":
-            r = a << imm(ops[1])
+            r = a << (imm(ops[1]) if len(ops) > 1 else 1)
         elif mnem == "shr":
-            r = LShR(a, imm(ops[1]))
+            r = LShR(a, imm(ops[1]) if len(ops) > 1 else 1)
         elif mnem == "ror":
-            r = RotateRight(a, imm(ops[1]) % bits)
+            r = RotateRight(a, (imm(ops[1]) if len(ops) > 1 else 1) % bits)
         elif mnem == "rol":
-            r = RotateLeft(a, imm(ops[1]) % bits)
+            r = RotateLeft(a, (imm(ops[1]) if len(ops) > 1 else 1) % bits)
         elif mnem == "neg":
             r = -a
         else:
@@ -724,7 +734,9 @@ def vector(m, mnem, base, vex, ops, nxt):
             val = m.lanes(src)[:size // 4]
         if mask is not None:
             raise Unproved("a masked store")
-        m.store(addr, Concat(*reversed(val)) if len(val) > 1 else val[0], 4 * len(val))
+        m.access(addr, 4 * len(val), True)
+        for i, lane in enumerate(val):
+            m.store(addr + 4 * i, lane, 4)
         return nxt
     if dst in SUB:
         # movd / movq to a general register: a pointer parked by movq
@@ -800,14 +812,14 @@ def vector(m, mnem, base, vex, ops, nxt):
     elif base in ("paddd", "psubd", "pxor", "pxord", "por", "pand", "pandd", "pcmpeqd"):
         a, b = A(), B()
         op = {
-            "paddd": lambda x, y: x + y,
-            "psubd": lambda x, y: x - y,
-            "pxor": lambda x, y: x ^ y,
-            "pxord": lambda x, y: x ^ y,
+            "paddd": lambda x, y: BitVecVal((x.as_long() + y.as_long()) & 0xFFFFFFFF, 32) if (is_bv_value(x) and is_bv_value(y)) else x + y,
+            "psubd": lambda x, y: BitVecVal(0, 32) if x.eq(y) else (BitVecVal((x.as_long() - y.as_long()) & 0xFFFFFFFF, 32) if (is_bv_value(x) and is_bv_value(y)) else x - y),
+            "pxor": lambda x, y: BitVecVal(0, 32) if x.eq(y) else (BitVecVal(x.as_long() ^ y.as_long(), 32) if (is_bv_value(x) and is_bv_value(y)) else x ^ y),
+            "pxord": lambda x, y: BitVecVal(0, 32) if x.eq(y) else (BitVecVal(x.as_long() ^ y.as_long(), 32) if (is_bv_value(x) and is_bv_value(y)) else x ^ y),
             "por": orr,
             "pand": lambda x, y: x & y,
             "pandd": lambda x, y: x & y,
-            "pcmpeqd": lambda x, y: If(x == y, BitVecVal(0xFFFFFFFF, 32), BitVecVal(0, 32)),
+            "pcmpeqd": lambda x, y: BitVecVal(0xFFFFFFFF, 32) if x.eq(y) else (BitVecVal(0xFFFFFFFF if x.as_long() == y.as_long() else 0, 32) if (is_bv_value(x) and is_bv_value(y)) else If(x == y, BitVecVal(0xFFFFFFFF, 32), BitVecVal(0, 32))),
         }[base]
         new = [op(x, y) for x, y in zip(a, b)]
     elif base in ("pslld", "psrld", "prord"):

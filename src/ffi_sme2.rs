@@ -1541,12 +1541,12 @@ mod test {
             1u64 << 17
         );
 
-        // Fused 18-lane (16 SME2 + 2 integer) hash-chain kernel (#584).
-        let mut chain_in = [[0u8; 32]; 18];
+        // Fused 19-lane (16 SME2 + 3 integer) hash-chain kernel (#584).
+        let mut chain_in = [[0u8; 32]; 19];
         for (i, slot) in chain_in.iter_mut().enumerate() {
             slot[..32].copy_from_slice(&chunks_buf[i * 32..(i + 1) * 32]);
         }
-        let mut chain_out = [[0u8; 16]; 18];
+        let mut chain_out = [[0u8; 16]; 19];
         assert_eq!(
             run_with_dormant_za([0, 0, 0, 1, 0, 0], false, &mut || unsafe {
                 crate::ffi_chain::call_sme2_chain(

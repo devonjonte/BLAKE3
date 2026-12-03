@@ -187,7 +187,25 @@ pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags:
 
     #[cfg(target_arch = "x86_64")]
     if matches!(platform, Platform::AVX512 { .. }) {
-        let groups = outputs.len() / 16;
+        let groups32 = outputs.len() / 32;
+        if groups32 > 0 {
+            let kernel: unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8) = match len {
+                16 => ffi_x86::blake3_servil_avx512_packed16_x32,
+                32 => ffi_x86::blake3_servil_avx512_packed32_x32,
+                48 => ffi_x86::blake3_servil_avx512_packed48_x32,
+                _ => unreachable!("asserted len in {{16, 32, 48}}"),
+            };
+            crate::ran_kernel(kernel as *const ());
+            // Sound: `Platform::AVX512` verified AVX-512F+VL; `input` holds at
+            // least `32 * groups32 * len` readable bytes and `outputs` holds at
+            // least `32 * groups32` writable 32-byte slots.
+            unsafe {
+                kernel(input.as_ptr(), groups32 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast());
+            }
+            done += groups32 * 32;
+        }
+        let rem = outputs.len() - done;
+        let groups = rem / 16;
         if groups > 0 {
             let kernel: unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8) = match len {
                 16 => ffi_x86::blake3_servil_avx512_packed16,
@@ -196,11 +214,11 @@ pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags:
                 _ => unreachable!("asserted len in {{16, 32, 48}}"),
             };
             crate::ran_kernel(kernel as *const ());
-            // Sound: `Platform::AVX512` verified AVX-512F+VL; `input` holds at
-            // least `16 * groups * len` readable bytes and `outputs` holds at
-            // least `16 * groups` writable 32-byte slots.
+            // Sound: `Platform::AVX512` verified AVX-512F+VL; `input[done * len..]`
+            // holds at least `16 * groups * len` readable bytes and `outputs[done..]`
+            // holds at least `16 * groups` writable 32-byte slots.
             unsafe {
-                kernel(input.as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast());
+                kernel(input[done * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast());
             }
             done += groups * 16;
         }
@@ -249,17 +267,23 @@ pub(crate) fn entries_avx2() -> [(&'static str, *const ()); 3] {
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
-pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 3] {
+pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 6] {
     [
         ("avx512_packed16", ffi_x86::blake3_servil_avx512_packed16 as *const ()),
         ("avx512_packed32", ffi_x86::blake3_servil_avx512_packed32 as *const ()),
         ("avx512_packed48", ffi_x86::blake3_servil_avx512_packed48 as *const ()),
+        ("avx512_packed16_x32", ffi_x86::blake3_servil_avx512_packed16_x32 as *const ()),
+        ("avx512_packed32_x32", ffi_x86::blake3_servil_avx512_packed32_x32 as *const ()),
+        ("avx512_packed48_x32", ffi_x86::blake3_servil_avx512_packed48_x32 as *const ()),
     ]
 }
 
 #[cfg(target_arch = "x86_64")]
 mod ffi_x86 {
     unsafe extern "C" {
+        pub fn blake3_servil_avx512_packed16_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx512_packed32_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx512_packed48_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_packed16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_packed32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_packed48(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
@@ -390,6 +414,12 @@ mod tests {
             let below_group = if matches!(platform, Platform::NEON { .. }) { NEON_PACKED_PAD_MIN - 1 } else { group_len - 1 };
             #[cfg(not(target_arch = "aarch64"))]
             let below_group = group_len - 1;
+            #[cfg(target_arch = "x86_64")]
+            let x32_entry = [
+                ffi_x86::blake3_servil_avx512_packed16_x32 as *const () as usize,
+                ffi_x86::blake3_servil_avx512_packed32_x32 as *const () as usize,
+                ffi_x86::blake3_servil_avx512_packed48_x32 as *const () as usize,
+            ][idx];
             for (count, reached) in [(group_len, true), (2 * group_len, true), (below_group, false)] {
                 let mut input = std::vec![0u8; count * len];
                 for (i, b) in input.iter_mut().enumerate() {
@@ -399,7 +429,11 @@ mod tests {
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 crate::many::hash_many_on(&input, len, len, &crate::IV, 0, &mut out, platform);
                 let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                assert_eq!(ran.contains(&entries[idx]), reached, "packed<{len}> count={count}");
+                #[cfg(target_arch = "x86_64")]
+                let expected = if matches!(platform, Platform::AVX512 { .. }) && count == 32 { x32_entry } else { entries[idx] };
+                #[cfg(not(target_arch = "x86_64"))]
+                let expected = entries[idx];
+                assert_eq!(ran.contains(&expected), reached, "packed<{len}> count={count}");
                 if reached {
                     assert_eq!(ran.len(), 1, "packed<{len}> exact groups run direct kernel alone: {ran:?}");
                 }
