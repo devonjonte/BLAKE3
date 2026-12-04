@@ -1763,13 +1763,14 @@ mod test_one_block_x86 {
         let key_bytes = [0x5au8; 32];
         let mut buf = [0u8; BLOCK_LEN];
         for (i, b) in buf.iter_mut().enumerate() {
-            *b = ((i.wrapping_mul(37) ^ 0xa3) & 0xff) as u8;
+            *b = u8::try_from((i.wrapping_mul(37) ^ 0xa3) & 0xff).expect("masked to u8");
         }
         for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil-one-block-scalar-test")] {
             let (key, flags) = mode.key_and_flags();
             let root_flags = flags | CHUNK_START | CHUNK_END | ROOT;
             for len in 0..=BLOCK_LEN {
-                let got = compress_one_block_scalar(&key, &buf[..len], len as u8, root_flags);
+                let len_u8 = u8::try_from(len).expect("len <= BLOCK_LEN");
+                let got = compress_one_block_scalar(&key, &buf[..len], len_u8, root_flags);
                 let want = crate::test::official::hash(mode, &buf[..len]);
                 assert_eq!(got, want, "compress_one_block_scalar mismatch at len={len}");
             }
