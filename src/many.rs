@@ -109,7 +109,7 @@ pub fn hash_many_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags:
         return;
     }
     #[cfg(target_arch = "aarch64")]
-    if chunked(len) && platform_is_sme2(platform) && outputs.len() >= sme2_chunked_min(len) {
+    if chunked(len) && platform.is_sme2() && outputs.len() >= sme2_chunked_min(len) {
         return hash_chunked(input, len, key, flags, outputs, platform);
     }
     #[cfg(target_arch = "aarch64")]
@@ -640,17 +640,16 @@ pub(crate) fn sme2_sized(len: usize, slot: usize, count: usize) -> bool {
 #[inline(never)]
 pub(crate) fn hash_run(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) -> bool {
     #[cfg(target_arch = "aarch64")]
-    if platform_is_sme2(platform) && outputs.len() % 16 >= if outputs.len() > 16 { ONE_BLOCK_PAD_AFTER_GROUPS } else { ONE_BLOCK_PAD_MIN } {
-        hash_run_padded(messages, key, flags, outputs, BLOCK_LEN);
-        return false;
-    }
-    #[cfg(target_arch = "aarch64")]
-    if platform_is_sme2(platform) {
+    if platform.is_sme2() {
+        if outputs.len() % 16 >= if outputs.len() > 16 { ONE_BLOCK_PAD_AFTER_GROUPS } else { ONE_BLOCK_PAD_MIN } {
+            hash_run_padded(messages, key, flags, outputs, BLOCK_LEN);
+            return false;
+        }
         // The messages are one block each and lie one after another: a run of
         // blocks. SME2's parent kernel reads a group of sixteen through one
         // pointer, so they go to it as that run, not as a table of sixteen borrows.
         let run = messages.as_chunks::<BLOCK_LEN>().0[..outputs.len()].as_flattened();
-        // Sound: the caller found SME2 (platform_is_sme2).
+        // Sound: the caller found SME2 (`platform.is_sme2()`).
         return unsafe { crate::sme2::hash_block_run(run, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs.as_flattened_mut()) };
     }
     let mut table = crate::stack_vec::StackVec::<&[u8; BLOCK_LEN], TABLE>::new();
@@ -753,7 +752,7 @@ fn hash_run_short(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8;
     let done = 0;
     let (messages, outputs) = (&messages[done * BLOCK_LEN..], &mut outputs[done..]);
     #[cfg(target_arch = "aarch64")]
-    if platform_is_sme2(platform) && outputs.len() >= ONE_BLOCK_PAD_MIN {
+    if platform.is_sme2() && outputs.len() >= ONE_BLOCK_PAD_MIN {
         return hash_run_padded(messages, key, flags, outputs, last_len);
     }
     #[cfg(target_arch = "aarch64")]
@@ -839,7 +838,7 @@ fn hash_blocks(messages: &[u8], blocks: usize, key: &CVWords, flags: u8, outputs
     if count == 0 {
         return;
     }
-    let sme2 = platform_is_sme2(platform);
+    let sme2 = platform.is_sme2();
     let left = count % GROUP;
     let padded = sme2 && left >= if count > GROUP { SME2_TAIL_MIN_AFTER_GROUPS } else { SME2_TAIL_MIN };
     // Messages hashed on SME2 (the first `on_sme2`), and the table's lanes.
@@ -860,17 +859,11 @@ fn hash_blocks(messages: &[u8], blocks: usize, key: &CVWords, flags: u8, outputs
         unsafe { crate::neon_hybrid::hash_many_raw(rest_lanes, blocks, key, flags, CHUNK_START, CHUNK_END | ROOT, last_len, rest.as_flattened_mut()) };
     }
     if on_sme2 > 0 {
-        // Sound: platform_is_sme2 means detect() found SME2 with 512-bit
+        // Sound: `platform.is_sme2()` means detect() found SME2 with 512-bit
         // streaming vectors; `fill_ptrs` verified every pointer reaches `blocks * BLOCK_LEN` bytes.
         let sme2_lanes = &table[..if padded { lanes } else { on_sme2 }];
         unsafe { crate::sme2::hash_messages_raw(sme2_lanes, blocks, key, flags, CHUNK_START, CHUNK_END | ROOT, last_len, groups.as_flattened_mut()) };
     }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline(always)]
-fn platform_is_sme2(platform: Platform) -> bool {
-    matches!(platform, Platform::SME2)
 }
 
 #[cfg(test)]

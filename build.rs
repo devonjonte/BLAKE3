@@ -225,42 +225,29 @@ fn stage_asm(out_dir: &PathBuf, src_rel: &str, out_name: &str, is_apple: bool, t
 /// both `-C`/`-C...` and `--codegen`/`--codegen=...`.
 fn cortex_m_mve_enabled() -> bool {
     let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
-    let tokens: Vec<&str> = encoded.split('\x1f').filter(|s| !s.is_empty()).collect();
-
+    let mut tokens = encoded.split('\x1f').filter(|s| !s.is_empty());
     let mut target_cpu: Option<&str> = None;
-    let mut feature_ops: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        let opt = if tokens[i] == "-C" || tokens[i] == "--codegen" {
-            i += 1;
-            tokens.get(i).copied()
-        } else {
-            tokens[i].strip_prefix("-C").or_else(|| tokens[i].strip_prefix("--codegen="))
-        };
+    let mut mve_override: Option<bool> = None;
+    while let Some(tok) = tokens.next() {
+        let opt = if tok == "-C" || tok == "--codegen" { tokens.next() } else { tok.strip_prefix("-C").or_else(|| tok.strip_prefix("--codegen=")) };
         if let Some(kv) = opt {
             if let Some(cpu) = kv.strip_prefix("target-cpu=") {
                 target_cpu = Some(cpu);
             } else if let Some(feats) = kv.strip_prefix("target-feature=") {
-                feature_ops.extend(feats.split(',').filter(|f| !f.is_empty()));
+                for f in feats.split(',') {
+                    match f {
+                        "+mve" | "+mve.fp" => mve_override = Some(true),
+                        "-mve" => mve_override = Some(false),
+                        _ => {}
+                    }
+                }
             }
         }
-        i += 1;
     }
-
-    // Baseline: CFG target_feature (if rustc ever exposes mve) or final target-cpu.
-    let mut mve = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default().split(',').any(|f| matches!(f, "mve" | "mve.fp"))
-        || matches!(target_cpu, Some("cortex-m55" | "cortex-m85" | "cortex-m52"));
-
-    // Apply explicit target-feature overrides in order after resolving the CPU baseline.
-    // Note: `-mve.fp` disables only FP MVE, keeping integer MVE enabled.
-    for f in feature_ops {
-        match f {
-            "+mve" | "+mve.fp" => mve = true,
-            "-mve" => mve = false,
-            _ => {}
-        }
-    }
-    mve
+    mve_override.unwrap_or_else(|| {
+        env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default().split(',').any(|f| matches!(f, "mve" | "mve.fp"))
+            || matches!(target_cpu, Some("cortex-m55" | "cortex-m85" | "cortex-m52"))
+    })
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -289,8 +276,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ilp32, armv7, or thumbv6m remain rejected).
     let supported_cortex_m =
         arch == "arm" && os == "none" && target_env.is_empty() && matches!(target.as_str(), "thumbv8m.main-none-eabi" | "thumbv8m.main-none-eabihf");
+    let ptr_width = var("CARGO_CFG_TARGET_POINTER_WIDTH");
     let supported = var("CARGO_CFG_TARGET_ENDIAN") == "little"
-        && ((var("CARGO_CFG_TARGET_POINTER_WIDTH") == "64"
+        && ((ptr_width == "64"
             && !target.starts_with("arm64e-")
             && match arch.as_str() {
                 "x86_64" => (os == "linux" && supported_linux_env) || supported_bare_metal,
@@ -300,7 +288,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "riscv64" => (os == "linux" && supported_linux_env) || supported_bare_metal,
                 _ => false,
             })
-            || (var("CARGO_CFG_TARGET_POINTER_WIDTH") == "32" && supported_cortex_m));
+            || (ptr_width == "32" && supported_cortex_m));
     assert!(
         supported,
         "blake3-servil-core runs on 64-bit little-endian x86-64 (Linux GNU/musl and bare-metal), AArch64 (Linux GNU/musl, macOS, and bare-metal), RISC-V (Tier 2: Linux GNU/musl and bare-metal), and Arm Cortex-M (Tier 2: thumbv8m.main-none-eabi/eabihf); for {target}, use official BLAKE3 (https://github.com/BLAKE3-team/BLAKE3)",
@@ -309,52 +297,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     let is_apple = os == "macos";
     let mut asm_includes = String::new();
-    let mut emit_asm = |src: &str, out_name: &str, apple: bool, name: &str| {
-        stage_asm(&out_dir, src, out_name, apple, name);
+    let mut emit_asm = |src: &str, tag: &str| {
+        let out_name = format!("blake3_{tag}.s");
+        stage_asm(&out_dir, src, &out_name, is_apple, tag);
         asm_includes.push_str(&format!("core::arch::global_asm!(include_str!(concat!(env!(\"OUT_DIR\"), \"/{out_name}\")), options(raw));\n"));
     };
 
-    if arch == "x86_64" {
-        emit_asm("c/blake3_sse41_x86-64_unix.S", "blake3_sse41.s", false, "sse41");
-        emit_asm("c/blake3_avx2_x86-64_unix.S", "blake3_avx2.s", false, "avx2");
-        emit_asm("c/blake3_partial_x86-64_unix.S", "blake3_partial.s", false, "partial");
-        emit_asm("c/blake3_chunk_root_x86-64_unix.S", "blake3_chunk_root.s", false, "chunk_root");
-        emit_asm("c/blake3_avx512_x86-64_unix.S", "blake3_avx512.s", false, "avx512");
-        emit_asm("c/blake3_avx512_32.S", "blake3_avx512_32.s", false, "avx512_32");
-        emit_asm("c/blake3_output16.S", "blake3_output16.s", false, "output16");
-        emit_asm("c/blake3_output8.S", "blake3_output8.s", false, "output8");
-        emit_asm("c/blake3_packed_x86-64_unix.S", "blake3_packed_x86.s", false, "packed_x86");
-        emit_asm("c/blake3_pairs_x86-64_unix.S", "blake3_pairs_x86.s", false, "pairs_x86");
-        emit_asm("c/blake3_counter_x86-64_unix.S", "blake3_counter_x86.s", false, "counter_x86");
-        emit_asm("c/blake3_chain_x86-64_unix.S", "blake3_chain_x86.s", false, "chain_x86");
+    let kernels: &[(&str, &str)] = match arch.as_str() {
+        "x86_64" => &[
+            ("c/blake3_sse41_x86-64_unix.S", "sse41"),
+            ("c/blake3_avx2_x86-64_unix.S", "avx2"),
+            ("c/blake3_partial_x86-64_unix.S", "partial"),
+            ("c/blake3_chunk_root_x86-64_unix.S", "chunk_root"),
+            ("c/blake3_avx512_x86-64_unix.S", "avx512"),
+            ("c/blake3_avx512_32.S", "avx512_32"),
+            ("c/blake3_output16.S", "output16"),
+            ("c/blake3_output8.S", "output8"),
+            ("c/blake3_packed_x86-64_unix.S", "packed_x86"),
+            ("c/blake3_pairs_x86-64_unix.S", "pairs_x86"),
+            ("c/blake3_counter_x86-64_unix.S", "counter_x86"),
+            ("c/blake3_chain_x86-64_unix.S", "chain_x86"),
+        ],
+        "aarch64" => &[
+            ("c/blake3_neon_hybrid_aarch64.S", "neon"),
+            ("c/blake3_packed_neon_aarch64.S", "packed_neon"),
+            ("c/blake3_pairs_neon_aarch64.S", "pairs_neon"),
+            ("c/blake3_counter_neon_aarch64.S", "counter_neon"),
+            ("c/blake3_chain_neon_aarch64.S", "chain_neon"),
+            ("c/blake3_sme2_aarch64.S", "sme2"),
+            ("c/blake3_packed_sme2_aarch64.S", "packed_sme2"),
+            ("c/blake3_pairs_sme2_aarch64.S", "pairs_sme2"),
+            ("c/blake3_counter_sme2_aarch64.S", "counter_sme2"),
+            ("c/blake3_chain_sme2_aarch64.S", "chain_sme2"),
+            ("c/blake3_sme2_hybrid_aarch64.S", "sme2_hybrid"),
+            ("c/blake3_output_neon_aarch64.S", "output_neon"),
+            ("c/blake3_output_sme2_aarch64.S", "output_sme2"),
+        ],
+        "riscv64" => &[("c/blake3_scalar_riscv64.S", "scalar_riscv64")],
+        "arm" => &[("c/blake3_scalar_thumbv8m.S", "scalar_thumbv8m")],
+        _ => &[],
+    };
+    for &(src, tag) in kernels {
+        emit_asm(src, tag);
     }
-
-    if arch == "aarch64" {
-        emit_asm("c/blake3_neon_hybrid_aarch64.S", "blake3_neon_hybrid.s", is_apple, "neon");
-        emit_asm("c/blake3_packed_neon_aarch64.S", "blake3_packed_neon.s", is_apple, "packed_neon");
-        emit_asm("c/blake3_pairs_neon_aarch64.S", "blake3_pairs_neon.s", is_apple, "pairs_neon");
-        emit_asm("c/blake3_counter_neon_aarch64.S", "blake3_counter_neon.s", is_apple, "counter_neon");
-        emit_asm("c/blake3_chain_neon_aarch64.S", "blake3_chain_neon.s", is_apple, "chain_neon");
-        emit_asm("c/blake3_sme2_aarch64.S", "blake3_sme2.s", is_apple, "sme2");
-        emit_asm("c/blake3_packed_sme2_aarch64.S", "blake3_packed_sme2.s", is_apple, "packed_sme2");
-        emit_asm("c/blake3_pairs_sme2_aarch64.S", "blake3_pairs_sme2.s", is_apple, "pairs_sme2");
-        emit_asm("c/blake3_counter_sme2_aarch64.S", "blake3_counter_sme2.s", is_apple, "counter_sme2");
-        emit_asm("c/blake3_chain_sme2_aarch64.S", "blake3_chain_sme2.s", is_apple, "chain_sme2");
-        emit_asm("c/blake3_sme2_hybrid_aarch64.S", "blake3_sme2_hybrid.s", is_apple, "sme2_hybrid");
-        emit_asm("c/blake3_output_neon_aarch64.S", "blake3_output_neon.s", is_apple, "output_neon");
-        emit_asm("c/blake3_output_sme2_aarch64.S", "blake3_output_sme2.s", is_apple, "output_sme2");
-    }
-
-    if arch == "riscv64" {
-        emit_asm("c/blake3_scalar_riscv64.S", "blake3_scalar_riscv64.s", false, "scalar_riscv64");
-    }
-
-    if arch == "arm" {
-        emit_asm("c/blake3_scalar_thumbv8m.S", "blake3_scalar_thumbv8m.s", false, "scalar_thumbv8m");
-        if cortex_m_mve_enabled() {
-            println!("cargo::rustc-cfg=blake3_cortex_m_mve");
-            emit_asm("c/blake3_mve_thumbv8m.S", "blake3_mve_thumbv8m.s", false, "mve_thumbv8m");
-        }
+    if arch == "arm" && cortex_m_mve_enabled() {
+        println!("cargo::rustc-cfg=blake3_cortex_m_mve");
+        emit_asm("c/blake3_mve_thumbv8m.S", "mve_thumbv8m");
     }
 
     fs::write(out_dir.join("asm_includes.rs"), asm_includes)?;

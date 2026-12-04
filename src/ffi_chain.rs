@@ -26,9 +26,6 @@ mod arch;
 #[cfg(target_arch = "x86_64")]
 #[path = "ffi_chain_x86.rs"]
 mod arch;
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-#[path = "ffi_chain_serial.rs"]
-mod arch;
 
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) use arch::{call_sme2_chain, call_sme2_chain_varlen, entries_neon, entries_sme2};
@@ -40,10 +37,12 @@ pub(crate) const CHAIN_IN_LEN: usize = 32;
 /// Width of each 16-byte truncated chain state / digest.
 pub(crate) const CHAIN_OUT_LEN: usize = 16;
 /// Maximum nonzero chains scheduled in one fixed-stack variable-length wave.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(super) const STACK_QUEUE_CAP: usize = 128;
 
 const ROOT_BLOCK_FLAGS: u8 = CHUNK_START + CHUNK_END + ROOT;
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline]
 fn root_flags_u32(flags: u8) -> u32 {
     u32::from(flags + ROOT_BLOCK_FLAGS)
@@ -65,19 +64,9 @@ pub(super) fn hash_chain_padded<const N: usize>(init: &[[u8; CHAIN_IN_LEN]], out
 }
 
 #[inline]
-fn advance_step_in_slot(slot: &mut [u8; CHAIN_IN_LEN], delta: u32) {
-    let cur = u32::from_le_bytes([slot[12], slot[13], slot[14], slot[15]]);
-    let next = cur.wrapping_add(delta).to_le_bytes();
-    slot[12..16].copy_from_slice(&next);
-}
-
-#[inline]
 fn hash_chain_serial_one(init: &[u8; CHAIN_IN_LEN], steps: u32, key: &CVWords, flags: u8, platform: Platform) -> [u8; CHAIN_OUT_LEN] {
     if steps == 0 {
-        return [
-            init[16], init[17], init[18], init[19], init[20], init[21], init[22], init[23], init[24], init[25], init[26], init[27], init[28], init[29],
-            init[30], init[31],
-        ];
+        return *init.last_chunk::<CHAIN_OUT_LEN>().expect("32 >= 16");
     }
     let mut block = [0u8; BLOCK_LEN];
     block[..CHAIN_IN_LEN].copy_from_slice(init);
@@ -94,6 +83,14 @@ fn hash_chain_serial_one(init: &[u8; CHAIN_IN_LEN], steps: u32, key: &CVWords, f
     let mut out = [0u8; CHAIN_OUT_LEN];
     out.copy_from_slice(&block[16..32]);
     out
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline(always)]
+fn hash_chains_varlen_serial(init: &[[u8; CHAIN_IN_LEN]], steps: &[u32], key: &CVWords, flags: u8, out: &mut [[u8; CHAIN_OUT_LEN]], platform: Platform) {
+    for ((src, &st), dst) in init.iter().zip(steps.iter()).zip(out.iter_mut()) {
+        *dst = hash_chain_serial_one(src, st, key, flags, platform);
+    }
 }
 
 /// Evaluate `init.len()` fixed-step 32-byte hash chains on `platform`, writing
@@ -117,28 +114,19 @@ pub(crate) fn hash_chains_32_trunc16_on(
         return;
     }
 
-    let rflags = root_flags_u32(flags);
-    let done = arch::hash_chain_groups(init, steps, key, rflags, out, platform);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    let done = arch::hash_chain_groups(init, steps, key, root_flags_u32(flags), out, platform);
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let done = 0;
 
     for (src, dst) in init[done..].iter().zip(out[done..].iter_mut()) {
         *dst = hash_chain_serial_one(src, steps, key, flags, platform);
     }
 }
 
-/// Native single-group SIMD lane width used by the continuous LPT scheduler.
-#[inline]
-fn varlen_lane_width(platform: Platform, active_count: usize, total_work: u64) -> usize {
-    arch::varlen_lane_width(platform, active_count, total_work)
-}
-
 /// Evaluate `init.len()` variable-step 32-byte hash chains on `platform` using
-/// a longest-processing-time-first (LPT) continuous lane-refilling scheduler
-/// over fused multi-step SIMD bursts of `min(remaining_steps)` iterations.
-///
-/// Uses fixed stack storage (zero heap allocations) in waves of up to 128
-/// nonzero chains, covering typical hash-based signature verification waves
-/// (e.g., 21 WOTS+C, 27 U-PORS, or 126 batched chains) in a single wave.
-#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unreachable_code))]
+/// single-entry LPT assembly kernels over waves of up to 128 nonzero chains
+/// (zero heap allocations), draining sub-threshold waves serially.
 pub(crate) fn hash_chains_varlen_32_trunc16_on(
     init: &[[u8; CHAIN_IN_LEN]],
     steps: &[u32],
@@ -153,168 +141,119 @@ pub(crate) fn hash_chains_varlen_32_trunc16_on(
         return;
     }
 
-    // Serial-only platforms (SSE4.1, Tier 2 scalar) need neither queuing nor LPT sorting.
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
-        let _ = platform;
-        for ((src, &st), dst) in init.iter().zip(steps.iter()).zip(out.iter_mut()) {
-            *dst = hash_chain_serial_one(src, st, key, flags, platform);
-        }
-        return;
-    }
-    #[cfg(target_arch = "x86_64")]
-    if matches!(platform, Platform::SSE41 { .. }) {
-        for ((src, &st), dst) in init.iter().zip(steps.iter()).zip(out.iter_mut()) {
-            *dst = hash_chain_serial_one(src, st, key, flags, platform);
-        }
-        return;
+        hash_chains_varlen_serial(init, steps, key, flags, out, platform);
     }
 
-    let rflags = root_flags_u32(flags);
-    // Sound: the assertions at entry guarantee `init.len() == steps.len() == out.len()`.
-    if unsafe { arch::try_hash_chains_varlen_slice(init, steps, key, rflags, out, platform) } {
-        return;
-    }
-
-    const COUNT_MAX: usize = 64;
-    let mut stack_order = [0usize; STACK_QUEUE_CAP];
-    let mut wave_start = 0usize;
-    let mut wave_len = 0usize;
-    let mut wave_work = 0u64;
-    let mut wave_max = 0u32;
-    let mut counts = [0u8; COUNT_MAX + 1];
-
-    let run_wave = |order: &[usize], total_work: u64, out: &mut [[u8; CHAIN_OUT_LEN]]| {
-        // Sound: `init.len() == steps.len() == out.len()` was asserted at entry,
-        // and `flush_wave` populates `order` with distinct indices `< init.len()`
-        // whose `steps[idx] > 0`.
-        if unsafe { arch::try_hash_chains_varlen_wave(init, steps, order, total_work, key, rflags, out, platform) } {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        if matches!(platform, Platform::SSE41 { .. }) {
+            hash_chains_varlen_serial(init, steps, key, flags, out, platform);
             return;
         }
 
-        let width = varlen_lane_width(platform, order.len(), total_work);
-
-        let mut active_buf = [[0u8; CHAIN_IN_LEN]; 18];
-        let mut active_out = [[0u8; CHAIN_OUT_LEN]; 18];
-        let mut active_rem = [0u32; 18];
-        let mut active_idx = [0usize; 18];
-        let mut active_len = width.min(order.len());
-        let mut pending = order[active_len..].iter().copied();
-
-        for (slot, &idx) in order[..active_len].iter().enumerate() {
-            active_buf[slot] = init[idx];
-            active_rem[slot] = steps[idx];
-            active_idx[slot] = idx;
+        let rflags = root_flags_u32(flags);
+        // Sound: the assertions at entry guarantee `init.len() == steps.len() == out.len()`.
+        if unsafe { arch::try_hash_chains_varlen_slice(init, steps, key, rflags, out, platform) } {
+            return;
         }
 
-        // Keep lanes packed into fused multi-step SIMD bursts while at least
-        // `arch::PAD_SIMD_MIN` chains remain active; drain any smaller tail
-        // serially after the loop.
-        while active_len >= arch::PAD_SIMD_MIN {
-            let d = active_rem[..active_len].iter().copied().min().expect("active_len >= PAD_SIMD_MIN");
+        const COUNT_MAX: usize = 64;
+        let mut stack_order = [0usize; STACK_QUEUE_CAP];
+        let mut wave_start = 0usize;
+        let mut wave_len = 0usize;
+        let mut wave_work = 0u64;
+        let mut wave_max = 0u32;
+        let mut counts = [0u8; COUNT_MAX + 1];
 
-            hash_chains_32_trunc16_on(&active_buf[..active_len], d, key, flags, &mut active_out[..active_len], platform);
+        let run_wave = |order: &[usize], total_work: u64, out: &mut [[u8; CHAIN_OUT_LEN]]| {
+            // Sound: `init.len() == steps.len() == out.len()` was asserted at entry,
+            // and `flush_wave` populates `order` with distinct indices `< init.len()`
+            // whose `steps[idx] > 0`.
+            if unsafe { arch::try_hash_chains_varlen_wave(init, steps, order, total_work, key, rflags, out, platform) } {
+                return;
+            }
+            // Sub-threshold wave (`order.len() < PAD_SIMD_MIN`) or any future
+            // backend decline: drain directly in serial without extra copies.
+            for &idx in order {
+                out[idx] = hash_chain_serial_one(&init[idx], steps[idx], key, flags, platform);
+            }
+        };
 
-            // Scan in reverse so swap-removing a finished slot moves an already-
-            // updated slot into `j` without re-visiting it.
-            for j in (0..active_len).rev() {
-                let left = active_rem[j].checked_sub(d).expect("d is min of active_rem");
-                if left == 0 {
-                    out[active_idx[j]] = active_out[j];
-                    if let Some(idx) = pending.next() {
-                        active_buf[j] = init[idx];
-                        active_rem[j] = steps[idx];
-                        active_idx[j] = idx;
-                    } else {
-                        active_len = active_len.checked_sub(1).expect("j < active_len");
-                        active_buf[j] = active_buf[active_len];
-                        active_rem[j] = active_rem[active_len];
-                        active_idx[j] = active_idx[active_len];
+        // Build LPT (longest-processing-time-first) order directly into `stack_order`.
+        // When every step count in the wave fits in `1..=64` (covering W <= 64
+        // Winternitz chains such as BLINCS, WOTS+C, and U-PORS), a single-pass
+        // counting sort avoids `sort_unstable_by`'s indirect comparisons and
+        // branch/SIMD overhead (saving ~1.5 us per 24-chain wave on Apple M6).
+        let flush_wave = |wave_end: usize,
+                          wave_start: &mut usize,
+                          wave_len: &mut usize,
+                          wave_work: &mut u64,
+                          wave_max: &mut u32,
+                          counts: &mut [u8; COUNT_MAX + 1],
+                          stack_order: &mut [usize; STACK_QUEUE_CAP],
+                          out: &mut [[u8; CHAIN_OUT_LEN]]| {
+            let n = *wave_len;
+            if *wave_max as usize <= COUNT_MAX {
+                let mut pos = 0u8;
+                let mut s = *wave_max as usize;
+                while s >= 1 {
+                    let c = counts[s];
+                    counts[s] = pos;
+                    pos += c;
+                    s -= 1;
+                }
+                for (idx, &st) in steps[*wave_start..wave_end].iter().enumerate() {
+                    if st != 0 {
+                        let b = st as usize;
+                        let dst = usize::from(counts[b]);
+                        counts[b] += 1;
+                        stack_order[dst] = *wave_start + idx;
                     }
-                } else {
-                    active_buf[j][16..32].copy_from_slice(&active_out[j]);
-                    advance_step_in_slot(&mut active_buf[j], d);
-                    active_rem[j] = left;
+                }
+            } else {
+                let mut pos = 0usize;
+                for (idx, &st) in steps[*wave_start..wave_end].iter().enumerate() {
+                    if st != 0 {
+                        stack_order[pos] = *wave_start + idx;
+                        pos += 1;
+                    }
+                }
+                stack_order[..n].sort_unstable_by(|&a, &b| steps[b].cmp(&steps[a]));
+            }
+            run_wave(&stack_order[..n], *wave_work, out);
+            counts[..=(*wave_max as usize).min(COUNT_MAX)].fill(0);
+            *wave_start = wave_end;
+            *wave_len = 0;
+            *wave_work = 0;
+            *wave_max = 0;
+        };
+
+        for (i, &st) in steps.iter().enumerate() {
+            if st == 0 {
+                out[i].copy_from_slice(&init[i][16..32]);
+            } else {
+                if wave_len == 0 {
+                    wave_start = i;
+                }
+                wave_len += 1;
+                wave_work = wave_work.saturating_add(u64::from(st));
+                if st > wave_max {
+                    wave_max = st;
+                }
+                if (st as usize) <= COUNT_MAX {
+                    counts[st as usize] += 1;
+                }
+                if wave_len == STACK_QUEUE_CAP {
+                    flush_wave(i + 1, &mut wave_start, &mut wave_len, &mut wave_work, &mut wave_max, &mut counts, &mut stack_order, out);
                 }
             }
         }
-
-        for j in 0..active_len {
-            out[active_idx[j]] = hash_chain_serial_one(&active_buf[j], active_rem[j], key, flags, platform);
+        if wave_len > 0 {
+            flush_wave(steps.len(), &mut wave_start, &mut wave_len, &mut wave_work, &mut wave_max, &mut counts, &mut stack_order, out);
         }
-    };
-
-    // Build LPT (longest-processing-time-first) order directly into `stack_order`.
-    // When every step count in the wave fits in `1..=64` (covering W <= 64
-    // Winternitz chains such as BLINCS, WOTS+C, and U-PORS), a single-pass
-    // counting sort avoids `sort_unstable_by`'s indirect comparisons and
-    // branch/SIMD overhead (saving ~1.5 us per 24-chain wave on Apple M6).
-    let flush_wave = |wave_end: usize,
-                      wave_start: &mut usize,
-                      wave_len: &mut usize,
-                      wave_work: &mut u64,
-                      wave_max: &mut u32,
-                      counts: &mut [u8; COUNT_MAX + 1],
-                      stack_order: &mut [usize; STACK_QUEUE_CAP],
-                      out: &mut [[u8; CHAIN_OUT_LEN]]| {
-        let n = *wave_len;
-        if *wave_max as usize <= COUNT_MAX {
-            let mut pos = 0u8;
-            let mut s = *wave_max as usize;
-            while s >= 1 {
-                let c = counts[s];
-                counts[s] = pos;
-                pos += c;
-                s -= 1;
-            }
-            for (idx, &st) in steps[*wave_start..wave_end].iter().enumerate() {
-                if st != 0 {
-                    let b = st as usize;
-                    let dst = usize::from(counts[b]);
-                    counts[b] += 1;
-                    stack_order[dst] = *wave_start + idx;
-                }
-            }
-        } else {
-            let mut pos = 0usize;
-            for (idx, &st) in steps[*wave_start..wave_end].iter().enumerate() {
-                if st != 0 {
-                    stack_order[pos] = *wave_start + idx;
-                    pos += 1;
-                }
-            }
-            stack_order[..n].sort_unstable_by(|&a, &b| steps[b].cmp(&steps[a]));
-        }
-        run_wave(&stack_order[..n], *wave_work, out);
-        counts[..=(*wave_max as usize).min(COUNT_MAX)].fill(0);
-        *wave_start = wave_end;
-        *wave_len = 0;
-        *wave_work = 0;
-        *wave_max = 0;
-    };
-
-    for (i, &st) in steps.iter().enumerate() {
-        if st == 0 {
-            out[i].copy_from_slice(&init[i][16..32]);
-        } else {
-            if wave_len == 0 {
-                wave_start = i;
-            }
-            wave_len += 1;
-            wave_work = wave_work.saturating_add(u64::from(st));
-            if st > wave_max {
-                wave_max = st;
-            }
-            if (st as usize) <= COUNT_MAX {
-                counts[st as usize] += 1;
-            }
-            if wave_len == STACK_QUEUE_CAP {
-                flush_wave(i + 1, &mut wave_start, &mut wave_len, &mut wave_work, &mut wave_max, &mut counts, &mut stack_order, out);
-            }
-        }
-    }
-    if wave_len > 0 {
-        flush_wave(steps.len(), &mut wave_start, &mut wave_len, &mut wave_work, &mut wave_max, &mut counts, &mut stack_order, out);
     }
 }
 
@@ -565,18 +504,11 @@ mod tests {
     }
 
     #[test]
-    fn varlen_sme2_threshold_and_lane_width_boundaries() {
+    fn varlen_sme2_threshold_and_sse41_serial_boundaries() {
         #[cfg(target_arch = "x86_64")]
         {
-            if let Some(p) = Platform::avx512() {
-                assert_eq!(varlen_lane_width(p, 18, 1152), 16);
-            }
-            if let Some(p) = Platform::avx2() {
-                assert_eq!(varlen_lane_width(p, 18, 1152), 8);
-            }
             let sse = Platform::sse41().expect("SSE4.1 platform");
-            assert_eq!(varlen_lane_width(sse, 18, 1152), 1);
-            // Also verify SSE4.1 serial fallback produces exact digests for fixed & varlen.
+            // Verify SSE4.1 serial fallback produces exact digests for fixed & varlen.
             crate::initialize();
             let init = make_init(5);
             let mut out = [[0u8; CHAIN_OUT_LEN]; 5];
@@ -590,9 +522,7 @@ mod tests {
         }
         #[cfg(target_arch = "aarch64")]
         {
-            assert_eq!(varlen_lane_width(Platform::neon().expect("NEON platform"), 18, 1152), 11);
             if let Some(sme2) = Platform::sme2() {
-                assert_eq!(varlen_lane_width(sme2, 18, 1152), 11);
                 assert!(!arch::fixed_use_sme2(sme2, 11, 63));
                 assert!(!arch::fixed_use_sme2(sme2, 12, 1));
                 assert!(!arch::fixed_use_sme2(sme2, 24, 1));
@@ -610,6 +540,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn chain_simd_dispatch_thresholds_hit_expected_kernels() {
         crate::initialize();

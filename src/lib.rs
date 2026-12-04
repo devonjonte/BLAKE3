@@ -254,9 +254,6 @@ mod ffi_output;
 #[cfg(target_arch = "aarch64")]
 #[path = "ffi_output_aarch64.rs"]
 mod ffi_output;
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-#[path = "ffi_output_serial.rs"]
-mod ffi_output;
 mod ffi_packed;
 mod ffi_pairs;
 #[cfg(target_arch = "aarch64")]

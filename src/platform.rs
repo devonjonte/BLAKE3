@@ -3,13 +3,16 @@ use crate::{BLOCK_LEN, CHUNK_LEN, CVWords, IncrementCounter};
 // The most chunks one call hashes: AVX-512's 32 on x86-64, SME2's 128 on
 // AArch64. Every platform hashes at least four, so the walk's arrays
 // (src/tree.rs) hold two values or more.
-#[cfg(target_arch = "x86_64")]
-pub(crate) const MAX_SIMD_DEGREE: usize = 32;
 #[cfg(target_arch = "aarch64")]
 // See sme2::DEGREE.
 pub(crate) const MAX_SIMD_DEGREE: usize = crate::sme2::DEGREE;
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(not(target_arch = "aarch64"))]
 pub(crate) const MAX_SIMD_DEGREE: usize = 32;
+
+const fn checked_degree(d: usize) -> usize {
+    assert!(d >= 2 && d <= MAX_SIMD_DEGREE && d.is_power_of_two());
+    d
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -365,44 +368,25 @@ impl Platform {
     }
 
     pub fn simd_degree(&self) -> usize {
-        #[cfg(target_arch = "x86_64")]
-        const SSE41_DEGREE: usize = 4;
-        #[cfg(target_arch = "x86_64")]
-        const AVX2_DEGREE: usize = 8;
-        #[cfg(target_arch = "x86_64")]
-        const AVX512_DEGREE: usize = 32;
-        #[cfg(target_arch = "aarch64")]
-        const NEON_DEGREE: usize = 16;
-        #[cfg(target_arch = "x86_64")]
-        const {
-            assert!(SSE41_DEGREE >= 2 && SSE41_DEGREE <= MAX_SIMD_DEGREE && SSE41_DEGREE.is_power_of_two());
-            assert!(AVX2_DEGREE >= 2 && AVX2_DEGREE <= MAX_SIMD_DEGREE && AVX2_DEGREE.is_power_of_two());
-            assert!(AVX512_DEGREE >= 2 && AVX512_DEGREE <= MAX_SIMD_DEGREE && AVX512_DEGREE.is_power_of_two());
-        }
-        #[cfg(target_arch = "aarch64")]
-        const {
-            assert!(NEON_DEGREE >= 2 && NEON_DEGREE <= MAX_SIMD_DEGREE && NEON_DEGREE.is_power_of_two());
-            assert!(crate::sme2::DEGREE >= 2 && crate::sme2::DEGREE <= MAX_SIMD_DEGREE && crate::sme2::DEGREE.is_power_of_two());
-        }
         match self {
             #[cfg(target_arch = "x86_64")]
-            Platform::SSE41 => SSE41_DEGREE,
+            Platform::SSE41 => const { checked_degree(4) },
             #[cfg(target_arch = "x86_64")]
-            Platform::AVX2 => AVX2_DEGREE,
+            Platform::AVX2 => const { checked_degree(8) },
             #[cfg(target_arch = "x86_64")]
-            Platform::AVX512 => AVX512_DEGREE,
+            Platform::AVX512 => const { checked_degree(32) },
             // Sixteen chunks per call reach the k10 kernel (see
             // neon_hybrid), in both its families.
             #[cfg(target_arch = "aarch64")]
-            Platform::NEON => NEON_DEGREE,
+            Platform::NEON => const { checked_degree(16) },
             #[cfg(target_arch = "aarch64")]
-            Platform::SME2 => crate::sme2::DEGREE,
+            Platform::SME2 => const { checked_degree(crate::sme2::DEGREE) },
             // Batch width per call (the serial scalar kernel loops over
             // them); the tree walk requires a degree of at least 2.
             #[cfg(target_arch = "riscv64")]
-            Platform::RISCV => 4,
+            Platform::RISCV => const { checked_degree(4) },
             #[cfg(target_arch = "arm")]
-            Platform::CortexM => 4,
+            Platform::CortexM => const { checked_degree(4) },
         }
     }
 

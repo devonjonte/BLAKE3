@@ -10,21 +10,50 @@ use crate::{CVWords, platform::Platform};
 /// for an 8-lane padded AVX2 burst).
 pub(super) const PAD_SIMD_MIN: usize = 2;
 
+/// Shared AVX-512/AVX2 single-entry varlen call (`order == null` runs the
+/// in-assembly counting sort and `st == 0` copy over `0..n`; non-null `order`
+/// runs the LPT-ordered wave of `n` distinct indices `< init.len()`).
+///
+/// # Safety
+/// Caller must verify `platform` is `AVX512` or `AVX2`, `init.len() == steps.len() == out.len()`,
+/// `PAD_SIMD_MIN <= n <= STACK_QUEUE_CAP <= 128`, and either `order` is null with
+/// `n == init.len()` and every `steps[i] <= 64`, or `order` points to `n` distinct
+/// indices `< init.len()` with `steps[idx] > 0`.
 #[inline]
-pub(super) fn varlen_lane_width(platform: Platform, active_count: usize, total_work: u64) -> usize {
-    let _ = (active_count, total_work);
-    match platform {
-        Platform::AVX512 { .. } => 16,
-        Platform::AVX2 { .. } => 8,
-        Platform::SSE41 { .. } => 1,
+unsafe fn call_varlen_x86(
+    init: &[[u8; CHAIN_IN_LEN]],
+    steps: &[u32],
+    order: *const usize,
+    n: usize,
+    key: &CVWords,
+    rflags: u32,
+    out: &mut [[u8; CHAIN_OUT_LEN]],
+    platform: Platform,
+) -> bool {
+    const _: () = assert!(STACK_QUEUE_CAP <= 128);
+    const _: () = assert!(core::mem::size_of::<usize>() == 8);
+    let Ok(n_u32) = u32::try_from(n) else {
+        return false;
+    };
+    let n_and_flags = u64::from(n_u32) | (u64::from(rflags) << 32);
+    let kernel = if matches!(platform, Platform::AVX512 { .. }) {
+        ffi_x86::blake3_servil_avx512_chain32_varlen_trunc16
+    } else {
+        ffi_x86::blake3_servil_avx2_chain32_varlen_trunc16
+    };
+    crate::ran_kernel(kernel as *const ());
+    // Sound: caller established the AVX-512/AVX2 platform, equal slice lengths,
+    // `n <= u32::MAX`, `usize` is 64-bit, `key` holds 8 `u32` words, and `order`
+    // satisfies either the null-slice or distinct-wave-indices contract.
+    unsafe {
+        kernel(init.as_ptr().cast(), steps.as_ptr(), order, n_and_flags, key.as_ptr(), out.as_mut_ptr().cast());
     }
+    true
 }
 
 /// Fast-path whole-slice varlen entry for waves with `<= 128` chains and
 /// every `steps[i] <= 64` (covering BLINCS-q40 Verify 24, Active-Sign 120,
-/// WOTS+C 21, and U-PORS 27). Copies `st == 0` slots and counting-sorts
-/// nonzero chains into LPT order inside one assembly call with zero
-/// re-transposes and inline lone-outlier scalar draining.
+/// WOTS+C 21, and U-PORS 27).
 ///
 /// # Safety
 /// Caller must ensure `init.len() == steps.len() == out.len()`.
@@ -37,8 +66,6 @@ pub(super) unsafe fn try_hash_chains_varlen_slice(
     out: &mut [[u8; CHAIN_OUT_LEN]],
     platform: Platform,
 ) -> bool {
-    const _: () = assert!(STACK_QUEUE_CAP <= 128);
-    const _: () = assert!(core::mem::size_of::<usize>() == 8);
     if !matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. })
         || init.len() != steps.len()
         || init.len() != out.len()
@@ -59,24 +86,9 @@ pub(super) unsafe fn try_hash_chains_varlen_slice(
     if nz < PAD_SIMD_MIN {
         return false;
     }
-    let Ok(n) = u32::try_from(init.len()) else {
-        return false;
-    };
-    let n_and_flags = u64::from(n) | (u64::from(rflags) << 32);
-    let kernel = if matches!(platform, Platform::AVX512 { .. }) {
-        ffi_x86::blake3_servil_avx512_chain32_varlen_trunc16
-    } else {
-        ffi_x86::blake3_servil_avx2_chain32_varlen_trunc16
-    };
-    crate::ran_kernel(kernel as *const ());
-    // Sound: `platform` verified AVX-512F+VL (or AVX2), `init.len() == steps.len() == out.len()`,
-    // `PAD_SIMD_MIN <= init.len() <= STACK_QUEUE_CAP <= 128`, every `steps[i] <= 64`, `key` holds
-    // 8 `u32` words, and passing `order == null` runs the in-assembly counting sort and `st == 0`
-    // copies over `0..init.len()`.
-    unsafe {
-        kernel(init.as_ptr().cast(), steps.as_ptr(), core::ptr::null(), n_and_flags, key.as_ptr(), out.as_mut_ptr().cast());
-    }
-    true
+    // Sound: platform, equal lengths, `PAD_SIMD_MIN <= init.len() <= STACK_QUEUE_CAP`,
+    // and `steps[i] <= 64` are verified above for the null-`order` whole-slice contract.
+    unsafe { call_varlen_x86(init, steps, core::ptr::null(), init.len(), key, rflags, out, platform) }
 }
 
 /// Evaluate an entire LPT-ordered wave directly against caller slices (`init`,
@@ -97,7 +109,6 @@ pub(super) unsafe fn try_hash_chains_varlen_wave(
     out: &mut [[u8; CHAIN_OUT_LEN]],
     platform: Platform,
 ) -> bool {
-    const _: () = assert!(core::mem::size_of::<usize>() == 8);
     if !matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. })
         || init.len() != steps.len()
         || init.len() != out.len()
@@ -106,23 +117,9 @@ pub(super) unsafe fn try_hash_chains_varlen_wave(
     {
         return false;
     }
-    let Ok(n) = u32::try_from(order.len()) else {
-        return false;
-    };
-    let n_and_flags = u64::from(n) | (u64::from(rflags) << 32);
-    let kernel = if matches!(platform, Platform::AVX512 { .. }) {
-        ffi_x86::blake3_servil_avx512_chain32_varlen_trunc16
-    } else {
-        ffi_x86::blake3_servil_avx2_chain32_varlen_trunc16
-    };
-    crate::ran_kernel(kernel as *const ());
-    // Sound: `platform` verified AVX-512F+VL (or AVX2), `init.len() == steps.len() == out.len()`,
-    // every `idx` in `order` is distinct and `< init.len()` with `steps[idx] > 0`, `usize` is
-    // 64-bit, `order.len() <= u32::MAX`, and `key` holds 8 `u32` words.
-    unsafe {
-        kernel(init.as_ptr().cast(), steps.as_ptr(), order.as_ptr(), n_and_flags, key.as_ptr(), out.as_mut_ptr().cast());
-    }
-    true
+    // Sound: platform, equal lengths, and `PAD_SIMD_MIN <= order.len() <= STACK_QUEUE_CAP`
+    // are verified above; caller guarantees distinct in-bounds `order` indices with `steps > 0`.
+    unsafe { call_varlen_x86(init, steps, order.as_ptr(), order.len(), key, rflags, out, platform) }
 }
 
 pub(super) fn hash_chain_groups(

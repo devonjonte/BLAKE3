@@ -13,6 +13,51 @@
 
 use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, CVWords, OUT_LEN, ROOT, platform::Platform};
 
+/// Declare a 3- or 4-tier zero-word-pruned counter/find `extern "C"` family
+/// and its matching `#[inline]` `blen_u8` selector together, eliminating
+/// duplicated signatures and tier ladders across x86-64 and AArch64 backends.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+macro_rules! declare_counter_tier {
+    (
+        $selector:ident ($($arg:ident : $ty:ty),+ $(,)?) $(-> $ret:ty)?;
+        $w4:ident, $w9:ident, $w13:ident, $w16:ident $(,)?
+    ) => {
+        unsafe extern "C" {
+            pub fn $w4($($arg: $ty),+) $(-> $ret)?;
+            pub fn $w9($($arg: $ty),+) $(-> $ret)?;
+            pub fn $w13($($arg: $ty),+) $(-> $ret)?;
+            pub fn $w16($($arg: $ty),+) $(-> $ret)?;
+        }
+        #[inline]
+        pub fn $selector(blen_u8: u8) -> unsafe extern "C" fn($($ty),+) $(-> $ret)? {
+            match blen_u8 {
+                ..=16 => $w4,
+                ..=36 => $w9,
+                ..=52 => $w13,
+                _ => $w16,
+            }
+        }
+    };
+    (
+        $selector:ident ($($arg:ident : $ty:ty),+ $(,)?) $(-> $ret:ty)?;
+        $w4:ident, $w9:ident, $w16:ident $(,)?
+    ) => {
+        unsafe extern "C" {
+            pub fn $w4($($arg: $ty),+) $(-> $ret)?;
+            pub fn $w9($($arg: $ty),+) $(-> $ret)?;
+            pub fn $w16($($arg: $ty),+) $(-> $ret)?;
+        }
+        #[inline]
+        pub fn $selector(blen_u8: u8) -> unsafe extern "C" fn($($ty),+) $(-> $ret)? {
+            match blen_u8 {
+                ..=16 => $w4,
+                ..=36 => $w9,
+                _ => $w16,
+            }
+        }
+    };
+}
+
 #[cfg(target_arch = "aarch64")]
 #[path = "ffi_counter_aarch64.rs"]
 mod arch;
