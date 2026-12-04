@@ -648,6 +648,18 @@ mod tests {
                 hash_chains_32_trunc16_on(&init[..32], 2, &crate::IV, 0, &mut out[..32], platform);
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32)), "32 chains must run 32-lane AVX-512");
                 assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512)));
+                // Wide AVX-512 (Zen 5) uses 32-lane double-pumped varlen for nz > 16; narrow stays on 16-lane.
+                let avx512_x32_varlen = entries_avx512()[6].1 as usize;
+                let init36 = make_init(36);
+                let steps36: [u32; 36] = core::array::from_fn(|i| ((i % 7) + 1) as u32);
+                let mut out36 = [[0u8; 16]; 36];
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_32_trunc16_on(&init36, &steps36, &crate::IV, 0, &mut out36, platform);
+                let want_big_varlen = if crate::platform::wide_avx512() { avx512_x32_varlen } else { avx512_varlen };
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_big_varlen)), "36 varlen chains must dispatch to expected AVX-512 varlen kernel");
+                for i in 0..36 {
+                    assert_eq!(out36[i], official_chain(Mode::Plain, &init36[i], steps36[i]));
+                }
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -874,6 +886,20 @@ mod tests {
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 hash_chains_36_trunc20_on(&init[..32], 2, &crate::IV, 0, &mut out[..32], platform);
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32)), "32 chain36 must run AVX-512 x32");
+                let avx512_x32_varlen = entries_avx512()[7].1 as usize;
+                let init44 = make_init_n::<36>(44);
+                let steps44: [u32; 44] = core::array::from_fn(|i| ((i % 9) + 1) as u32);
+                let mut out44 = [[0u8; 20]; 44];
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_36_trunc20_on(&init44, &steps44, &crate::IV, 0, &mut out44, platform);
+                let want_big_varlen = if crate::platform::wide_avx512() { avx512_x32_varlen } else { avx512_varlen };
+                assert!(
+                    crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_big_varlen)),
+                    "44 varlen chain36 must dispatch to expected AVX-512 varlen kernel"
+                );
+                for i in 0..44 {
+                    assert_eq!(out44[i], official_chain_n::<36, 20>(Mode::Plain, &init44[i], steps44[i]));
+                }
             }
         }
         #[cfg(target_arch = "aarch64")]

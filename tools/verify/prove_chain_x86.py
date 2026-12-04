@@ -213,9 +213,28 @@ def main():
         ([1] * 128, True),
         ([0] + [1] * 129, False),
     ]
+    avx512_x32_scheds = [
+        ([], False),
+        ([], True),
+        ([0, 0, 0], True),
+        ([3], False),
+        ([0, 2, 0], True),
+        ([3, 1, 2], True),
+        ([2] * 16, True),
+        ([2] * 17, True),
+        ([3] * 16 + [2] * 16, True),
+        ([2] * 16 + [3] * 16, False),  # forces Group B to outlast Group A (chk_onlyB!)
+        ([4] + [2] * 15 + [1] * 19 + [0], True),  # 35 nz: refill -> Phase 2 -> lone scalar!
+        ([5, 3, 2] + [1] * 32, False),  # external order: 35 nz -> refill -> Phase 2 -> scalar!
+        ([64] + [1] * 126 + [0], True),
+        ([1] * 128, True),
+        ([0] + [1] * 129, False),
+    ]
     for name, ib, ob, clist in [
+        ("blake3_servil_avx512_chain32_x32_varlen_trunc16", 32, 16, avx512_x32_scheds),
         ("blake3_servil_avx512_chain32_varlen_trunc16", 32, 16, avx512_scheds),
         ("blake3_servil_avx2_chain32_varlen_trunc16", 32, 16, avx2_scheds),
+        ("blake3_servil_avx512_chain36_x32_varlen_trunc20", 36, 20, avx512_x32_scheds),
         ("blake3_servil_avx512_chain36_varlen_trunc20", 36, 20, avx512_scheds),
         ("blake3_servil_avx2_chain36_varlen_trunc20", 36, 20, avx2_scheds),
     ]:
