@@ -407,36 +407,49 @@ fn run_tests() {
         check(&pair20_out[i] == &hash(&msg).as_bytes()[..20], b"pairs20 mismatch\0");
     }
 
-    // chains + varlen chains
-    let mut chain_in = [[0u8; 32]; 5];
-    for (i, c) in chain_in.iter_mut().enumerate() {
-        c[0] = (i + 1) as u8;
-        c[12] = 0xfe;
-        c[13] = 0xff;
-        c[14] = 0xff;
-        c[15] = 0xff;
-        c[16] = (i * 17) as u8;
+    // chains + varlen chains (covers MVE 4-lane quads, padded 3-chain tails, 1..=2 scalar tails, and LPT-quad varlen)
+    let mut fixed32_in = [[0u8; 32]; 9];
+    let mut fixed36_in = [[0u8; 36]; 9];
+    for i in 0..9 {
+        fixed32_in[i][0] = (i + 1) as u8;
+        fixed32_in[i][12..16].copy_from_slice(&(0xFFFF_FFFEu32.wrapping_add(i as u32)).to_le_bytes());
+        fixed32_in[i][16] = (i * 19 + 3) as u8;
+        fixed32_in[i][31] = (i * 7 + 5) as u8;
+        fixed36_in[i][..32].copy_from_slice(&fixed32_in[i]);
+        fixed36_in[i][32..36].copy_from_slice(&(0x1234_5678u32.wrapping_add(i as u32)).to_le_bytes());
     }
-    let steps = [0u32, 3, 1, 5, 2];
-    let mut chain_out = [[0u8; 16]; 5];
-    tree.hash_chains_varlen_32_trunc16(&chain_in, &steps, &mut chain_out);
-    for i in 0..5 {
-        check(chain_out[i] == chain_ref::<32, 16>(&chain_in[i], steps[i]), b"varlen chain mismatch\0");
+    let mut fixed32_out = [[0u8; 16]; 9];
+    let mut fixed36_out = [[0u8; 20]; 9];
+    for &n in &[0usize, 1, 2, 3, 4, 5, 7, 8, 9] {
+        for &st in &[0u32, 1, 4] {
+            tree.hash_chains_32_trunc16(&fixed32_in[..n], st, &mut fixed32_out[..n]);
+            tree.hash_chains_36_trunc20(&fixed36_in[..n], st, &mut fixed36_out[..n]);
+            for i in 0..n {
+                check(fixed32_out[i] == chain_ref::<32, 16>(&fixed32_in[i], st), b"fixed chain32 mismatch\0");
+                check(fixed36_out[i] == chain_ref::<36, 20>(&fixed36_in[i], st), b"fixed chain36 mismatch\0");
+            }
+        }
     }
-    let mut chain36_in = [[0u8; 36]; 5];
-    for (i, c) in chain36_in.iter_mut().enumerate() {
-        c[0] = (i + 3) as u8;
-        c[12] = 0xfe;
-        c[13] = 0xff;
-        c[14] = 0xff;
-        c[15] = 0xff;
-        c[16] = (i * 23) as u8;
-        c[35] = (i * 11 + 5) as u8;
+    let var_steps = [0u32, 7, 1, 5, 2, 5, 0, 9, 4];
+    tree.hash_chains_varlen_32_trunc16(&fixed32_in, &var_steps, &mut fixed32_out);
+    tree.hash_chains_varlen_36_trunc20(&fixed36_in, &var_steps, &mut fixed36_out);
+    for i in 0..9 {
+        check(fixed32_out[i] == chain_ref::<32, 16>(&fixed32_in[i], var_steps[i]), b"varlen chain32 mismatch\0");
+        check(fixed36_out[i] == chain_ref::<36, 20>(&fixed36_in[i], var_steps[i]), b"varlen chain36 mismatch\0");
     }
-    let mut chain36_out = [[0u8; 20]; 5];
-    tree.hash_chains_varlen_36_trunc20(&chain36_in, &steps, &mut chain36_out);
-    for i in 0..5 {
-        check(chain36_out[i] == chain_ref::<36, 20>(&chain36_in[i], steps[i]), b"varlen chain36 mismatch\0");
+    // Exercise mid-stream wave flush (`66 > WAVE_CAP = 64`) in varlen MVE dispatch.
+    let mut wave_in = [[0u8; 32]; 66];
+    let mut wave_steps = [0u32; 66];
+    for i in 0..66 {
+        wave_in[i][0] = (i as u8).wrapping_mul(13);
+        wave_in[i][12..16].copy_from_slice(&(i as u32).to_le_bytes());
+        wave_in[i][16] = (i as u8).wrapping_mul(29);
+        wave_steps[i] = ((i % 4) + 1) as u32;
+    }
+    let mut wave_out = [[0u8; 16]; 66];
+    tree.hash_chains_varlen_32_trunc16(&wave_in, &wave_steps, &mut wave_out);
+    for i in 0..66 {
+        check(wave_out[i] == chain_ref::<32, 16>(&wave_in[i], wave_steps[i]), b"wave66 varlen chain32 mismatch\0");
     }
 
     // counter range + find

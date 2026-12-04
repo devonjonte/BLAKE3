@@ -334,6 +334,70 @@ def prove_chain(obj, name, active_words, out_words, steps_list=(1, 2, 3)):
     return len(code)
 
 
+def prove_chain_mve(obj, name, active_words, out_words, steps_list=(1, 2, 3)):
+    entry, code = _load_kernel(obj, name, mcpu="cortex-m55")
+    block_len = 4 * active_words
+    for steps in steps_list:
+        key_bytes = [BitVec(f"{name}_s{steps}_k{i}", 8) for i in range(32)]
+        msg_lanes = [[BitVec(f"{name}_s{steps}_m_l{l}_{i}", 8) for i in range(block_len)] for l in range(4)]
+        flags = BitVec(f"{name}_s{steps}_fl", 8)
+
+        # Transpose msg_lanes[lane][byte] into word-major msg4[word][lane] (16 * active_words bytes).
+        msg4_bytes = []
+        for w in range(active_words):
+            for l in range(4):
+                msg4_bytes.extend(msg_lanes[l][4 * w : 4 * w + 4])
+
+        regions = {
+            "key": Region("key", 32, False, lambda o, kb=key_bytes: kb[o], align=4),
+            "msg4": Region("msg4", 16 * active_words, True, lambda o, mb=msg4_bytes: mb[o], align=4),
+            "stack": Region("stack", STACK, True, None, align=8),
+            "return": Region("return", 0, False, None, align=4),
+        }
+        m = Machine(code, regions, allow_mve=True)
+        sp0, saved = _seed_abi(m, f"{name}_s{steps}")
+        saved_q = {}
+        for qi in range(4, 8):
+            lanes = [BitVec(f"{name}_s{steps}_q{qi}_{l}", 32) for l in range(4)]
+            m.set_q(f"q{qi}", lanes)
+            saved_q[f"q{qi}"] = lanes
+        for qi in range(0, 4):
+            m.set_q(f"q{qi}", [BitVec(f"{name}_s{steps}_init_q{qi}_{l}", 32) for l in range(4)])
+
+        m.r["r0"] = Ptr("key", 0)
+        m.r["r1"] = Ptr("msg4", 0)
+        m.r["r2"] = ZeroExt(24, flags)
+        m.r["r3"] = BitVecVal(steps, 32)
+
+        thumb.run(m, entry, limit=25000)
+        _check_abi(m, sp0, saved, f"{name} (steps={steps})")
+        for qname, orig_lanes in saved_q.items():
+            for l in range(4):
+                if not same(m.qreg(qname)[l], orig_lanes[l]):
+                    raise Unproved(f"callee-saved {qname}[{l}] changed in {name} (steps={steps})")
+
+        key_w = spec.words(key_bytes)
+        zero_tail = [BitVecVal(0, 32)] * (16 - active_words)
+        for l in range(4):
+            cur_w = list(spec.words(msg_lanes[l]))
+            for _ in range(steps):
+                out_w = spec.compress(
+                    key_w,
+                    cur_w + zero_tail,
+                    BitVecVal(0, 64),
+                    BitVecVal(block_len, 32),
+                    ZeroExt(24, flags),
+                )[:out_words]
+                cur_w[4:4 + out_words] = out_w
+                cur_w[3] = cur_w[3] + BitVecVal(1, 32)
+            for w in range(active_words):
+                off = 16 * w + 4 * l
+                got_w = spec.words([regions["msg4"].read_byte(off + b) for b in range(4)])[0]
+                if not same(got_w, cur_w[w]):
+                    raise Unproved(f"{name} (steps={steps}) lane {l} word {w} differs from BLAKE3 Lean specification")
+    return len(code)
+
+
 def main():
     t0 = time.time()
     obj_scalar = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_thumbv8m.S"), mcpu="cortex-m33")
@@ -360,7 +424,15 @@ def main():
 
     obj_mve = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_mve_thumbv8m.S"), mcpu="cortex-m55")
     n_mve = prove_compress4_mve(obj_mve)
-    print(f"prove_thumb: compress4_mve proved ({n_mve} instructions, 4 lanes, {time.time() - t5:.1f}s)")
+    t6 = time.time()
+    print(f"prove_thumb: compress4_mve proved ({n_mve} instructions, 4 lanes, {t6 - t5:.1f}s)")
+
+    n_mve32 = prove_chain_mve(obj_mve, "blake3_servil_chain32_trunc16_mve", active_words=8, out_words=4)
+    t7 = time.time()
+    print(f"prove_thumb: chain32_trunc16_mve proved ({n_mve32} instructions, 4 lanes, steps=1..3, {t7 - t6:.1f}s)")
+
+    n_mve36 = prove_chain_mve(obj_mve, "blake3_servil_chain36_trunc20_mve", active_words=9, out_words=5)
+    print(f"prove_thumb: chain36_trunc20_mve proved ({n_mve36} instructions, 4 lanes, steps=1..3, {time.time() - t7:.1f}s)")
 
 
 if __name__ == "__main__":

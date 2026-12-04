@@ -43,9 +43,10 @@ const PACKED_XOF40_BIT: u32 = 0x400;
 /// `20261128T034802Z-john-example-blincs586`) showed `+4.3..+8.5 ns` overhead
 /// on tails and `+384 B` on `many::hash_packed`'s common frame. When a prior
 /// group already ran (`done > 0`), at least 11 contiguous messages exist in
-/// place, so the tail re-runs the final 11 slots directly with zero scratch or
-/// copies; only a lone `8..=10` batch uses the out-of-line size-matched
-/// `neon_packed_tail::<N>` (`[[0u8; N]; 11]`) scratch.
+/// place, so the tail re-runs the final 11 slots directly (overlapping
+/// `11 - rem` already-computed slots) with zero scratch or copies; only a lone
+/// `8..=10` batch uses the out-of-line size-matched `neon_packed_tail::<N>`
+/// (`[[0u8; N]; 11]`) scratch.
 #[cfg(target_arch = "aarch64")]
 const NEON_PACKED_PAD_MIN: usize = 8;
 
@@ -95,7 +96,8 @@ unsafe fn call_neon_packed(
 
 /// Minimum x86-64 AVX-512 / AVX2 remainder padded directly into a packed SIMD
 /// kernel (`32`/`16`-lane AVX-512 or `8`-lane AVX2) rather than falling back to
-/// `hash_packed_expand` (`Block::ZERO` + `output8`/`output16` descriptors).
+/// `hash_packed_expand` (`Block::ZERO` + `output8`/`output16` descriptors;
+/// measured on EPYC 9255 / Ice Lake / Zen 3 at `-22%..-56%` faster).
 #[cfg(target_arch = "x86_64")]
 const X86_PACKED_PAD_MIN: usize = 3;
 /// Minimum remainder for zero-copy in-place overlapping 8-lane AVX2 tail when
@@ -637,7 +639,7 @@ mod tests {
                 let p2 = avx2_entries[idx].1 as usize;
                 let p512 = avx512_entries[idx].1 as usize;
                 let p512_x32 = avx512_entries[idx + 4].1 as usize;
-                for count in [1usize, 2, 3, 7, 8, 9, 10, 15, 16, 17, 18, 19, 24, 25, 31, 32, 33, 49, 50] {
+                for count in 1usize..=64 {
                     let mut input = std::vec![0u8; count * len];
                     for (i, b) in input.iter_mut().enumerate() {
                         *b = ((i.wrapping_mul(37) ^ len.wrapping_mul(11) ^ 0x5c) & 0xff) as u8;

@@ -16,10 +16,12 @@ const NEON_PAIRS_PAD_MIN: usize = 8;
 #[cfg(target_arch = "aarch64")]
 const NEON_PAIRS_OVERLAP_MIN: usize = 7;
 /// Minimum pairs remainder padded into 8-lane AVX2 on x86-64 (`N = 1..=2`
-/// stay serial for lone batches on AVX2 and `!wide` AVX-512).
+/// stay serial for lone batches on AVX2 and `!wide` AVX-512; measured on EPYC
+/// 9255 / Ice Lake / Zen 3 at `-22%..-56%` faster for `3..=7` pairs).
 #[cfg(target_arch = "x86_64")]
 const X86_PAIRS_PAD_MIN: usize = 3;
-/// Minimum pairs remainder padded into 16-lane AVX-512 on wide AVX-512 (Zen 5).
+/// Minimum pairs remainder padded into 16-lane AVX-512 on wide AVX-512 (Zen 5:
+/// measured `-41.7%` faster at `N = 2`, `102.6 ns` vs `176.0 ns`).
 #[cfg(target_arch = "x86_64")]
 const X86_PAIRS_PAD_MIN_WIDE: usize = 2;
 /// Minimum pairs remainder for zero-copy overlapping 8-lane AVX2 tail when `done > 0`.
@@ -722,7 +724,7 @@ mod tests {
         let p512 = k512 as *const () as usize;
         let p512_x32 = k512_x32 as *const () as usize;
         let key_bytes = [0x6bu8; 32];
-        let counts = [1usize, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 22, 24, 31, 32, 33, 49, 50];
+        let counts: std::vec::Vec<usize> = (1usize..=64).collect();
 
         let mut cases: std::vec::Vec<(Platform, bool)> = std::vec::Vec::new();
         if let Some(p) = Platform::avx512() {

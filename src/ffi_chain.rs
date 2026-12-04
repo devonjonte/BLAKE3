@@ -138,7 +138,17 @@ fn hash_chains_on<const IN: usize, const OUT: usize>(init: &[[u8; IN]], steps: u
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     let done = arch::hash_chain_groups::<IN, OUT>(init, steps, key, root_flags_u32(flags), out, platform);
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+    let done = if matches!(platform, Platform::CortexM) {
+        if let Some(nz_steps) = core::num::NonZeroU32::new(steps) {
+            crate::cortex_m::hash_chains_fixed_mve::<IN, OUT>(init, nz_steps, key, flags + ROOT_BLOCK_FLAGS, out)
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", all(target_arch = "arm", blake3_cortex_m_mve))))]
     let done = 0;
 
     for (src, dst) in init[done..].iter().zip(out[done..].iter_mut()) {
@@ -177,6 +187,11 @@ fn hash_chains_varlen_on<const IN: usize, const OUT: usize>(
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
+        #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+        if matches!(platform, Platform::CortexM) {
+            crate::cortex_m::hash_chains_varlen_mve::<IN, OUT>(init, steps, key, flags + ROOT_BLOCK_FLAGS, out);
+            return;
+        }
         hash_chains_varlen_serial(init, steps, key, flags, out, platform);
     }
 

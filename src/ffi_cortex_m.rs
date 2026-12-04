@@ -21,24 +21,18 @@ mod asm {
         pub fn blake3_servil_chain36_trunc20_thumbv8m(key: *const u32, msg9: *mut u32, root_flags: u32, steps: u32);
         #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
+        #[cfg(blake3_cortex_m_mve)]
+        pub fn blake3_servil_chain32_trunc16_mve(key: *const u32, msg4: *mut u32, root_flags: u32, steps: u32);
+        #[cfg(blake3_cortex_m_mve)]
+        pub fn blake3_servil_chain36_trunc20_mve(key: *const u32, msg4: *mut u32, root_flags: u32, steps: u32);
     }
 }
 
-/// Advance a single 32-byte (`IN == 32, OUT == 16`) or 36-byte (`IN == 36, OUT == 20`)
-/// BLINCS WOTS chain for `steps >= 1` iterations inside a single Thumb-2 loop
-/// (`c/blake3_chain_thumbv8m.S`), preserving `CCR.UNALIGN_TRP = 1` safety on
-/// arbitrarily aligned `init` slices.
-///
-/// Verification & stack boundary: `prove_thumb.py` Z3-proves the assembly
-/// kernels against BLAKE3's Lean spec for `steps in {1, 2, 3}` (generalization
-/// to `steps >= 4` relies on the loop reloading every working register each
-/// iteration and is cross-checked on QEMU up to `steps = 255` with `u32::MAX`
-/// wraparound). Like the x86-64 and AArch64 chain kernels, neither the Rust
-/// wrapper nor the Thumb-2 frame zeroizes stack temporaries on return.
-pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [u8; OUT] {
-    const {
-        assert!((IN == 32 && OUT == 16) || (IN == 36 && OUT == 20));
-    }
+/// Read `IN / 4` little-endian `u32` words from an arbitrarily aligned `init`
+/// slice into `[u32; 9]` without ever triggering an unaligned word load under
+/// `CCR.UNALIGN_TRP = 1`.
+#[inline]
+fn read_chain_words<const IN: usize>(init: &[u8; IN]) -> [u32; 9] {
     let mut msg = [0u32; 9];
     let words = IN / 4;
     if (init.as_ptr() as usize) & 3 == 0 {
@@ -60,6 +54,25 @@ pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN],
             *dst = u32::from_le_bytes([b0, b1, b2, b3]);
         }
     }
+    msg
+}
+
+/// Advance a single 32-byte (`IN == 32, OUT == 16`) or 36-byte (`IN == 36, OUT == 20`)
+/// BLINCS WOTS chain for `steps >= 1` iterations inside a single Thumb-2 loop
+/// (`c/blake3_chain_thumbv8m.S`), preserving `CCR.UNALIGN_TRP = 1` safety on
+/// arbitrarily aligned `init` slices.
+///
+/// Verification & stack boundary: `prove_thumb.py` Z3-proves the assembly
+/// kernels against BLAKE3's Lean spec for `steps in {1, 2, 3}` (generalization
+/// to `steps >= 4` relies on the loop reloading every working register each
+/// iteration and is cross-checked on QEMU up to `steps = 255` with `u32::MAX`
+/// wraparound). Like the x86-64 and AArch64 chain kernels, neither the Rust
+/// wrapper nor the Thumb-2 frame zeroizes stack temporaries on return.
+pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [u8; OUT] {
+    const {
+        assert!((IN == 32 && OUT == 16) || (IN == 36 && OUT == 20));
+    }
+    let mut msg = read_chain_words(init);
     // Sound: `key` holds 8 readable aligned u32 words, `msg` holds 9 readable/writable
     // aligned u32 words, and `steps` is `NonZeroU32` (`>= 1`). Kernel ABI and
     // functional correctness are Z3-proved for steps in {1, 2, 3} and cross-checked
@@ -76,6 +89,143 @@ pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN],
         out[4 * i..4 * i + 4].copy_from_slice(&msg[4 + i].to_le_bytes());
     }
     out
+}
+
+/// Advance 4 independent 32-byte (`IN == 32, OUT == 16`) or 36-byte
+/// (`IN == 36, OUT == 20`) WOTS chains in parallel using the Z3-proved 4-lane
+/// Helium MVE in-loop kernel (`c/blake3_mve_thumbv8m.S`).
+#[cfg(blake3_cortex_m_mve)]
+fn hash_chains_4_mve<const IN: usize, const OUT: usize>(inits: [&[u8; IN]; 4], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [[u8; OUT]; 4] {
+    const {
+        assert!((IN == 32 && OUT == 16) || (IN == 36 && OUT == 20));
+    }
+    let words = IN / 4;
+    let out_words = OUT / 4;
+    let mut msg4 = [[0u32; 4]; 9];
+    for (lane, init) in inits.iter().enumerate() {
+        let w = read_chain_words(init);
+        for wi in 0..words {
+            msg4[wi][lane] = w[wi];
+        }
+    }
+    // Sound: `key` holds 8 readable aligned u32 words, `msg4` holds `9 * 4`
+    // aligned readable/writable u32 words (144 B >= both 128 B and 144 B), and
+    // `steps` is `NonZeroU32` (`>= 1`). Both 4-lane MVE kernels are Z3-proved
+    // for `steps in {1, 2, 3}` by `prove_thumb.py` (with loop-body register
+    // independence) and cross-checked on QEMU Cortex-M55 through `steps = 16`.
+    unsafe {
+        if IN == 32 {
+            asm::blake3_servil_chain32_trunc16_mve(key.as_ptr(), msg4.as_mut_ptr().cast::<u32>(), u32::from(root_flags), steps.get());
+        } else {
+            asm::blake3_servil_chain36_trunc20_mve(key.as_ptr(), msg4.as_mut_ptr().cast::<u32>(), u32::from(root_flags), steps.get());
+        }
+    }
+    let mut out = [[0u8; OUT]; 4];
+    for lane in 0..4 {
+        for wi in 0..out_words {
+            out[lane][4 * wi..4 * wi + 4].copy_from_slice(&msg4[4 + wi][lane].to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Evaluate `init.len()` fixed-step chains on Cortex-M55/M85 Helium MVE:
+/// full 4-lane quads and 3-chain tails run on the 4-lane MVE kernel (`~348`
+/// insns/step/lane), while 1..=2-chain tails stay on the scalar Thumb-2 loop.
+#[cfg(blake3_cortex_m_mve)]
+pub(crate) fn hash_chains_fixed_mve<const IN: usize, const OUT: usize>(
+    init: &[[u8; IN]],
+    steps: NonZeroU32,
+    key: &CVWords,
+    root_flags: u8,
+    out: &mut [[u8; OUT]],
+) -> usize {
+    let mut done = 0usize;
+    while init.len() - done >= 4 {
+        let res = hash_chains_4_mve::<IN, OUT>([&init[done], &init[done + 1], &init[done + 2], &init[done + 3]], steps, key, root_flags);
+        out[done..done + 4].copy_from_slice(&res);
+        done += 4;
+    }
+    if init.len() - done == 3 {
+        let res = hash_chains_4_mve::<IN, OUT>([&init[done], &init[done + 1], &init[done + 2], &init[done + 2]], steps, key, root_flags);
+        out[done..done + 3].copy_from_slice(&res[..3]);
+        done += 3;
+    }
+    done
+}
+
+/// Evaluate variable-step chains on Cortex-M55/M85 Helium MVE via zero-alloc
+/// LPT-quad scheduling: within each descending-sorted wave (up to 64 nonzero
+/// chains), every quad advances its shared prefix `min_s = steps[q[3]]` in
+/// parallel on the 4-lane MVE kernel and finishes only the small residual
+/// `steps[q[k]] - min_s` on the scalar Thumb-2 chain loop.
+#[cfg(blake3_cortex_m_mve)]
+pub(crate) fn hash_chains_varlen_mve<const IN: usize, const OUT: usize>(
+    init: &[[u8; IN]],
+    steps: &[u32],
+    key: &CVWords,
+    root_flags: u8,
+    out: &mut [[u8; OUT]],
+) {
+    const WAVE_CAP: usize = 64;
+    let mut wave = [0usize; WAVE_CAP];
+    let mut wlen = 0usize;
+
+    let flush = |idxs: &mut [usize], out: &mut [[u8; OUT]]| {
+        // Insertion sort descending by step count (tiny `<= 64`, zero alloc).
+        for i in 1..idxs.len() {
+            let cur = idxs[i];
+            let cur_s = steps[cur];
+            let mut j = i;
+            while j > 0 && steps[idxs[j - 1]] < cur_s {
+                idxs[j] = idxs[j - 1];
+                j -= 1;
+            }
+            idxs[j] = cur;
+        }
+        let mut pos = 0usize;
+        while idxs.len() - pos >= 4 {
+            let q = [idxs[pos], idxs[pos + 1], idxs[pos + 2], idxs[pos + 3]];
+            let min_s = steps[q[3]];
+            if let Some(nz_min) = NonZeroU32::new(min_s) {
+                let mid = hash_chains_4_mve::<IN, OUT>([&init[q[0]], &init[q[1]], &init[q[2]], &init[q[3]]], nz_min, key, root_flags);
+                for (lane, &idx) in q.iter().enumerate() {
+                    let rem = steps[idx] - min_s;
+                    if let Some(nz_rem) = NonZeroU32::new(rem) {
+                        let mut next_in = init[idx];
+                        let st0 = u32::from_le_bytes([next_in[12], next_in[13], next_in[14], next_in[15]]);
+                        next_in[12..16].copy_from_slice(&st0.wrapping_add(min_s).to_le_bytes());
+                        next_in[16..IN].copy_from_slice(&mid[lane]);
+                        out[idx] = hash_chain_one::<IN, OUT>(&next_in, nz_rem, key, root_flags);
+                    } else {
+                        out[idx] = mid[lane];
+                    }
+                }
+            }
+            pos += 4;
+        }
+        for &idx in &idxs[pos..] {
+            if let Some(nz) = NonZeroU32::new(steps[idx]) {
+                out[idx] = hash_chain_one::<IN, OUT>(&init[idx], nz, key, root_flags);
+            }
+        }
+    };
+
+    for (i, &st) in steps.iter().enumerate() {
+        if st == 0 {
+            out[i].copy_from_slice(&init[i][16..IN]);
+        } else {
+            wave[wlen] = i;
+            wlen += 1;
+            if wlen == WAVE_CAP {
+                flush(&mut wave[..wlen], out);
+                wlen = 0;
+            }
+        }
+    }
+    if wlen > 0 {
+        flush(&mut wave[..wlen], out);
+    }
 }
 
 /// Obtain a strictly 4-byte-aligned 16-word view of `block`: zero-copy when
