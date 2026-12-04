@@ -48,6 +48,12 @@ const PACKED_XOF40_BIT: u32 = 0x400;
 /// `neon_packed_tail::<N>` (`[[0u8; N]; 11]`) scratch.
 #[cfg(target_arch = "aarch64")]
 const NEON_PACKED_PAD_MIN: usize = 8;
+/// Minimum remainder for zero-copy in-place overlapping 11-lane NEON tail on
+/// truncated/XOF packed calls (`OUT != 32`) when `done > 0` (avoids
+/// `hash_packed_expand_trunc`'s 1.5 KiB stack zeroing and double copies on
+/// BLINCS `N = 15, 17, 18` batches).
+#[cfg(target_arch = "aarch64")]
+const NEON_PACKED_OVERLAP_TRUNC_MIN: usize = 4;
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
@@ -94,13 +100,26 @@ unsafe fn call_neon_packed(
 }
 
 /// Minimum x86-64 AVX-512 / AVX2 remainder padded directly into a packed SIMD
-/// kernel (`16`-lane AVX-512 or `8`-lane AVX2) rather than falling back to
+/// kernel (`32`/`16`-lane AVX-512 or `8`-lane AVX2) rather than falling back to
 /// `hash_packed_expand` (`Block::ZERO` + `output8`/`output16` descriptors).
-/// Measured across EPYC 9255 (Zen 5), Xeon Ice Lake, and Zen 3: `N = 1..=2`
-/// are fastest serially, while `N = 3..=15` win -22%..-56% via padded packed
-/// SIMD (and zero-copy overlapping tails when `done > 0`).
 #[cfg(target_arch = "x86_64")]
 const X86_PACKED_PAD_MIN: usize = 3;
+/// Minimum remainder for zero-copy in-place overlapping 8-lane AVX2 tail when
+/// `done > 0` (beats 2 serial calls on Zen 3 for `N = 18 = 16 + 2`).
+#[cfg(target_arch = "x86_64")]
+const X86_PACKED_OVERLAP_MIN: usize = 2;
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn avx512_packed_x32_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8) {
+    match len {
+        16 => ffi_x86::blake3_servil_avx512_packed16_x32,
+        32 => ffi_x86::blake3_servil_avx512_packed32_x32,
+        48 => ffi_x86::blake3_servil_avx512_packed48_x32,
+        56 => ffi_x86::blake3_servil_avx512_packed56_x32,
+        _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
+    }
+}
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
@@ -137,14 +156,14 @@ fn x86_packed_tail<const N: usize, const OUT: usize, const W: usize>(
 ) {
     const { assert!(N == 16 || N == 32 || N == 48 || N == 56, "packed messages are 16, 32, 48, or 56 bytes") };
     const { assert!(OUT == 16 || OUT == 20 || OUT == 32 || OUT == 40, "packed outputs are 16, 20, 32, or 40 bytes") };
-    const { assert!(W == 8 || W == 16, "x86 packed tail width is 8 or 16") };
+    const { assert!(W == 8 || W == 16 || W == 32, "x86 packed tail width is 8, 16, or 32") };
     assert!((X86_PACKED_PAD_MIN..W).contains(&outputs.len()), "x86 packed tail count must be in {X86_PACKED_PAD_MIN}..{W}");
     assert_eq!(input.len(), outputs.len() * N, "x86 packed tail input size mismatch");
     let mut pad_in = [[0u8; N]; W];
     pad_in.as_flattened_mut()[..input.len()].copy_from_slice(input);
     let mut pad_out = [[0u8; OUT]; W];
     crate::ran_kernel(kernel as *const ());
-    // Sound: caller verified AVX-512 (W == 16) or AVX2 (W == 8), `kernel`
+    // Sound: caller verified AVX-512 (W in {16, 32}) or AVX2 (W == 8), `kernel`
     // matches `(N, W)`, `pad_in` holds `W * N` initialized readable bytes, and
     // `pad_out` holds `W` writable `OUT`-byte slots (matching mode bits in `root_flags`).
     unsafe {
@@ -237,19 +256,19 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
             done += groups * 11;
         }
         let rem = outputs.len() - done;
-        if rem >= NEON_PACKED_PAD_MIN {
+        let pad_min = if done > 0 && OUT != 32 { NEON_PACKED_OVERLAP_TRUNC_MIN } else { NEON_PACKED_PAD_MIN };
+        if rem >= pad_min {
             if done > 0 {
                 // At least 11 contiguous messages already sit at the end of
                 // `input` / `outputs` (`done >= 11` after NEON or `>= 16` after
                 // SME2): finish the final 11 slots in place with zero scratch
-                // buffer, zero zero-fill, and zero copies (1..=3 overlapping
-                // digests are recomputed to identical bytes).
+                // buffer, zero zero-fill, and zero copies.
                 let tail_start = outputs.len() - 11;
                 let kernel = neon_packed_kernel(len);
                 // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
-                // `done > 0` and `rem >= 8` guarantee `outputs.len() >= 11`, so
+                // `done > 0` guarantees `outputs.len() >= 11`, so
                 // `input[tail_start * len..]` has `11 * len` readable bytes and
-                // `outputs[tail_start..]` has 11 writable 32-byte slots.
+                // `outputs[tail_start..]` has 11 writable `OUT`-byte slots.
                 unsafe {
                     call_neon_packed(kernel, input[tail_start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail_start..].as_mut_ptr().cast());
                 }
@@ -291,13 +310,7 @@ fn hash_packed_groups_x86<const OUT: usize>(
     if matches!(platform, Platform::AVX512 { .. }) {
         let groups32 = outputs.len() / 32;
         if groups32 > 0 {
-            let kernel: unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8) = match len {
-                16 => ffi_x86::blake3_servil_avx512_packed16_x32,
-                32 => ffi_x86::blake3_servil_avx512_packed32_x32,
-                48 => ffi_x86::blake3_servil_avx512_packed48_x32,
-                56 => ffi_x86::blake3_servil_avx512_packed56_x32,
-                _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
-            };
+            let kernel = avx512_packed_x32_kernel(len);
             crate::ran_kernel(kernel as *const ());
             // Sound: `Platform::AVX512` verified AVX-512F+VL; `input` holds at
             // least `32 * groups32 * len` readable bytes and `outputs` holds at
@@ -306,6 +319,32 @@ fn hash_packed_groups_x86<const OUT: usize>(
                 kernel(input.as_ptr(), groups32 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast());
             }
             done += groups32 * 32;
+        }
+        let rem = outputs.len() - done;
+        // On wide AVX-512 (Zen 5), one 32-lane double-pumped call (~97 ns)
+        // beats a 16-lane call plus a serial or padded tail (120..167 ns) for
+        // every remainder `17..=31` (e.g., BLINCS-144 FORS `N = 17`, WOTS_OTK
+        // `N = 18, 22`).
+        if wide && rem >= 17 {
+            let kernel = avx512_packed_x32_kernel(len);
+            if done > 0 {
+                let tail_start = outputs.len() - 32;
+                crate::ran_kernel(kernel as *const ());
+                // Sound: `done > 0` guarantees `outputs.len() >= 32`; recomputing
+                // overlapping trailing lanes writes identical bytes in place.
+                unsafe {
+                    kernel(input[tail_start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail_start..].as_mut_ptr().cast());
+                }
+            } else {
+                match len {
+                    16 => x86_packed_tail::<16, OUT, 32>(kernel, input, key, root_flags, outputs),
+                    32 => x86_packed_tail::<32, OUT, 32>(kernel, input, key, root_flags, outputs),
+                    48 => x86_packed_tail::<48, OUT, 32>(kernel, input, key, root_flags, outputs),
+                    56 => x86_packed_tail::<56, OUT, 32>(kernel, input, key, root_flags, outputs),
+                    _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
+                }
+            }
+            done += rem;
         }
         let rem = outputs.len() - done;
         let groups = rem / 16;
@@ -364,7 +403,8 @@ fn hash_packed_groups_x86<const OUT: usize>(
             done += groups * 8;
         }
         let rem = outputs.len() - done;
-        if rem >= X86_PACKED_PAD_MIN {
+        let min_pad = if done > 0 { X86_PACKED_OVERLAP_MIN } else { X86_PACKED_PAD_MIN };
+        if rem >= min_pad {
             let kernel = avx2_packed_kernel(len);
             if done > 0 {
                 let tail_start = outputs.len() - 8;
@@ -608,7 +648,8 @@ mod tests {
             for (idx, len) in [16usize, 32, 48, 56].into_iter().enumerate() {
                 let p2 = avx2_entries[idx].1 as usize;
                 let p512 = avx512_entries[idx].1 as usize;
-                for count in [1usize, 2, 3, 7, 8, 9, 10, 15, 16, 17, 18, 19, 24, 25, 31, 32, 33] {
+                let p512_x32 = avx512_entries[idx + 4].1 as usize;
+                for count in [1usize, 2, 3, 7, 8, 9, 10, 15, 16, 17, 18, 19, 24, 25, 31, 32, 33, 49, 50] {
                     let mut input = std::vec![0u8; count * len];
                     for (i, b) in input.iter_mut().enumerate() {
                         *b = ((i.wrapping_mul(37) ^ len.wrapping_mul(11) ^ 0x5c) & 0xff) as u8;
@@ -617,11 +658,21 @@ mod tests {
                     crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                     let done = hash_packed_groups_x86::<16>(&input, len, crate::IV, rflags, &mut out, avx512, wide);
                     let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                    let rem = count % 16;
-                    let want_done = if rem <= 2 { count - rem } else { count };
+                    let rem32 = count % 32;
+                    let wide_x32_tail = wide && rem32 >= 17;
+                    let rem16 = if wide_x32_tail { 0 } else { count % 16 };
+                    let want_done = if wide_x32_tail {
+                        count
+                    } else if rem16 >= 3 || (count >= 16 && !wide && rem16 == 2) {
+                        count
+                    } else {
+                        count - rem16
+                    };
                     assert_eq!(done, want_done, "wide={wide} len={len} count={count}");
-                    let want_p512 = (count % 32) >= 16 || (wide && rem >= 3) || (!wide && rem >= 9);
-                    let want_p2 = !wide && (3..=8).contains(&rem);
+                    let want_x32 = count >= 32 || wide_x32_tail;
+                    let want_p512 = !wide_x32_tail && ((rem32 >= 16) || (wide && rem16 >= 3) || (!wide && rem16 >= 9));
+                    let want_p2 = !wide && !wide_x32_tail && ((3..=8).contains(&rem16) || (count >= 16 && rem16 == 2));
+                    assert_eq!(ran.contains(&p512_x32), want_x32, "wide={wide} len={len} count={count} x32");
                     assert_eq!(ran.contains(&p512), want_p512, "wide={wide} len={len} count={count} p512");
                     assert_eq!(ran.contains(&p2), want_p2, "wide={wide} len={len} count={count} p2");
                     for i in 0..done {

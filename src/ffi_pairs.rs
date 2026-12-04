@@ -11,12 +11,16 @@ use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
 
 #[cfg(target_arch = "aarch64")]
 const NEON_PAIRS_PAD_MIN: usize = 8;
+/// Minimum remainder for zero-copy in-place overlapping 11-lane NEON pairs tail
+/// when `done > 0` (avoids double-copying and 1.5 KiB stack zeroing on `N = 18`).
+#[cfg(target_arch = "aarch64")]
+const NEON_PAIRS_OVERLAP_MIN: usize = 4;
 /// Minimum pairs remainder padded into 8-lane AVX2 on x86-64 (`N = 1..=2`
-/// stay serial on AVX2 and `!wide` AVX-512).
+/// stay serial for lone batches on AVX2 and `!wide` AVX-512).
 #[cfg(target_arch = "x86_64")]
 const X86_PAIRS_PAD_MIN: usize = 3;
-/// Minimum pairs remainder padded into 16-lane AVX-512 on wide AVX-512 (Zen 5):
-/// measured `-41.7%` faster at `N = 2` (`102.6 ns` padded vs `176.0 ns` serial).
+/// Minimum pairs remainder padded into 16-lane AVX-512 on wide AVX-512 (Zen 5)
+/// or zero-copy overlapping 8-lane AVX2 tail when `done > 0` (`N = 18 = 16 + 2`).
 #[cfg(target_arch = "x86_64")]
 const X86_PAIRS_PAD_MIN_WIDE: usize = 2;
 
@@ -65,14 +69,14 @@ fn x86_pairs_tail<const N: usize, const W: usize>(
     out: &mut [[u8; N]],
 ) {
     const { assert!(N == 16 || N == 20, "pairs width must be 16 or 20") };
-    const { assert!(W == 8 || W == 16, "x86 pairs tail width is 8 or 16") };
+    const { assert!(W == 8 || W == 16 || W == 32, "x86 pairs tail width is 8, 16, or 32") };
     assert!((X86_PAIRS_PAD_MIN_WIDE..W).contains(&out.len()), "x86 pairs tail count must be in {X86_PAIRS_PAD_MIN_WIDE}..{W}");
     assert_eq!(children.len(), out.len() * 2, "x86 pairs tail children count mismatch");
-    let mut pad_in = [[0u8; N]; 32];
+    let mut pad_in = [[0u8; N]; 64];
     pad_in[..children.len()].copy_from_slice(children);
     let mut pad_out = [[0u8; N]; W];
     crate::ran_kernel(kernel as *const ());
-    // Sound: caller verified AVX-512 (W == 16) or AVX2 (W == 8); `pad_in`
+    // Sound: caller verified AVX-512 (W in {16, 32}) or AVX2 (W == 8); `pad_in`
     // holds at least `2 * W` initialized `N`-byte items and `pad_out` holds
     // `W` writable `N`-byte slots matching `kernel`.
     unsafe {
@@ -230,7 +234,8 @@ fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
             done += groups * 11;
         }
         let rem = out.len() - done;
-        if rem >= NEON_PAIRS_PAD_MIN {
+        let pad_min = if done > 0 { NEON_PAIRS_OVERLAP_MIN } else { NEON_PAIRS_PAD_MIN };
+        if rem >= pad_min {
             if done > 0 {
                 let tail_start = out.len() - 11;
                 let u = wrapping_add_usize(start_u, tail_start);
@@ -337,6 +342,32 @@ fn hash_pairs_x86<const N: usize>(
             done += groups32 * 32;
         }
         let rem = out.len() - done;
+        // On wide AVX-512 (Zen 5), one 32-lane double-pumped pairs call (~100 ns)
+        // beats two sequential 16-lane calls (~146 ns) for every remainder
+        // `17..=31` (e.g., BLINCS-128 `WOTS_OTK h=0` `N = 18` and BLINCS-144 `N = 22`).
+        if wide && rem >= 17 {
+            if done > 0 {
+                let tail_start = out.len() - 32;
+                let u = wrapping_add_usize(start_u, tail_start);
+                crate::ran_kernel(k512_x32 as *const ());
+                // Sound: `done > 0` guarantees `out.len() >= 32`; recomputing
+                // overlapping trailing pairs writes identical bytes in place.
+                unsafe {
+                    k512_x32(
+                        children[2 * tail_start..].as_ptr().cast(),
+                        1,
+                        prefix_w.as_ptr(),
+                        start_and_flags_u64(u, root_flags),
+                        key.as_ptr(),
+                        out[tail_start..].as_mut_ptr().cast(),
+                    );
+                }
+            } else {
+                x86_pairs_tail::<N, 32>(k512_x32, prefix_w, start_u, children, key, root_flags, out);
+            }
+            done += rem;
+        }
+        let rem = out.len() - done;
         let groups16 = rem / 16;
         if groups16 > 0 {
             let u = wrapping_add_usize(start_u, done);
@@ -403,7 +434,8 @@ fn hash_pairs_x86<const N: usize>(
             done += groups8 * 8;
         }
         let rem = out.len() - done;
-        if rem >= X86_PAIRS_PAD_MIN {
+        let min_pad = if done > 0 { X86_PAIRS_PAD_MIN_WIDE } else { X86_PAIRS_PAD_MIN };
+        if rem >= min_pad {
             if done > 0 {
                 let tail_start = out.len() - 8;
                 let u = wrapping_add_usize(start_u, tail_start);
@@ -681,11 +713,12 @@ mod tests {
         crate::initialize();
         let prefix = *b"x86-pairsNN!";
         let prefix_w = prefix_words(&prefix);
-        let (_, k512, k2) = x86_pairs_kernels::<N>();
+        let (k512_x32, k512, k2) = x86_pairs_kernels::<N>();
         let p2 = k2 as *const () as usize;
         let p512 = k512 as *const () as usize;
+        let p512_x32 = k512_x32 as *const () as usize;
         let key_bytes = [0x6bu8; 32];
-        let counts = [1usize, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 24, 31, 32, 33];
+        let counts = [1usize, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 22, 24, 31, 32, 33, 49, 50];
 
         let mut cases: std::vec::Vec<(Platform, bool)> = std::vec::Vec::new();
         if let Some(p) = Platform::avx512() {
@@ -713,18 +746,31 @@ mod tests {
                         let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                         match platform {
                             Platform::AVX512 { .. } => {
-                                let rem = pairs % 16;
-                                let min_pad = if wide { X86_PAIRS_PAD_MIN_WIDE } else { X86_PAIRS_PAD_MIN };
-                                let want_done = if rem < min_pad { pairs - rem } else { pairs };
+                                let rem32 = pairs % 32;
+                                let wide_x32_tail = wide && rem32 >= 17;
+                                let rem16 = if wide_x32_tail { 0 } else { pairs % 16 };
+                                let want_done = if wide_x32_tail {
+                                    pairs
+                                } else if rem16 >= X86_PAIRS_PAD_MIN
+                                    || (wide && rem16 >= X86_PAIRS_PAD_MIN_WIDE)
+                                    || (!wide && pairs >= 16 && rem16 >= X86_PAIRS_PAD_MIN_WIDE)
+                                {
+                                    pairs
+                                } else {
+                                    pairs - rem16
+                                };
                                 assert_eq!(done, want_done, "N={N} AVX512 wide={wide} pairs={pairs}");
-                                let want_p512 = (pairs % 32) >= 16 || (wide && rem >= X86_PAIRS_PAD_MIN_WIDE) || (!wide && rem >= 9);
-                                let want_p2 = !wide && (X86_PAIRS_PAD_MIN..=8).contains(&rem);
+                                let want_x32 = pairs >= 32 || wide_x32_tail;
+                                let want_p512 = !wide_x32_tail && ((rem32 >= 16) || (wide && rem16 >= X86_PAIRS_PAD_MIN_WIDE) || (!wide && rem16 >= 9));
+                                let want_p2 = !wide && !wide_x32_tail && ((X86_PAIRS_PAD_MIN..=8).contains(&rem16) || (pairs >= 16 && rem16 == 2));
+                                assert_eq!(ran.contains(&p512_x32), want_x32, "N={N} AVX512 wide={wide} pairs={pairs} x32");
                                 assert_eq!(ran.contains(&p512), want_p512, "N={N} AVX512 wide={wide} pairs={pairs} p512");
                                 assert_eq!(ran.contains(&p2), want_p2, "N={N} AVX512 wide={wide} pairs={pairs} p2");
                             }
                             Platform::AVX2 { .. } => {
                                 let rem = pairs % 8;
-                                let want_done = if rem < X86_PAIRS_PAD_MIN { pairs - rem } else { pairs };
+                                let min_pad = if pairs >= 8 { X86_PAIRS_PAD_MIN_WIDE } else { X86_PAIRS_PAD_MIN };
+                                let want_done = if rem < min_pad { pairs - rem } else { pairs };
                                 assert_eq!(done, want_done, "N={N} AVX2 pairs={pairs}");
                                 assert_eq!(ran.contains(&p2), pairs >= X86_PAIRS_PAD_MIN, "N={N} AVX2 pairs={pairs} p2");
                                 assert!(!ran.contains(&p512));
