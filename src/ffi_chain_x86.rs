@@ -11,6 +11,17 @@ use crate::{CVWords, platform::Platform};
 /// for an 8-lane padded AVX2 burst).
 pub(super) const PAD_SIMD_MIN: usize = 2;
 
+/// Minimum active nonzero chains and effective parallelism (`total_work / max_step`)
+/// required for 32-lane double-pumped AVX-512 varlen (`~108 ns/step`) to beat
+/// 16-lane in-register AVX-512 varlen (`~80 ns/step`) on wide AVX-512 (Zen 5).
+/// Measured on EPYC 9255:
+/// - `n = 180` (`work = 1,855, max = 15`): `10,338 -> 7,312 ns` (`-29.3%`)
+/// - `n = 220` (`work = 2,205, max = 15`): `12,222 -> 8,652 ns` (`-29.2%`)
+/// - Latency-bound waves (`n = 36, work = 169, max = 12 < 264`; `n = 44, work = 219, max = 13 < 286`)
+///   stay on 16-lane (`1,131 ns` / `1,422 ns`), avoiding latency-bound slowdowns.
+const X32_VARLEN_MIN_NZ: usize = 24;
+const X32_VARLEN_WORK_RATIO: u64 = 22;
+
 type FixedKernel = unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, u32);
 type VarlenKernel = unsafe extern "C" fn(*const u8, *const u32, *const usize, u64, *const u32, *mut u8);
 
@@ -64,6 +75,8 @@ unsafe fn call_varlen_x86<const IN: usize, const OUT: usize>(
     order: *const usize,
     n: usize,
     active_nz: usize,
+    total_work: u64,
+    max_step: u32,
     key: &CVWords,
     rflags: u32,
     out: &mut [[u8; OUT]],
@@ -76,11 +89,8 @@ unsafe fn call_varlen_x86<const IN: usize, const OUT: usize>(
     };
     let n_and_flags = u64::from(n_u32) | (u64::from(rflags) << 32);
     let (k_avx512_x32, k_avx512, k_avx2) = varlen_kernels::<IN, OUT>();
-    let kernel = if matches!(platform, Platform::AVX512 { .. }) {
-        if active_nz > 16 && crate::platform::wide_avx512() { k_avx512_x32 } else { k_avx512 }
-    } else {
-        k_avx2
-    };
+    let use_x32 = active_nz >= X32_VARLEN_MIN_NZ && total_work > X32_VARLEN_WORK_RATIO.saturating_mul(u64::from(max_step)) && crate::platform::wide_avx512();
+    let kernel = if matches!(platform, Platform::AVX512 { .. }) { if use_x32 { k_avx512_x32 } else { k_avx512 } } else { k_avx2 };
     crate::ran_kernel(kernel as *const ());
     // Sound: caller established the AVX-512/AVX2 platform, equal slice lengths,
     // `n <= u32::MAX`, `usize` is 64-bit, `key` holds 8 `u32` words, and `order`
@@ -114,12 +124,18 @@ pub(super) unsafe fn try_hash_chains_varlen_slice<const IN: usize, const OUT: us
         return false;
     }
     let mut nz = 0usize;
+    let mut total_work = 0u64;
+    let mut max_step = 0u32;
     for &st in steps {
         if st > 64 {
             return false;
         }
         if st != 0 {
             nz += 1;
+            total_work += u64::from(st);
+            if st > max_step {
+                max_step = st;
+            }
         }
     }
     if nz < PAD_SIMD_MIN {
@@ -127,7 +143,7 @@ pub(super) unsafe fn try_hash_chains_varlen_slice<const IN: usize, const OUT: us
     }
     // Sound: platform, equal lengths, `PAD_SIMD_MIN <= init.len() <= STACK_QUEUE_CAP`,
     // and `steps[i] <= 64` are verified above for the null-`order` whole-slice contract.
-    unsafe { call_varlen_x86(init, steps, core::ptr::null(), init.len(), nz, key, rflags, out, platform) }
+    unsafe { call_varlen_x86(init, steps, core::ptr::null(), init.len(), nz, total_work, max_step, key, rflags, out, platform) }
 }
 
 /// Evaluate an entire LPT-ordered wave directly against caller slices (`init`,
@@ -141,7 +157,8 @@ pub(super) unsafe fn try_hash_chains_varlen_wave<const IN: usize, const OUT: usi
     init: &[[u8; IN]],
     steps: &[u32],
     order: &[usize],
-    _total_work: u64,
+    total_work: u64,
+    max_step: u32,
     key: &CVWords,
     rflags: u32,
     out: &mut [[u8; OUT]],
@@ -157,7 +174,7 @@ pub(super) unsafe fn try_hash_chains_varlen_wave<const IN: usize, const OUT: usi
     }
     // Sound: platform, equal lengths, and `PAD_SIMD_MIN <= order.len() <= STACK_QUEUE_CAP`
     // are verified above; caller guarantees distinct in-bounds `order` indices with `steps > 0`.
-    unsafe { call_varlen_x86(init, steps, order.as_ptr(), order.len(), order.len(), key, rflags, out, platform) }
+    unsafe { call_varlen_x86(init, steps, order.as_ptr(), order.len(), order.len(), total_work, max_step, key, rflags, out, platform) }
 }
 
 pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(

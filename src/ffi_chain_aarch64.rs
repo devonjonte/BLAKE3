@@ -145,6 +145,7 @@ pub(super) unsafe fn try_hash_chains_varlen_wave<const IN: usize, const OUT: usi
     steps: &[u32],
     order: &[usize],
     total_work: u64,
+    _max_step: u32,
     key: &CVWords,
     rflags: u32,
     out: &mut [[u8; OUT]],

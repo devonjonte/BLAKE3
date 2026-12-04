@@ -202,11 +202,11 @@ fn hash_chains_varlen_on<const IN: usize, const OUT: usize>(
         let mut wave_max = 0u32;
         let mut counts = [0u8; COUNT_MAX + 1];
 
-        let run_wave = |order: &[usize], total_work: u64, out: &mut [[u8; OUT]]| {
+        let run_wave = |order: &[usize], total_work: u64, max_step: u32, out: &mut [[u8; OUT]]| {
             // Sound: `init.len() == steps.len() == out.len()` was asserted at entry,
             // and `flush_wave` populates `order` with distinct indices `< init.len()`
             // whose `steps[idx] > 0`.
-            if unsafe { arch::try_hash_chains_varlen_wave::<IN, OUT>(init, steps, order, total_work, key, rflags, out, platform) } {
+            if unsafe { arch::try_hash_chains_varlen_wave::<IN, OUT>(init, steps, order, total_work, max_step, key, rflags, out, platform) } {
                 return;
             }
             for &idx in order {
@@ -250,7 +250,7 @@ fn hash_chains_varlen_on<const IN: usize, const OUT: usize>(
                 }
                 stack_order[..n].sort_unstable_by(|&a, &b| steps[b].cmp(&steps[a]));
             }
-            run_wave(&stack_order[..n], *wave_work, out);
+            run_wave(&stack_order[..n], *wave_work, *wave_max, out);
             counts[..=(*wave_max as usize).min(COUNT_MAX)].fill(0);
             *wave_start = wave_end;
             *wave_len = 0;
@@ -648,18 +648,40 @@ mod tests {
                 hash_chains_32_trunc16_on(&init[..32], 2, &crate::IV, 0, &mut out[..32], platform);
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32)), "32 chains must run 32-lane AVX-512");
                 assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512)));
-                // Wide AVX-512 (Zen 5) uses 32-lane double-pumped varlen for nz > 16; narrow stays on 16-lane.
+                // Wide AVX-512 (Zen 5) uses 32-lane double-pumped varlen only when
+                // `active_nz >= 24 && total_work > 22 * max_step` (throughput-bound);
+                // skewed latency-bound waves stay on 16-lane in-register varlen.
                 let avx512_x32_varlen = entries_avx512()[6].1 as usize;
                 let init36 = make_init(36);
-                let steps36: [u32; 36] = core::array::from_fn(|i| ((i % 7) + 1) as u32);
+                let steps36_bal: [u32; 36] = [5u32; 36]; // work=180 > 22*5=110
                 let mut out36 = [[0u8; 16]; 36];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                hash_chains_varlen_32_trunc16_on(&init36, &steps36, &crate::IV, 0, &mut out36, platform);
+                hash_chains_varlen_32_trunc16_on(&init36, &steps36_bal, &crate::IV, 0, &mut out36, platform);
                 let want_big_varlen = if crate::platform::wide_avx512() { avx512_x32_varlen } else { avx512_varlen };
-                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_big_varlen)), "36 varlen chains must dispatch to expected AVX-512 varlen kernel");
+                assert!(
+                    crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_big_varlen)),
+                    "balanced 36 varlen chains must dispatch to expected AVX-512 varlen kernel"
+                );
                 for i in 0..36 {
-                    assert_eq!(out36[i], official_chain(Mode::Plain, &init36[i], steps36[i]));
+                    assert_eq!(out36[i], official_chain(Mode::Plain, &init36[i], steps36_bal[i]));
                 }
+                let mut steps36_skew = [2u32; 36];
+                steps36_skew[0] = 12; // work=82 <= 22*12=264 -> stays on 16-lane even on wide AVX-512
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_32_trunc16_on(&init36, &steps36_skew, &crate::IV, 0, &mut out36, platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_varlen)), "latency-bound skewed 36 varlen chains stay on 16-lane AVX-512");
+                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32_varlen)));
+                assert_eq!(out36[0], official_chain(Mode::Plain, &init36[0], 12));
+                // External-order path (max_step > 64) balanced wave: 36 chains with steps 65..68 -> work=2394 > 22*68=1496
+                let steps36_ext: [u32; 36] = core::array::from_fn(|i| 65 + (i as u32 % 4));
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_32_trunc16_on(&init36, &steps36_ext, &crate::IV, 0, &mut out36, platform);
+                assert!(
+                    crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_big_varlen)),
+                    "balanced external-order 36 varlen wave must dispatch to expected AVX-512 varlen kernel"
+                );
+                assert_eq!(out36[0], official_chain(Mode::Plain, &init36[0], 65));
+                assert_eq!(out36[35], official_chain(Mode::Plain, &init36[35], 68));
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -888,7 +910,7 @@ mod tests {
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32)), "32 chain36 must run AVX-512 x32");
                 let avx512_x32_varlen = entries_avx512()[7].1 as usize;
                 let init44 = make_init_n::<36>(44);
-                let steps44: [u32; 44] = core::array::from_fn(|i| ((i % 9) + 1) as u32);
+                let steps44: [u32; 44] = core::array::from_fn(|i| ((i % 4) + 5) as u32); // max=8, work=286 > 22*8=176
                 let mut out44 = [[0u8; 20]; 44];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 hash_chains_varlen_36_trunc20_on(&init44, &steps44, &crate::IV, 0, &mut out44, platform);
