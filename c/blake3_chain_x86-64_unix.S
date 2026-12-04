@@ -2639,15 +2639,15 @@ blake3_servil_avx512_chain32_varlen_trunc16:
     mov eax, 1
     vpbroadcastd zmm24, eax
     vpxord zmm26, zmm26, zmm26
-    vpxord zmm25, zmm25, zmm25
-    vpxord zmm16, zmm16, zmm16
-    vpxord zmm17, zmm17, zmm17
-    vpxord zmm18, zmm18, zmm18
-    vpxord zmm19, zmm19, zmm19
-    vpxord zmm20, zmm20, zmm20
-    vpxord zmm21, zmm21, zmm21
-    vpxord zmm22, zmm22, zmm22
-    vpxord zmm23, zmm23, zmm23
+    vmovdqa32 zmmword ptr [rsp + 2368], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2432], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2496], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2560], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2624], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2688], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2752], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2816], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2880], zmm26
     mov r11d, 16
     cmp r8d, r11d
     cmovb r11d, r8d
@@ -2661,21 +2661,37 @@ blake3_servil_avx512_chain32_varlen_trunc16:
     mov qword ptr [rsp + 1344 + rax*8], rcx
     mov r9d, dword ptr [r13 + rcx*4]
     or r10d, esi
-    kmovw k3, esi
-    vpbroadcastd zmm25{k3}, r9d
+    mov dword ptr [rsp + 2880 + rax*4], r9d
     shl rcx, 5
-    vpbroadcastd zmm16{k3}, dword ptr [r12 + rcx + 0]
-    vpbroadcastd zmm17{k3}, dword ptr [r12 + rcx + 4]
-    vpbroadcastd zmm18{k3}, dword ptr [r12 + rcx + 8]
-    vpbroadcastd zmm19{k3}, dword ptr [r12 + rcx + 12]
-    vpbroadcastd zmm20{k3}, dword ptr [r12 + rcx + 16]
-    vpbroadcastd zmm21{k3}, dword ptr [r12 + rcx + 20]
-    vpbroadcastd zmm22{k3}, dword ptr [r12 + rcx + 24]
-    vpbroadcastd zmm23{k3}, dword ptr [r12 + rcx + 28]
+    mov r9d, dword ptr [r12 + rcx + 0]
+    mov dword ptr [rsp + 2368 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 4]
+    mov dword ptr [rsp + 2432 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 8]
+    mov dword ptr [rsp + 2496 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 12]
+    mov dword ptr [rsp + 2560 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 16]
+    mov dword ptr [rsp + 2624 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 20]
+    mov dword ptr [rsp + 2688 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 24]
+    mov dword ptr [rsp + 2752 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 28]
+    mov dword ptr [rsp + 2816 + rax*4], r9d
     shl esi, 1
     inc eax
     cmp eax, r11d
     jb .L_blake3_servil_avx512_chain32_varlen_trunc16_init_lane
+    vmovdqa32 zmm16, zmmword ptr [rsp + 2368]
+    vmovdqa32 zmm17, zmmword ptr [rsp + 2432]
+    vmovdqa32 zmm18, zmmword ptr [rsp + 2496]
+    vmovdqa32 zmm19, zmmword ptr [rsp + 2560]
+    vmovdqa32 zmm20, zmmword ptr [rsp + 2624]
+    vmovdqa32 zmm21, zmmword ptr [rsp + 2688]
+    vmovdqa32 zmm22, zmmword ptr [rsp + 2752]
+    vmovdqa32 zmm23, zmmword ptr [rsp + 2816]
+    vmovdqa32 zmm25, zmmword ptr [rsp + 2880]
     kmovw k4, r10d
 .L_blake3_servil_avx512_chain32_varlen_trunc16_check_tail:
     cmp r11d, r8d
@@ -10916,16 +10932,16 @@ blake3_servil_avx512_chain36_varlen_trunc20:
     mov eax, 1
     vpbroadcastd zmm24, eax
     vpxord zmm26, zmm26, zmm26
-    vpxord zmm25, zmm25, zmm25
-    vpxord zmm16, zmm16, zmm16
-    vpxord zmm17, zmm17, zmm17
-    vpxord zmm18, zmm18, zmm18
-    vpxord zmm19, zmm19, zmm19
-    vpxord zmm20, zmm20, zmm20
-    vpxord zmm21, zmm21, zmm21
-    vpxord zmm22, zmm22, zmm22
-    vpxord zmm23, zmm23, zmm23
-    vpxord zmm27, zmm27, zmm27
+    vmovdqa32 zmmword ptr [rsp + 2368], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2432], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2496], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2560], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2624], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2688], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2752], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2816], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2880], zmm26
+    vmovdqa32 zmmword ptr [rsp + 2944], zmm26
     mov r11d, 16
     cmp r8d, r11d
     cmovb r11d, r8d
@@ -10939,25 +10955,43 @@ blake3_servil_avx512_chain36_varlen_trunc20:
     mov qword ptr [rsp + 1344 + rax*8], rcx
     mov r9d, dword ptr [r13 + rcx*4]
     or r10d, esi
-    kmovw k3, esi
-    vpbroadcastd zmm25{k3}, r9d
+    mov dword ptr [rsp + 2944 + rax*4], r9d
     mov r9, rcx
     shl rcx, 3
     add rcx, r9
     shl rcx, 2
-    vpbroadcastd zmm16{k3}, dword ptr [r12 + rcx + 0]
-    vpbroadcastd zmm17{k3}, dword ptr [r12 + rcx + 4]
-    vpbroadcastd zmm18{k3}, dword ptr [r12 + rcx + 8]
-    vpbroadcastd zmm19{k3}, dword ptr [r12 + rcx + 12]
-    vpbroadcastd zmm20{k3}, dword ptr [r12 + rcx + 16]
-    vpbroadcastd zmm21{k3}, dword ptr [r12 + rcx + 20]
-    vpbroadcastd zmm22{k3}, dword ptr [r12 + rcx + 24]
-    vpbroadcastd zmm23{k3}, dword ptr [r12 + rcx + 28]
-    vpbroadcastd zmm27{k3}, dword ptr [r12 + rcx + 32]
+    mov r9d, dword ptr [r12 + rcx + 0]
+    mov dword ptr [rsp + 2368 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 4]
+    mov dword ptr [rsp + 2432 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 8]
+    mov dword ptr [rsp + 2496 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 12]
+    mov dword ptr [rsp + 2560 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 16]
+    mov dword ptr [rsp + 2624 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 20]
+    mov dword ptr [rsp + 2688 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 24]
+    mov dword ptr [rsp + 2752 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 28]
+    mov dword ptr [rsp + 2816 + rax*4], r9d
+    mov r9d, dword ptr [r12 + rcx + 32]
+    mov dword ptr [rsp + 2880 + rax*4], r9d
     shl esi, 1
     inc eax
     cmp eax, r11d
     jb .L_blake3_servil_avx512_chain36_varlen_trunc20_init_lane
+    vmovdqa32 zmm16, zmmword ptr [rsp + 2368]
+    vmovdqa32 zmm17, zmmword ptr [rsp + 2432]
+    vmovdqa32 zmm18, zmmword ptr [rsp + 2496]
+    vmovdqa32 zmm19, zmmword ptr [rsp + 2560]
+    vmovdqa32 zmm20, zmmword ptr [rsp + 2624]
+    vmovdqa32 zmm21, zmmword ptr [rsp + 2688]
+    vmovdqa32 zmm22, zmmword ptr [rsp + 2752]
+    vmovdqa32 zmm23, zmmword ptr [rsp + 2816]
+    vmovdqa32 zmm27, zmmword ptr [rsp + 2880]
+    vmovdqa32 zmm25, zmmword ptr [rsp + 2944]
     kmovw k4, r10d
 .L_blake3_servil_avx512_chain36_varlen_trunc20_check_tail:
     cmp r11d, r8d

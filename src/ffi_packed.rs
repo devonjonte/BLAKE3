@@ -48,12 +48,6 @@ const PACKED_XOF40_BIT: u32 = 0x400;
 /// `neon_packed_tail::<N>` (`[[0u8; N]; 11]`) scratch.
 #[cfg(target_arch = "aarch64")]
 const NEON_PACKED_PAD_MIN: usize = 8;
-/// Minimum remainder for zero-copy in-place overlapping 11-lane NEON tail on
-/// truncated/XOF packed calls (`OUT != 32`) when `done > 0` (avoids
-/// `hash_packed_expand_trunc`'s 1.5 KiB stack zeroing and double copies on
-/// BLINCS `N = 15, 17, 18` batches).
-#[cfg(target_arch = "aarch64")]
-const NEON_PACKED_OVERLAP_TRUNC_MIN: usize = 4;
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
@@ -256,8 +250,7 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
             done += groups * 11;
         }
         let rem = outputs.len() - done;
-        let pad_min = if done > 0 && OUT != 32 { NEON_PACKED_OVERLAP_TRUNC_MIN } else { NEON_PACKED_PAD_MIN };
-        if rem >= pad_min {
+        if rem >= NEON_PACKED_PAD_MIN {
             if done > 0 {
                 // At least 11 contiguous messages already sit at the end of
                 // `input` / `outputs` (`done >= 11` after NEON or `>= 16` after

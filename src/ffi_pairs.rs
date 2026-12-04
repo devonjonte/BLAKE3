@@ -14,7 +14,7 @@ const NEON_PAIRS_PAD_MIN: usize = 8;
 /// Minimum remainder for zero-copy in-place overlapping 11-lane NEON pairs tail
 /// when `done > 0` (avoids double-copying and 1.5 KiB stack zeroing on `N = 18`).
 #[cfg(target_arch = "aarch64")]
-const NEON_PAIRS_OVERLAP_MIN: usize = 4;
+const NEON_PAIRS_OVERLAP_MIN: usize = 7;
 /// Minimum pairs remainder padded into 8-lane AVX2 on x86-64 (`N = 1..=2`
 /// stay serial for lone batches on AVX2 and `!wide` AVX-512).
 #[cfg(target_arch = "x86_64")]

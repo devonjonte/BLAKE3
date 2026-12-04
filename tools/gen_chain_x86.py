@@ -697,10 +697,9 @@ def emit_avx512_varlen(name, nwords=8):
     e("mov eax, 1")
     e("vpbroadcastd zmm24, eax")
     e("vpxord zmm26, zmm26, zmm26")
-    e("vpxord zmm25, zmm25, zmm25")
     for w in range(nwords):
-        rname = msg_reg(w)
-        e(f"vpxord {rname}, {rname}, {rname}")
+        e(f"vmovdqa32 zmmword ptr [rsp + {F_SPILL + 64 * w}], zmm26")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_SPILL_REM}], zmm26")
 
     e("mov r11d, 16")
     e("cmp r8d, r11d")
@@ -715,15 +714,18 @@ def emit_avx512_varlen(name, nwords=8):
     e(f"mov qword ptr [rsp + {F_IDX} + rax*8], rcx")
     e("mov r9d, dword ptr [r13 + rcx*4]")
     e("or r10d, esi")
-    e("kmovw k3, esi")
-    e("vpbroadcastd zmm25{k3}, r9d")
+    e(f"mov dword ptr [rsp + {F_SPILL_REM} + rax*4], r9d")
     emit_mul_stride(e, "rcx", "rcx", in_bytes, tmp="r9")
     for w in range(nwords):
-        e(f"vpbroadcastd {msg_reg(w)}{{k3}}, dword ptr [r12 + rcx + {4 * w}]")
+        e(f"mov r9d, dword ptr [r12 + rcx + {4 * w}]")
+        e(f"mov dword ptr [rsp + {F_SPILL + 64 * w} + rax*4], r9d")
     e("shl esi, 1")
     e("inc eax")
     e("cmp eax, r11d")
     e(f"jb .L_{name}_init_lane")
+    for w in range(nwords):
+        e(f"vmovdqa32 {msg_reg(w)}, zmmword ptr [rsp + {F_SPILL + 64 * w}]")
+    e(f"vmovdqa32 zmm25, zmmword ptr [rsp + {F_SPILL_REM}]")
     e("kmovw k4, r10d")
 
     L.append(f".L_{name}_check_tail:")
