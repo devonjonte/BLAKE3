@@ -600,13 +600,13 @@ pub mod throughput {
     /// The hashes of a [`Prepared`] batch's messages, in `mode`, on the calling thread.
     #[inline(always)]
     pub fn hash_many<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        blake3_servil_core::throughput::hash_many(mode, &batch.part(0..batch.bytes().len() / batch.slot()), out);
+        blake3_servil_core::throughput::hash_many(mode, &crate::block::whole(batch), out);
     }
 
     /// The first 16 bytes of each digest in a [`Prepared`] batch, in `mode`, on the calling thread.
     #[inline(always)]
     pub fn hash_many_trunc16<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 16]]) {
-        blake3_servil_core::throughput::hash_many_trunc16(mode, &batch.part(0..batch.bytes().len() / batch.slot()), out);
+        blake3_servil_core::throughput::hash_many_trunc16(mode, &crate::block::whole(batch), out);
     }
 
     /// Feed each piece to its [`Hasher`], hashing full staged groups together across hashers.

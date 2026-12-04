@@ -235,13 +235,13 @@ impl TreeHasher {
     /// The hashes of `batch`'s messages, on the calling thread.
     #[inline]
     pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        self.0.hash_many(&batch.part(0..batch.bytes().len() / batch.slot()), out);
+        self.0.hash_many(&crate::block::whole(batch), out);
     }
 
     /// The first 16 bytes of each digest in `batch`, on the calling thread.
     #[inline]
     pub fn hash_many_trunc16<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 16]]) {
-        self.0.hash_many_trunc16(&batch.part(0..batch.bytes().len() / batch.slot()), out);
+        self.0.hash_many_trunc16(&crate::block::whole(batch), out);
     }
 
     /// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent digests in this mode.

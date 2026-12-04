@@ -312,35 +312,34 @@ impl Prepared for Batch<'_> {
     }
 }
 
-impl Prepared for blake3_servil_core::throughput::Batch<'_> {
-    #[inline]
-    fn bytes(&self) -> &[u8] {
-        blake3_servil_core::throughput::Prepared::bytes(self)
-    }
-    #[inline]
-    fn message_len(&self) -> usize {
-        blake3_servil_core::throughput::Prepared::message_len(self)
-    }
-    #[inline]
-    fn slot(&self) -> usize {
-        blake3_servil_core::throughput::Prepared::slot(self)
-    }
+/// Slice a [`Prepared`] batch as one whole [`Part`].
+#[inline(always)]
+pub(crate) fn whole<P: Prepared + ?Sized>(batch: &P) -> Part<'_> {
+    batch.part(0..batch.bytes().len() / batch.slot())
 }
 
-impl Prepared for Part<'_> {
-    #[inline]
-    fn bytes(&self) -> &[u8] {
-        blake3_servil_core::throughput::Prepared::bytes(self)
-    }
-    #[inline]
-    fn message_len(&self) -> usize {
-        blake3_servil_core::throughput::Prepared::message_len(self)
-    }
-    #[inline]
-    fn slot(&self) -> usize {
-        blake3_servil_core::throughput::Prepared::slot(self)
-    }
+macro_rules! impl_core_prepared {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl Prepared for $ty {
+                #[inline]
+                fn bytes(&self) -> &[u8] {
+                    blake3_servil_core::throughput::Prepared::bytes(self)
+                }
+                #[inline]
+                fn message_len(&self) -> usize {
+                    blake3_servil_core::throughput::Prepared::message_len(self)
+                }
+                #[inline]
+                fn slot(&self) -> usize {
+                    blake3_servil_core::throughput::Prepared::slot(self)
+                }
+            }
+        )+
+    };
 }
+
+impl_core_prepared!(blake3_servil_core::throughput::Batch<'_>, Part<'_>);
 
 impl<const N: usize> Prepared for Packed<N> {
     #[inline]
@@ -357,41 +356,11 @@ impl<const N: usize> Prepared for Packed<N> {
     }
 }
 
-macro_rules! impl_prepared_slice {
-    ($($n:literal),+) => {
+macro_rules! impl_prepared_flat {
+    ($n:literal: $($ty:ty),+ $(,)?) => {
         $(
-            impl sealed::Sealed for [[u8; $n]] {}
-            impl Prepared for [[u8; $n]] {
-                #[inline]
-                fn bytes(&self) -> &[u8] {
-                    self.as_flattened()
-                }
-                #[inline]
-                fn message_len(&self) -> usize {
-                    $n
-                }
-                #[inline]
-                fn slot(&self) -> usize {
-                    $n
-                }
-            }
-            impl sealed::Sealed for Vec<[u8; $n]> {}
-            impl Prepared for Vec<[u8; $n]> {
-                #[inline]
-                fn bytes(&self) -> &[u8] {
-                    self.as_flattened()
-                }
-                #[inline]
-                fn message_len(&self) -> usize {
-                    $n
-                }
-                #[inline]
-                fn slot(&self) -> usize {
-                    $n
-                }
-            }
-            impl sealed::Sealed for Box<[[u8; $n]]> {}
-            impl Prepared for Box<[[u8; $n]]> {
+            impl sealed::Sealed for $ty {}
+            impl Prepared for $ty {
                 #[inline]
                 fn bytes(&self) -> &[u8] {
                     self.as_flattened()
@@ -406,6 +375,12 @@ macro_rules! impl_prepared_slice {
                 }
             }
         )+
+    };
+}
+
+macro_rules! impl_prepared_slice {
+    ($($n:literal),+) => {
+        $(impl_prepared_flat!($n: [[u8; $n]], Vec<[u8; $n]>, Box<[[u8; $n]]>);)+
     };
 }
 
