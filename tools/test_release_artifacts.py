@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -995,6 +996,9 @@ class DigestBoundTags(Repository):
             self.assertEqual(rel.version, self.version)
             self.assertEqual(rel.digest_bound, bid)
             self.assertEqual(rel.commit, self.commit)
+            self.assertEqual(rel.code, self.code)
+        legacy_rel = ra.Release(self.tag, self.repo)
+        self.assertEqual(legacy_rel.code, self.code)
 
         # Absent git-bolt MUST fail closed (never silently accept an unverified digest).
         with patch.object(ra.Release, "git", fake_git), patch.object(ra.shutil, "which", return_value=None):
@@ -1043,6 +1047,54 @@ class DigestBoundTags(Repository):
         with patch.object(ra, "bolt_commit_id", return_value=bid):
             with self.assertRaisesRegex(ra.NotARelease, "invalid git-bolt headers"):
                 ra.Release(bound_tag, self.repo)
+
+
+class ReleaseArtifactsWorkflow(unittest.TestCase):
+    """Guard `.github/workflows/release-artifacts.yml` against digest-bound tag regressions."""
+
+    def test_workflow_accepts_digest_bound_and_legacy_tags_and_installs_git_bolt(self):
+        wf_path = os.path.join(ra.ROOT, ".github", "workflows", "release-artifacts.yml")
+        with open(wf_path, encoding="utf-8") as f:
+            text = f.read()
+
+        # Extract the exact pre-fetch bash regex from verify-tag and verify anchors
+        # using search() (matching bash `=~` substring semantics, not fullmatch()).
+        m = re.search(r'\[\[\s*!\s*"\$TAG"\s*=~\s*(\S+)\s*\]\]', text)
+        self.assertIsNotNone(m, "missing TAG regex guard in release-artifacts.yml")
+        raw_pat = m.group(1)
+        self.assertTrue(raw_pat.startswith("^") and raw_pat.endswith("$"), f"TAG regex must be anchored: {raw_pat!r}")
+        pat = re.compile(raw_pat)
+
+        # Must accept both digest-bound (+blake3-<64 hex>) and legacy (+<40 hex>) release tags.
+        self.assertIsNotNone(pat.search(f"v0.14.0+blake3-{'a' * 64}"))
+        self.assertIsNotNone(pat.search(f"v0.12.0+{'b' * 40}"))
+
+        # Must reject malformed or refspec-injecting tags before `git fetch`.
+        for bad in (
+            "v0.14.0",
+            "v0.14.0+blake3-short",
+            f"v0.14.0+blake3-{'A' * 64}",
+            f"v01.14.0+blake3-{'a' * 64}",
+            f"v0.14.0+{'b' * 40}:refs/heads/evil",
+            f"v0.14.0+blake3-{'a' * 64}:refs/heads/evil",
+            f"v0.14.0+blake3-{'a' * 64} extra",
+        ):
+            self.assertIsNone(pat.search(bad), f"workflow regex must reject {bad!r}")
+
+        # Must derive `code` from `ra.Release(...).code`, never naive `code="${TAG#*+}"`.
+        self.assertNotIn('code="${TAG#*+}"', text)
+        self.assertIn("print(rel.code)", text)
+
+        # Both verify-tag and clean run tools/release_artifacts.py and must install a SHA-256-pinned git-bolt.
+        self.assertRegex(text, r"GIT_BOLT_SHA256:\s*[0-9a-f]{64}")
+        verify_block = text.split("\n  verify-tag:\n", 1)[1].split("\n  build:\n", 1)[0]
+        clean_block = text.split("\n  clean:\n", 1)[1].split("\n  close-milestone:\n", 1)[0]
+        for job_name, block in (("verify-tag", verify_block), ("clean", clean_block)):
+            chk_idx = block.find("sha256sum -c -")
+            run_idx = block.find("release_artifacts")
+            self.assertNotEqual(chk_idx, -1, f"{job_name} missing sha256sum check for git-bolt")
+            self.assertLess(chk_idx, run_idx, f"{job_name} must verify git-bolt before running release_artifacts")
+        self.assertNotRegex(text.lower(), r"\btrusted\b")
 
 
 if __name__ == "__main__":

@@ -251,6 +251,7 @@ class Release:
             code_sha = vm.group(1)
         if self.found(commit + "^") != code_sha:
             raise NotARelease(f"{tag} names commit {commit}, whose parent is not {code_sha}: not a version commit")
+        self.code = code_sha
         more = self.stamp_problems(code_sha)
         if more:
             raise NotARelease(f"{tag} names commit {commit}, which is not its parent with the version written in: {more[0]}"
