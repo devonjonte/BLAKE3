@@ -1109,17 +1109,24 @@ fn scalar_round(s: &mut [u32; 16], m: &[u32; 16], idx: [usize; 16]) {
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
 fn compress_one_block_scalar(key: &CVWords, input: &[u8], block_len: u8, root_flags: u8) -> [u8; OUT_LEN] {
+    const SCHED: [[u8; 16]; 7] = [
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
+        [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1],
+        [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6],
+        [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4],
+        [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7],
+        [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
+    ];
     let mut padded = [0u8; BLOCK_LEN];
     padded[..input.len()].copy_from_slice(input);
     let m: [u32; 16] = core::array::from_fn(|i| u32::from_le_bytes([padded[4 * i], padded[4 * i + 1], padded[4 * i + 2], padded[4 * i + 3]]));
     let mut s = [key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7], IV[0], IV[1], IV[2], IV[3], 0, 0, u32::from(block_len), u32::from(root_flags)];
-    scalar_round(&mut s, &m, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
-    scalar_round(&mut s, &m, [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]);
-    scalar_round(&mut s, &m, [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1]);
-    scalar_round(&mut s, &m, [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6]);
-    scalar_round(&mut s, &m, [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4]);
-    scalar_round(&mut s, &m, [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7]);
-    scalar_round(&mut s, &m, [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13]);
+    // Compact 7-round loop keeps Zen 5 L1I / uop-cache footprint small when
+    // interleaved with AVX-512 hash-chain and pair kernels.
+    for sched in &SCHED {
+        scalar_round(&mut s, &m, core::array::from_fn(|i| usize::from(sched[i])));
+    }
     let cv: CVWords = core::array::from_fn(|i| s[i] ^ s[i + 8]);
     hasher::le_bytes(&cv)
 }

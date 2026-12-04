@@ -284,6 +284,9 @@ fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
             msg[12..16].copy_from_slice(&wrapping_add_usize(start_u, idx).to_le_bytes());
             msg[16..16 + N].copy_from_slice(&children[2 * idx]);
             msg[16 + N..MSG_LEN].copy_from_slice(&children[2 * idx + 1]);
+            #[cfg(target_arch = "x86_64")]
+            let h = crate::hash_one_block_root_x86(&msg, key, flags, tail_platform);
+            #[cfg(not(target_arch = "x86_64"))]
             let h = crate::hash_serial_on(&msg, key, flags, tail_platform);
             out[idx].copy_from_slice(&h.as_bytes()[..N]);
         }
@@ -342,28 +345,26 @@ fn hash_pairs_x86<const N: usize>(
             done += groups32 * 32;
         }
         let rem = out.len() - done;
-        // On wide AVX-512 (Zen 5), one 32-lane double-pumped pairs call (~100 ns)
-        // beats two sequential 16-lane calls (~146 ns) for every remainder
-        // `17..=31` (e.g., BLINCS-128 `WOTS_OTK h=0` `N = 18` and BLINCS-144 `N = 22`).
-        if wide && rem >= 17 {
-            if done > 0 {
-                let tail_start = out.len() - 32;
-                let u = wrapping_add_usize(start_u, tail_start);
-                crate::ran_kernel(k512_x32 as *const ());
-                // Sound: `done > 0` guarantees `out.len() >= 32`; recomputing
-                // overlapping trailing pairs writes identical bytes in place.
-                unsafe {
-                    k512_x32(
-                        children[2 * tail_start..].as_ptr().cast(),
-                        1,
-                        prefix_w.as_ptr(),
-                        start_and_flags_u64(u, root_flags),
-                        key.as_ptr(),
-                        out[tail_start..].as_mut_ptr().cast(),
-                    );
-                }
-            } else {
-                x86_pairs_tail::<N, 32>(k512_x32, prefix_w, start_u, children, key, root_flags, out);
+        // When `done > 0` (`out.len() >= 32`), the 32-lane pairs kernel is
+        // already hot in L1I, so an overlapping `x32` tail finishes `rem >= 17`
+        // with zero extra code footprint. For `17..=31` (`done == 0`), stay on
+        // the already-hot 16-lane kernel + fast tail so small verify workloads
+        // never evict L1I with a cold 11.5 KiB `x32` kernel.
+        if wide && done > 0 && rem >= 17 {
+            let tail_start = out.len() - 32;
+            let u = wrapping_add_usize(start_u, tail_start);
+            crate::ran_kernel(k512_x32 as *const ());
+            // Sound: `done > 0` guarantees `out.len() >= 32`; recomputing
+            // overlapping trailing pairs writes identical bytes in place.
+            unsafe {
+                k512_x32(
+                    children[2 * tail_start..].as_ptr().cast(),
+                    1,
+                    prefix_w.as_ptr(),
+                    start_and_flags_u64(u, root_flags),
+                    key.as_ptr(),
+                    out[tail_start..].as_mut_ptr().cast(),
+                );
             }
             done += rem;
         }

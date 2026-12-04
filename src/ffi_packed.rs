@@ -314,28 +314,19 @@ fn hash_packed_groups_x86<const OUT: usize>(
             done += groups32 * 32;
         }
         let rem = outputs.len() - done;
-        // On wide AVX-512 (Zen 5), one 32-lane double-pumped call (~97 ns)
-        // beats a 16-lane call plus a serial or padded tail (120..167 ns) for
-        // every remainder `17..=31` (e.g., BLINCS-144 FORS `N = 17`, WOTS_OTK
-        // `N = 18, 22`).
-        if wide && rem >= 17 {
+        // When `done > 0` (`outputs.len() >= 32`), the 32-lane kernel is already
+        // hot in L1I, so an overlapping `x32` tail finishes `rem >= 17` cleanly
+        // with zero extra code footprint. For `17..=31` (`done == 0`), fall
+        // through to the 16-lane kernel + fast tail so small verify workloads
+        // never pull a cold 14 KiB `x32` kernel into the 32 KiB L1I cache.
+        if wide && done > 0 && rem >= 17 {
             let kernel = avx512_packed_x32_kernel(len);
-            if done > 0 {
-                let tail_start = outputs.len() - 32;
-                crate::ran_kernel(kernel as *const ());
-                // Sound: `done > 0` guarantees `outputs.len() >= 32`; recomputing
-                // overlapping trailing lanes writes identical bytes in place.
-                unsafe {
-                    kernel(input[tail_start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail_start..].as_mut_ptr().cast());
-                }
-            } else {
-                match len {
-                    16 => x86_packed_tail::<16, OUT, 32>(kernel, input, key, root_flags, outputs),
-                    32 => x86_packed_tail::<32, OUT, 32>(kernel, input, key, root_flags, outputs),
-                    48 => x86_packed_tail::<48, OUT, 32>(kernel, input, key, root_flags, outputs),
-                    56 => x86_packed_tail::<56, OUT, 32>(kernel, input, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 48, 56}}"),
-                }
+            let tail_start = outputs.len() - 32;
+            crate::ran_kernel(kernel as *const ());
+            // Sound: `done > 0` guarantees `outputs.len() >= 32`; recomputing
+            // overlapping trailing lanes writes identical bytes in place.
+            unsafe {
+                kernel(input[tail_start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail_start..].as_mut_ptr().cast());
             }
             done += rem;
         }
