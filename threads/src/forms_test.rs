@@ -466,4 +466,29 @@ fn packed_trunc16_and_pairs_16_trunc16_wrappers_match_core() {
     msg56[16..36].copy_from_slice(&children20[10]);
     msg56[36..56].copy_from_slice(&children20[11]);
     assert_eq!(out20_free[5], tree.hash(&msg56).as_bytes()[..20]);
+
+    let chain36_in: Vec<[u8; 36]> = (0..25)
+        .map(|i| {
+            let mut b = [0u8; 36];
+            b[0] = i as u8;
+            b[12..16].copy_from_slice(&(i as u32 + 1).to_le_bytes());
+            for (j, byte) in b[16..].iter_mut().enumerate() {
+                *byte = ((i * 19 + j * 7 + 3) & 0xff) as u8;
+            }
+            b
+        })
+        .collect();
+    let chain36_steps: Vec<u32> = (0..25).map(|i| (i as u32) % 6).collect();
+    let mut c36_free = [[0u8; 20]; 25];
+    let mut c36_tree = [[0u8; 20]; 25];
+    let mut c36v_free = [[0u8; 20]; 25];
+    let mut c36v_tree = [[0u8; 20]; 25];
+    throughput::hash_chains_36_trunc20(Mode::Plain, &chain36_in, 3, &mut c36_free);
+    tree.hash_chains_36_trunc20(&chain36_in, 3, &mut c36_tree);
+    assert_eq!(c36_free, c36_tree);
+    throughput::hash_chains_varlen_36_trunc20(Mode::Plain, &chain36_in, &chain36_steps, &mut c36v_free);
+    tree.hash_chains_varlen_36_trunc20(&chain36_in, &chain36_steps, &mut c36v_tree);
+    assert_eq!(c36v_free, c36v_tree);
+    assert_eq!(c36v_free[0], chain36_in[0][16..36]);
+    assert_eq!(c36v_free[3], c36_free[3]);
 }

@@ -378,6 +378,30 @@ fn run_tests() {
         }
         check(&chain_out[i] == &cur[16..32], b"varlen chain mismatch\0");
     }
+    let mut chain36_in = [[0u8; 36]; 5];
+    for (i, c) in chain36_in.iter_mut().enumerate() {
+        c[0] = (i + 3) as u8;
+        c[12] = 0xfe;
+        c[13] = 0xff;
+        c[14] = 0xff;
+        c[15] = 0xff;
+        c[16] = (i * 23) as u8;
+        c[35] = (i * 11 + 5) as u8;
+    }
+    let mut chain36_out = [[0u8; 20]; 5];
+    tree.hash_chains_varlen_36_trunc20(&chain36_in, &steps, &mut chain36_out);
+    for i in 0..5 {
+        let mut cur = [0u8; 36];
+        cur.copy_from_slice(&chain36_in[i]);
+        let mut step_w = u32::from_le_bytes([cur[12], cur[13], cur[14], cur[15]]);
+        for _ in 0..steps[i] {
+            cur[12..16].copy_from_slice(&step_w.to_le_bytes());
+            let d = hash(&cur);
+            cur[16..36].copy_from_slice(&d.as_bytes()[..20]);
+            step_w = step_w.wrapping_add(1);
+        }
+        check(&chain36_out[i] == &cur[16..36], b"varlen chain36 mismatch\0");
+    }
 
     // counter range + find
     let mut tmpl = [0x42u8; 36];

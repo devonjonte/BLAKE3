@@ -1624,6 +1624,85 @@ mod test {
         assert_eq!(chain_out[0], h2.as_bytes()[..16]);
         assert_eq!(chain_out[17], blake3::hash(&chain_in[17]).as_bytes()[..16]);
 
+        // Fixed-step and varlen 36-byte -> 20-byte SME2 chain kernels (N=20).
+        let mut chain36_in = [[0u8; 36]; 19];
+        for (i, slot) in chain36_in.iter_mut().enumerate() {
+            slot[..36].copy_from_slice(&chunks_buf[i * 36..(i + 1) * 36]);
+        }
+        let mut chain36_out = [[0u8; 20]; 19];
+        assert_eq!(
+            run_with_dormant_za([0, 0, 0, 1, 0, 0], false, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain36(
+                    chain36_in.as_flattened().as_ptr(),
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    2,
+                    chain36_out.as_flattened_mut().as_mut_ptr(),
+                    1,
+                )
+            }),
+            0
+        );
+        assert_eq!(
+            run_with_dormant_za([0; 6], true, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain36(
+                    chain36_in.as_flattened().as_ptr(),
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    2,
+                    chain36_out.as_flattened_mut().as_mut_ptr(),
+                    1,
+                )
+            }),
+            16
+        );
+        let mut ref36 = chain36_in[0];
+        let s36_0 = u32::from_le_bytes(ref36[12..16].try_into().unwrap());
+        let h36_1 = blake3::hash(&ref36);
+        ref36[12..16].copy_from_slice(&s36_0.wrapping_add(1).to_le_bytes());
+        ref36[16..36].copy_from_slice(&h36_1.as_bytes()[..20]);
+        let h36_2 = blake3::hash(&ref36);
+        assert_eq!(chain36_out[0], h36_2.as_bytes()[..20]);
+        let mut ref36_18 = chain36_in[18];
+        let s36_18 = u32::from_le_bytes(ref36_18[12..16].try_into().unwrap());
+        let h36_18_1 = blake3::hash(&ref36_18);
+        ref36_18[12..16].copy_from_slice(&s36_18.wrapping_add(1).to_le_bytes());
+        ref36_18[16..36].copy_from_slice(&h36_18_1.as_bytes()[..20]);
+        let h36_18_2 = blake3::hash(&ref36_18);
+        assert_eq!(chain36_out[18], h36_18_2.as_bytes()[..20]);
+
+        chain36_out.fill([0u8; 20]);
+        assert_eq!(
+            run_with_dormant_za([0, 0, 0, 1, 0, 0], false, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain36_varlen(
+                    chain36_in.as_flattened().as_ptr(),
+                    varlen_steps.as_ptr(),
+                    varlen_order.as_ptr(),
+                    18,
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    chain36_out.as_flattened_mut().as_mut_ptr(),
+                )
+            }),
+            0
+        );
+        assert_eq!(
+            run_with_dormant_za([0; 6], true, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain36_varlen(
+                    chain36_in.as_flattened().as_ptr(),
+                    varlen_steps.as_ptr(),
+                    varlen_order.as_ptr(),
+                    18,
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    chain36_out.as_flattened_mut().as_mut_ptr(),
+                )
+            }),
+            16
+        );
+        assert_eq!(chain36_out[0], h36_2.as_bytes()[..20]);
+        assert_eq!(chain36_out[17], blake3::hash(&chain36_in[17]).as_bytes()[..20]);
+
         // Direct-load 16-lane SME2 16-byte Merkle pair-folding kernel.
         let pairs_prefix = [0x1122_3344u32, 0x5566_7788, 0x99aa_bbcc];
         let pairs_start_flags = u64::from(100u32) | (u64::from(packed_flags) << 32);
