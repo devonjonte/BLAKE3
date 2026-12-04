@@ -142,8 +142,14 @@ The throughput API, for power users.
   The hashes of a `Batch`'s messages, in `mode`, on the calling thread.
 - `fn hash_many_trunc16<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 16]])`  
   The first 16 bytes of each digest in a batch, in `mode`.
+- `fn hash_many_trunc20<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 20]])`  
+  The first 20 bytes of each digest in a batch, in `mode`.
+- `fn hash_many_xof40<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 40]])`  
+  The first 40 bytes of each extended output (`XOF`) in a batch, in `mode`.
 - `fn hash_pairs_16_trunc16(mode: Mode<'_>, prefix: &[u8; 12], start_u: u32, children: &[[u8; 16]], out: &mut [[u8; 16]])`  
   Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent digests in `mode`, with a shared 12-byte domain prefix and an auto-incrementing 32-bit little-endian counter `start_u.wrapping_add(i)` for `i in 0..out.len()`.
+- `fn hash_pairs_20_trunc20(mode: Mode<'_>, prefix: &[u8; 12], start_u: u32, children: &[[u8; 20]], out: &mut [[u8; 20]])`  
+  Fold `out.len()` adjacent 20-byte child pairs into 20-byte parent digests in `mode`, with a shared 12-byte domain prefix and an auto-incrementing 32-bit little-endian counter `start_u.wrapping_add(i)` for `i in 0..out.len()`.
 - `fn hash_counter_range(mode: Mode<'_>, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 32]])`  
   Hash `out.len()` single-block messages derived from `template` (`4..=64` bytes) in `mode`, replacing the 4-byte little-endian word at byte offset `counter_word * 4` with `start.wrapping_add(i)` (modulo 2^32) for `i in 0..out.len()`.
 - `fn hash_counter_range_trunc16(mode: Mode<'_>, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]])`  
@@ -247,7 +253,10 @@ fn on_this_core(self) -> Self
 fn hash(&self, input: &[u8]) -> Hash
 fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 32]])
 fn hash_many_trunc16<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 16]])
+fn hash_many_trunc20<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 20]])
+fn hash_many_xof40<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 40]])
 fn hash_pairs_16_trunc16(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 16]], out: &mut [[u8; 16]])
+fn hash_pairs_20_trunc20(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 20]], out: &mut [[u8; 20]])
 fn hash_counter_range(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 32]])
 fn hash_counter_range_trunc16(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]])
 fn find_counter_range(&self, template: &[u8], counter_word: usize, start: u32, count: u64, mask: u32, target: u32, matches: &mut [(u32, [u8; 32])]) -> usize

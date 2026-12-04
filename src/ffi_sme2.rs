@@ -1476,7 +1476,7 @@ mod test {
             16
         );
         let packed_flags = (crate::CHUNK_START | crate::CHUNK_END | crate::ROOT) as u32;
-        for len in [16usize, 32, 48] {
+        for len in [16usize, 32, 48, 56] {
             assert_eq!(
                 run_with_dormant_za([0, 0, 1, 0, 0, 0], false, &mut || unsafe {
                     crate::ffi_packed::call_sme2_packed(len, chunks_buf.as_ptr(), crate::IV.as_ptr(), packed_flags, out_18.as_flattened_mut().as_mut_ptr(), 1)
@@ -1662,6 +1662,43 @@ mod test {
         pair0_msg[12..16].copy_from_slice(&100u32.to_le_bytes());
         pair0_msg[16..48].copy_from_slice(&chunks_buf[..32]);
         assert_eq!(pairs_out[0], blake3::hash(&pair0_msg).as_bytes()[..16]);
+
+        // Direct-load 16-lane SME2 20-byte Merkle pair-folding kernel.
+        let mut pairs20_out = [[0u8; 20]; 16];
+        assert_eq!(
+            run_with_dormant_za([0, 0, 0, 0, 1, 0], false, &mut || unsafe {
+                crate::ffi_pairs::call_sme2_pairs20(
+                    chunks_buf.as_ptr(),
+                    pairs_prefix.as_ptr(),
+                    crate::IV.as_ptr(),
+                    pairs_start_flags,
+                    pairs20_out.as_flattened_mut().as_mut_ptr(),
+                    1,
+                )
+            }),
+            0
+        );
+        assert!(pairs20_out.iter().all(|s| *s == [0u8; 20]), "declined SME2 pairs20 call must leave output untouched");
+        assert_eq!(
+            run_with_dormant_za([0; 6], true, &mut || unsafe {
+                crate::ffi_pairs::call_sme2_pairs20(
+                    chunks_buf.as_ptr(),
+                    pairs_prefix.as_ptr(),
+                    crate::IV.as_ptr(),
+                    pairs_start_flags,
+                    pairs20_out.as_flattened_mut().as_mut_ptr(),
+                    1,
+                )
+            }),
+            16
+        );
+        let mut pair20_msg = [0u8; 56];
+        for (i, &w) in pairs_prefix.iter().enumerate() {
+            pair20_msg[4 * i..4 * (i + 1)].copy_from_slice(&w.to_le_bytes());
+        }
+        pair20_msg[12..16].copy_from_slice(&100u32.to_le_bytes());
+        pair20_msg[16..56].copy_from_slice(&chunks_buf[..40]);
+        assert_eq!(pairs20_out[0], blake3::hash(&pair20_msg).as_bytes()[..20]);
         pair0_msg[12..16].copy_from_slice(&115u32.to_le_bytes());
         pair0_msg[16..48].copy_from_slice(&chunks_buf[15 * 32..16 * 32]);
         assert_eq!(pairs_out[15], blake3::hash(&pair0_msg).as_bytes()[..16]);

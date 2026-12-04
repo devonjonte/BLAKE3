@@ -1271,6 +1271,11 @@ pub(crate) mod domain {
         }
 
         #[inline(always)]
+        pub(crate) const fn from_raw(key: CVWords, flags: u8) -> Self {
+            Self { key, flags }
+        }
+
+        #[inline(always)]
         pub(crate) const fn key(&self) -> &CVWords {
             &self.key
         }
@@ -1497,6 +1502,20 @@ pub(crate) fn hash_many_trunc16_serial(input: &[u8], message_len: usize, slot: u
     let platform = Platform::detect();
     let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
     many::hash_many_trunc16_on(input, message_len, slot, key, flags, out, turn.platform());
+}
+
+#[inline]
+pub(crate) fn hash_many_trunc20_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; 20]]) {
+    let platform = Platform::detect();
+    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
+    many::hash_many_trunc20_on(input, message_len, slot, key, flags, out, turn.platform());
+}
+
+#[inline]
+pub(crate) fn hash_many_xof40_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; 40]]) {
+    let platform = Platform::detect();
+    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
+    many::hash_many_xof40_on(input, message_len, slot, key, flags, out, turn.platform());
 }
 
 mod hasher;

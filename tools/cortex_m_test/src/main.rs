@@ -317,6 +317,42 @@ fn run_tests() {
         check(&pair_out[i] == &hash(&msg).as_bytes()[..16], b"pairs16 mismatch\0");
     }
 
+    // packed 56 B + trunc20 + xof40 + pairs20_trunc20
+    let mut packed56 = [[0u8; 56]; 9];
+    for (i, slot) in packed56.iter_mut().enumerate() {
+        for (j, b) in slot.iter_mut().enumerate() {
+            *b = ((i * 23 + j * 11 + 5) & 0xff) as u8;
+        }
+    }
+    let mut out20 = [[0u8; 20]; 9];
+    let mut out40 = [[0u8; 40]; 9];
+    tree.hash_many_trunc20(&packed56[..], &mut out20);
+    tree.hash_many_xof40(&packed56[..], &mut out40);
+    for i in 0..9 {
+        let mut xof = [0u8; 40];
+        let mut h = Hasher::new(Mode::Plain, None);
+        h.update(&packed56[i]);
+        h.finalize_xof().fill(&mut xof);
+        check(&out20[i] == &xof[..20], b"hash_many_trunc20 mismatch\0");
+        check(&out40[i] == &xof, b"hash_many_xof40 mismatch\0");
+    }
+    let mut children20 = [[0u8; 20]; 14];
+    for (i, c) in children20.iter_mut().enumerate() {
+        for (j, b) in c.iter_mut().enumerate() {
+            *b = ((i * 17 + j * 13 + 1) & 0xff) as u8;
+        }
+    }
+    let mut pair20_out = [[0u8; 20]; 7];
+    tree.hash_pairs_20_trunc20(&prefix, u32::MAX - 2, &children20, &mut pair20_out);
+    for i in 0..7 {
+        let mut msg = [0u8; 56];
+        msg[..12].copy_from_slice(&prefix);
+        msg[12..16].copy_from_slice(&(u32::MAX - 2).wrapping_add(i as u32).to_le_bytes());
+        msg[16..36].copy_from_slice(&children20[2 * i]);
+        msg[36..56].copy_from_slice(&children20[2 * i + 1]);
+        check(&pair20_out[i] == &hash(&msg).as_bytes()[..20], b"pairs20 mismatch\0");
+    }
+
     // chains + varlen chains
     let mut chain_in = [[0u8; 32]; 5];
     for (i, c) in chain_in.iter_mut().enumerate() {
