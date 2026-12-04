@@ -79,10 +79,14 @@ fn hash_chain_serial_one<const IN: usize, const OUT: usize>(init: &[u8; IN], ste
         out.copy_from_slice(&init[16..IN]);
         return out;
     }
+    let root_flags = flags + ROOT_BLOCK_FLAGS;
+    #[cfg(target_arch = "arm")]
+    if matches!(platform, Platform::CortexM) {
+        return crate::cortex_m::hash_chain_one::<IN, OUT>(init, steps, key, root_flags);
+    }
     let mut block = [0u8; BLOCK_LEN];
     block[..IN].copy_from_slice(init);
     let mut step = u32::from_le_bytes([init[12], init[13], init[14], init[15]]);
-    let root_flags = flags + ROOT_BLOCK_FLAGS;
     let block_len = u8::try_from(IN).expect("chain input length fits in u8");
     for _ in 0..steps {
         block[12..16].copy_from_slice(&step.to_le_bytes());

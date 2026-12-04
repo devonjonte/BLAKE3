@@ -89,7 +89,9 @@ unsafe extern "C" {
     static mut _edata: u32;
     static _sidata: u32;
 
-    fn blake3_servil_compress16_thumbv8m(cv: *const u32, block: *const u8, meta: *const u32, out: *mut u32);
+    fn blake3_servil_compress16a_thumbv8m(cv: *const u32, block: *const u32, meta: *const u32, out: *mut u32);
+    fn blake3_servil_compress8_w36a_thumbv8m(cv: *mut u32, msg9: *const u32, meta: *const u32);
+    fn blake3_servil_unpack16_thumbv8m(src: *const u8, dst: *mut u32);
     #[cfg(expect_mve)]
     fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
 }
@@ -203,34 +205,86 @@ fn run_tests() {
     }
     puts(b"  [ok] 35/35 official BLAKE3 test vectors (hash, keyed, derive, XOF)\n\0");
 
-    // 3. Unaligned inputs (+1, +2, +3) with CCR.UNALIGN_TRP = 1 enabled around
-    //    our Thumb-2 assembly kernel!
+    // 3. Aligned compress16a, compress8_w36a, and unaligned unpack16 (+1, +2, +3)
+    //    plus Rust TreeHasher/hash at boundary lengths under CCR.UNALIGN_TRP = 1!
     let mut unaligned = [0u8; 70];
     fill_pattern(&mut unaligned);
-    let mut aligned = [0u8; 64];
-    aligned.copy_from_slice(&unaligned[3..67]);
+    let mut aligned_bytes = [0u8; 64];
+    aligned_bytes.copy_from_slice(&unaligned[3..67]);
+    let aligned_words: [u32; 16] =
+        core::array::from_fn(|i| u32::from_le_bytes([aligned_bytes[4 * i], aligned_bytes[4 * i + 1], aligned_bytes[4 * i + 2], aligned_bytes[4 * i + 3]]));
+    let mut w36_words = [0u32; 16];
+    w36_words[..9].copy_from_slice(&aligned_words[..9]);
     let cv: [u32; 8] = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19];
     let meta: [u32; 4] = [0x89AB_CDEF, 0x0123_4567, 64, 0x0B];
+    let meta36: [u32; 4] = [0, 0, 36, 0x0B];
     let mut out_aligned = [0u32; 16];
     let mut out_unaligned = [0u32; 16];
+    let mut out_w36_full = [0u32; 16];
+    let mut cv_w36 = cv;
     unsafe {
         let ccr = 0xE000_ED14 as *mut u32;
         let old_ccr = read_volatile(ccr);
         write_volatile(ccr, old_ccr | (1 << 3)); // UNALIGN_TRP = 1
         asm!("dsb", "isb", options(nostack));
 
-        blake3_servil_compress16_thumbv8m(cv.as_ptr(), aligned.as_ptr(), meta.as_ptr(), out_aligned.as_mut_ptr());
+        blake3_servil_compress16a_thumbv8m(cv.as_ptr(), aligned_words.as_ptr(), meta.as_ptr(), out_aligned.as_mut_ptr());
+        blake3_servil_compress16a_thumbv8m(cv.as_ptr(), w36_words.as_ptr(), meta36.as_ptr(), out_w36_full.as_mut_ptr());
+        blake3_servil_compress8_w36a_thumbv8m(cv_w36.as_mut_ptr(), w36_words.as_ptr(), meta36.as_ptr());
+        check(cv_w36 == out_w36_full[..8], b"compress8_w36a vs compress16a mismatch\0");
+
         for off in 1..=3usize {
             let mut tmp = [0u8; 70];
-            tmp[off..off + 64].copy_from_slice(&aligned);
-            blake3_servil_compress16_thumbv8m(cv.as_ptr(), tmp.as_ptr().add(off), meta.as_ptr(), out_unaligned.as_mut_ptr());
-            check(out_aligned == out_unaligned, b"unaligned compress16 mismatch\0");
+            tmp[off..off + 64].copy_from_slice(&aligned_bytes);
+            let mut unpacked = [0u32; 16];
+            blake3_servil_unpack16_thumbv8m(tmp.as_ptr().add(off), unpacked.as_mut_ptr());
+            blake3_servil_compress16a_thumbv8m(cv.as_ptr(), unpacked.as_ptr(), meta.as_ptr(), out_unaligned.as_mut_ptr());
+            check(out_aligned == out_unaligned, b"unaligned compress16a mismatch\0");
+            // Also exercise Rust compress_in_place dispatch across boundary lengths at unaligned offsets.
+            let unalign_tree = TreeHasher::new(Mode::Plain);
+            for &len in &[0usize, 1, 32, 35, 36, 37, 64] {
+                let h_aligned = unalign_tree.hash(&aligned_bytes[..len]);
+                let h_unaligned = unalign_tree.hash(&tmp[off..off + len]);
+                check(h_aligned == h_unaligned, b"Rust unaligned hash mismatch\0");
+            }
+            // Exercise in-loop chain32 and chain36 kernels on unaligned inputs under UNALIGN_TRP=1.
+            let mut c32_ref = [0u8; 32];
+            c32_ref.copy_from_slice(&aligned_bytes[..32]);
+            let mut c32_out = [[0u8; 16]; 1];
+            let mut c32_u_in = [0u8; 40];
+            c32_u_in[off..off + 32].copy_from_slice(&c32_ref);
+            let c32_u_slot: &[u8; 32] = c32_u_in[off..off + 32].try_into().unwrap();
+            unalign_tree.hash_chains_32_trunc16(core::slice::from_ref(c32_u_slot), 3, &mut c32_out);
+            let mut step_w = u32::from_le_bytes([c32_ref[12], c32_ref[13], c32_ref[14], c32_ref[15]]);
+            for _ in 0..3 {
+                c32_ref[12..16].copy_from_slice(&step_w.to_le_bytes());
+                let d = hash(&c32_ref);
+                c32_ref[16..32].copy_from_slice(&d.as_bytes()[..16]);
+                step_w = step_w.wrapping_add(1);
+            }
+            check(&c32_out[0] == &c32_ref[16..32], b"unaligned chain32 mismatch\0");
+
+            let mut c36_ref = [0u8; 36];
+            c36_ref.copy_from_slice(&aligned_bytes[..36]);
+            let mut c36_out = [[0u8; 20]; 1];
+            let mut c36_u_in = [0u8; 44];
+            c36_u_in[off..off + 36].copy_from_slice(&c36_ref);
+            let c36_u_slot: &[u8; 36] = c36_u_in[off..off + 36].try_into().unwrap();
+            unalign_tree.hash_chains_36_trunc20(core::slice::from_ref(c36_u_slot), 3, &mut c36_out);
+            let mut step_w = u32::from_le_bytes([c36_ref[12], c36_ref[13], c36_ref[14], c36_ref[15]]);
+            for _ in 0..3 {
+                c36_ref[12..16].copy_from_slice(&step_w.to_le_bytes());
+                let d = hash(&c36_ref);
+                c36_ref[16..36].copy_from_slice(&d.as_bytes()[..20]);
+                step_w = step_w.wrapping_add(1);
+            }
+            check(&c36_out[0] == &c36_ref[16..36], b"unaligned chain36 mismatch\0");
         }
 
         write_volatile(ccr, old_ccr);
         asm!("dsb", "isb", options(nostack));
     }
-    puts(b"  [ok] compress16_thumbv8m with CCR.UNALIGN_TRP=1 at offsets +1/+2/+3\n\0");
+    puts(b"  [ok] compress16a + compress8_w36a + unpack16 + Rust shim under CCR.UNALIGN_TRP=1 (+1/+2/+3)\n\0");
 
     // 3b. When built with Helium MVE enabled, directly verify compress4_mve
     //     linked & matches 4 independent scalar compressions under UNALIGN_TRP=1.
@@ -240,7 +294,7 @@ fn run_tests() {
         let mut msg4 = [[0u32; 4]; 16];
         let mut meta4 = [[0u32; 4]; 4];
         let mut scalar_cv = [[0u32; 8]; 4];
-        let mut scalar_blk = [[0u8; 64]; 4];
+        let mut scalar_blk = [[0u32; 16]; 4];
         let mut scalar_meta = [[0u32; 4]; 4];
         for lane in 0..4usize {
             for w in 0..8usize {
@@ -251,7 +305,7 @@ fn run_tests() {
             for w in 0..16usize {
                 let v = 0x0102_0304u32.wrapping_mul((w as u32 + 1) ^ ((lane as u32 + 1) << 5));
                 msg4[w][lane] = v;
-                scalar_blk[lane][w * 4..w * 4 + 4].copy_from_slice(&v.to_le_bytes());
+                scalar_blk[lane][w] = v;
             }
             let m = [0x1000_0000u32 + lane as u32, lane as u32 * 7, 64, 0x0B];
             scalar_meta[lane] = m;
@@ -271,7 +325,7 @@ fn run_tests() {
         for lane in 0..4usize {
             let mut out16 = [0u32; 16];
             unsafe {
-                blake3_servil_compress16_thumbv8m(scalar_cv[lane].as_ptr(), scalar_blk[lane].as_ptr(), scalar_meta[lane].as_ptr(), out16.as_mut_ptr());
+                blake3_servil_compress16a_thumbv8m(scalar_cv[lane].as_ptr(), scalar_blk[lane].as_ptr(), scalar_meta[lane].as_ptr(), out16.as_mut_ptr());
             }
             for w in 0..8usize {
                 check(cv4[w][lane] == out16[w], b"compress4_mve vs scalar mismatch\0");

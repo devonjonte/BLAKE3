@@ -219,6 +219,40 @@ class ThumbVerifierTests(unittest.TestCase):
         debug_only = "RELOCATION RECORDS FOR [.debug_info]:\n00000014 R_ARM_ABS32  .text\n"
         thumb.parse_relocations(debug_only, 0x0, 0x40)
 
+    def test_shifted_ror_add_eor_and_invalid_shift_rejected(self):
+        a = BitVec("a", 32)
+        b = BitVec("b", 32)
+        m = _machine()
+        m.r["r0"] = a
+        m.r["r1"] = b
+        thumb.step(m, 0, 4, "add.w", ["r2", "r0", "r1", "ror #7"])
+        thumb.step(m, 4, 4, "eor.w", ["r3", "r0", "r1", "ror #8"])
+        s = Solver()
+        s.add(m.r["r2"] != a + RotateRight(b, 7))
+        self.assertEqual(s.check(), unsat)
+        s2 = Solver()
+        s2.add(m.r["r3"] != (a ^ RotateRight(b, 8)))
+        self.assertEqual(s2.check(), unsat)
+        with self.assertRaisesRegex(Unproved, "unmodelled add shift"):
+            thumb.step(m, 8, 4, "add.w", ["r2", "r0", "r1", "lsl #1"])
+
+    def test_subs_bne_flag_loop_and_stale_flag_invalidation(self):
+        m = _machine()
+        m.r["r3"] = BitVecVal(2, 32)
+        thumb.step(m, 0, 4, "subs.w", ["r3", "r3", "#1"])
+        self.assertEqual(thumb.step(m, 4, 4, "bne.w", ["0x20"]), 0x20)
+        thumb.step(m, 8, 4, "subs.w", ["r3", "r3", "#1"])
+        self.assertEqual(thumb.step(m, 12, 4, "bne.w", ["0x20"]), 16)
+        # Non-flag-preserving instruction clears Z so a subsequent bne fails closed.
+        thumb.step(m, 16, 4, "subs.w", ["r3", "r3", "#1"])
+        thumb.step(m, 20, 4, "add.w", ["r0", "r3", "#1"])
+        with self.assertRaisesRegex(Unproved, "unknown Z flag"):
+            thumb.step(m, 24, 4, "bne.w", ["0x20"])
+        # Symbolic subs result must be rejected.
+        m.r["r4"] = BitVec("sym_steps", 32)
+        with self.assertRaisesRegex(Unproved, "symbolic subs flag"):
+            thumb.step(m, 28, 4, "subs.w", ["r4", "r4", "#1"])
+
 
 if __name__ == "__main__":
     unittest.main()

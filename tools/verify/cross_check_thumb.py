@@ -52,11 +52,20 @@ SECTIONS {
 HARNESS_C = """\
 #include <stdint.h>
 
-extern void blake3_servil_compress16_thumbv8m(
+extern void blake3_servil_compress16a_thumbv8m(
     const uint32_t cv[8],
-    const uint8_t block[64],
+    const uint32_t block[16],
     const uint32_t meta[4],
     uint32_t out[16]);
+
+extern void blake3_servil_compress8_w36a_thumbv8m(
+    uint32_t cv[8],
+    const uint32_t msg9[9],
+    const uint32_t meta[4]);
+
+extern void blake3_servil_unpack16_thumbv8m(
+    const uint8_t src[64],
+    uint32_t dst[16]);
 
 struct TestCase {
     uint32_t cv[8];
@@ -100,7 +109,7 @@ static void exit_qemu(uint32_t code) {
 __attribute__((naked))
 static uint32_t call_checked(
     const uint32_t *cv,
-    const uint8_t *block,
+    const uint32_t *block,
     const uint32_t *meta,
     uint32_t *out,
     const uint32_t *saved_in)
@@ -110,9 +119,36 @@ static uint32_t call_checked(
         "ldr.w r12, [sp, #36]\\n"        /* 5th arg: saved_in */
         "ldmia r12, {r4-r11}\\n"         /* seed r4..r11 with sentinels */
         "push.w {r12}\\n"                /* +4 bytes = 40 bytes total (8-byte AAPCS aligned!) */
-        "bl blake3_servil_compress16_thumbv8m\\n"
+        "bl blake3_servil_compress16a_thumbv8m\\n"
         "pop.w {r12}\\n"
         /* Compare r4..r11 against saved_in[0..7] into r0 (0 == all match). */
+        "movs r0, #0\\n"
+        "ldr.w r1, [r12, #0]\\n  eor.w r1, r1, r4\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #4]\\n  eor.w r1, r1, r5\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #8]\\n  eor.w r1, r1, r6\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #12]\\n eor.w r1, r1, r7\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #16]\\n eor.w r1, r1, r8\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #20]\\n eor.w r1, r1, r9\\n  orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #24]\\n eor.w r1, r1, r10\\n orr.w r0, r0, r1\\n"
+        "ldr.w r1, [r12, #28]\\n eor.w r1, r1, r11\\n orr.w r0, r0, r1\\n"
+        "pop.w {r4-r11, pc}\\n"
+    );
+}
+
+__attribute__((naked))
+static uint32_t call_checked_w36(
+    uint32_t *cv,
+    const uint32_t *msg9,
+    const uint32_t *meta,
+    const uint32_t *saved_in)
+{
+    __asm__ volatile(
+        "push.w {r4-r11, lr}\\n"         /* 36 bytes pushed */
+        "mov r12, r3\\n"                 /* 4th arg: saved_in */
+        "ldmia r12, {r4-r11}\\n"
+        "push.w {r12}\\n"                /* +4 bytes = 40 bytes total (8-byte AAPCS aligned!) */
+        "bl blake3_servil_compress8_w36a_thumbv8m\\n"
+        "pop.w {r12}\\n"
         "movs r0, #0\\n"
         "ldr.w r1, [r12, #0]\\n  eor.w r1, r1, r4\\n  orr.w r0, r0, r1\\n"
         "ldr.w r1, [r12, #4]\\n  eor.w r1, r1, r5\\n  orr.w r0, r0, r1\\n"
@@ -133,9 +169,14 @@ void _start(void) {
     __asm__ volatile("dsb\\nisb" ::: "memory");
 
     uint32_t out[16];
+    uint32_t cv36[8];
+    uint32_t aligned[16];
     for (uint32_t i = 0; i < NUM_CASES; i++) {
         const struct TestCase *tc = &CASES[i];
-        uint32_t abi_err = call_checked(tc->cv, tc->block + tc->offset, tc->meta, out, tc->saved);
+        blake3_servil_unpack16_thumbv8m(tc->block + tc->offset, aligned);
+        uint32_t abi_err = call_checked(tc->cv, aligned, tc->meta, out, tc->saved);
+        for (int w = 0; w < 8; w++) cv36[w] = tc->cv[w];
+        abi_err |= call_checked_w36(cv36, aligned, tc->meta, tc->saved);
         put_str("CASE ");
         put_hex32(i);
         put_str(" ");
@@ -143,6 +184,10 @@ void _start(void) {
         for (int w = 0; w < 16; w++) {
             put_str(" ");
             put_hex32(out[w]);
+        }
+        for (int w = 0; w < 8; w++) {
+            put_str(" ");
+            put_hex32(cv36[w]);
         }
         put_str("\\n");
     }
@@ -201,7 +246,7 @@ def run_model(code, entry, cv, block_64, meta, saved):
     meta_b = b"".join(struct.pack("<I", w) for w in meta)
     regions = {
         "cv": Region("cv", 32, False, lambda o: BitVecVal(cv_b[o], 8), align=4),
-        "block": Region("block", 64, False, lambda o: BitVecVal(block_64[o], 8), align=1),
+        "block": Region("block", 64, False, lambda o: BitVecVal(block_64[o], 8), align=4),
         "meta": Region("meta", 16, False, lambda o: BitVecVal(meta_b[o], 8), align=4),
         "out": Region("out", 64, True, None, align=4),
         "stack": Region("stack", 4096, True, None, align=8),
@@ -223,6 +268,31 @@ def run_model(code, entry, cv, block_64, meta, saved):
     return out_words
 
 
+def run_model_w36(code, entry, cv, block_64, meta, saved):
+    cv_b = b"".join(struct.pack("<I", w) for w in cv)
+    meta_b = b"".join(struct.pack("<I", w) for w in meta)
+    regions = {
+        "cv": Region("cv", 32, True, lambda o: BitVecVal(cv_b[o], 8), align=4),
+        "msg9": Region("msg9", 36, False, lambda o: BitVecVal(block_64[o], 8), align=4),
+        "meta": Region("meta", 16, False, lambda o: BitVecVal(meta_b[o], 8), align=4),
+        "stack": Region("stack", 4096, True, None, align=8),
+        "return": Region("return", 0, False, None, align=4),
+    }
+    m = Machine(code, regions)
+    for i in range(8):
+        m.r[f"r{4 + i}"] = BitVecVal(saved[i], 32)
+    m.r["r0"] = Ptr("cv", 0)
+    m.r["r1"] = Ptr("msg9", 0)
+    m.r["r2"] = Ptr("meta", 0)
+    thumb.run(m, entry)
+    out_bytes = bytes(simplify(regions["cv"].read_byte(o)).as_long() for o in range(32))
+    out_words = list(struct.unpack("<8I", out_bytes))
+    saved_after = [simplify(m.r[f"r{4 + i}"]).as_long() for i in range(8)]
+    if saved_after != saved:
+        raise AssertionError(f"w36 model r4..r11 clobbered: {saved_after} != {saved}")
+    return out_words
+
+
 def main():
     qemu = _qemu()
     if not qemu:
@@ -234,9 +304,12 @@ def main():
     src_asm = os.path.join(ROOT_DIR, "c", "blake3_scalar_thumbv8m.S")
     obj_asm = thumb.assemble(src_asm)
     syms = thumb.symbols(obj_asm)
-    entry = syms["blake3_servil_compress16_thumbv8m"]
-    stop = syms["blake3_servil_compress16_thumbv8m_end"]
+    entry = syms["blake3_servil_compress16a_thumbv8m"]
+    stop = syms["blake3_servil_compress16a_thumbv8m_end"]
     code = thumb.disassemble(obj_asm, entry, stop)
+    entry_w36 = syms["blake3_servil_compress8_w36a_thumbv8m"]
+    stop_w36 = syms["blake3_servil_compress8_w36a_thumbv8m_end"]
+    code_w36 = thumb.disassemble(obj_asm, entry_w36, stop_w36)
 
     d = tempfile.mkdtemp()
     with open(os.path.join(d, "cases.h"), "w") as f:
@@ -299,15 +372,19 @@ def main():
         if abi_err != 0:
             raise AssertionError(f"case {idx}: QEMU reported callee-saved clobber mask {abi_err:#x}")
         qemu_words = [int(w, 16) for w in parts[3:19]]
+        qemu_w36 = [int(w, 16) for w in parts[19:27]]
         cv, meta, _off, block_64, _padded, saved = cases[idx]
         mod_words = run_model(code, entry, cv, block_64, meta, saved)
+        mod_w36 = run_model_w36(code_w36, entry_w36, cv, block_64, meta, saved)
         if qemu_words != mod_words:
-            raise AssertionError(f"case {idx} mismatch:\n  QEMU : {qemu_words}\n  model: {mod_words}")
+            raise AssertionError(f"case {idx} compress16 mismatch:\n  QEMU : {qemu_words}\n  model: {mod_words}")
+        if qemu_w36 != mod_w36:
+            raise AssertionError(f"case {idx} compress8_w36 mismatch:\n  QEMU : {qemu_w36}\n  model: {mod_w36}")
         seen_indices.add(idx)
 
     if seen_indices != set(range(len(cases))):
         raise AssertionError(f"expected cases 0..{len(cases) - 1}, parsed {len(seen_indices)} distinct (stderr={proc.stderr!r})")
-    print(f"cross_check_thumb: {len(seen_indices)}/{len(cases)} random cases (offsets +0..+3, UNALIGN_TRP=1, ABI check) match QEMU cortex-m33 bit-for-bit")
+    print(f"cross_check_thumb: {len(seen_indices)}/{len(cases)} random cases (compress16 + compress8_w36, UNALIGN_TRP=1, ABI check) match QEMU cortex-m33 bit-for-bit")
 
 
 LINKER_SCRIPT_M55 = """\

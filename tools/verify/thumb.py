@@ -25,7 +25,7 @@ import shutil
 import subprocess
 import tempfile
 
-from z3 import BitVecVal, Concat, Extract, LShR, RotateRight, ZeroExt, Z3_OP_BLSHR, is_app_of, is_bv_value
+from z3 import BitVecVal, Concat, Extract, LShR, RotateRight, ZeroExt, Z3_OP_BLSHR, is_app_of, is_bv_value, simplify
 
 
 class Unproved(Exception):
@@ -160,6 +160,7 @@ class Machine:
         self.q = {q: [BitVecVal(0, 32) for _ in range(4)] for q in QREGS}
         self.r["sp"] = Ptr("stack", regions["stack"].size)
         self.r["lr"] = Ptr("return", 0)
+        self.z = None
         self.steps = 0
 
     def reg(self, name):
@@ -315,6 +316,10 @@ def step(m, pc, sz, mnem, ops):
     base_mnem = mnem[:-2] if mnem.endswith(".w") else mnem
     if not m.allow_mve and base_mnem.startswith("v"):
         raise Unproved(f"FP/MVE instruction {mnem!r} disallowed in scalar-only proof at {pc:#x}")
+    # Only flag-preserving instructions keep `m.z` valid; any other opcode clears
+    # it unless explicitly set below (`adds`/`subs`), preventing stale-flag reads.
+    if base_mnem not in ("str", "ldr", "ldrb", "push", "pop", "bne", "bx", "movw", "movt", "vpush", "vpop", "vldrw", "vstrw", "vadd", "veor", "vshr", "vsli"):
+        m.z = None
     nxt = pc + sz
 
     if base_mnem == "push":
@@ -393,18 +398,63 @@ def step(m, pc, sz, mnem, ops):
         m.set(dst, Concat(hi, lo))
         return nxt
 
-    if base_mnem == "add" and len(ops) == 3:
+    if base_mnem in ("add", "adds") and len(ops) == 3 and ops[2].strip().startswith("#"):
         dst = _check_gpr(ops[0], allow_lr=False)
         lhs = _check_gpr(ops[1], allow_lr=True)
-        rhs = _check_gpr(ops[2], allow_lr=True)
-        m.set(dst, m.reg(lhs) + m.reg(rhs))
+        res = m.reg(lhs) + BitVecVal(_imm(ops[2]), 32)
+        m.set(dst, res)
+        if base_mnem == "adds":
+            val = simplify(res)
+            m.z = (val.as_long() == 0) if is_bv_value(val) else None
         return nxt
 
-    if base_mnem == "eor" and len(ops) == 3:
+    if base_mnem == "subs" and len(ops) == 3 and ops[2].strip().startswith("#"):
         dst = _check_gpr(ops[0], allow_lr=False)
         lhs = _check_gpr(ops[1], allow_lr=True)
-        rhs = _check_gpr(ops[2], allow_lr=True)
-        m.set(dst, m.reg(lhs) ^ m.reg(rhs))
+        res = simplify(m.reg(lhs) - BitVecVal(_imm(ops[2]), 32))
+        m.set(dst, res)
+        if not is_bv_value(res):
+            raise Unproved(f"symbolic subs flag at {pc:#x}: {res!r}")
+        m.z = (res.as_long() == 0)
+        return nxt
+
+    if base_mnem == "bne" and len(ops) == 1:
+        if m.z is None:
+            raise Unproved(f"bne with unknown Z flag at {pc:#x}")
+        tm = re.match(r"(?:0x)?([0-9a-fA-F]+)", ops[0].strip())
+        if not tm:
+            raise Unproved(f"unparsed bne target {ops[0]!r}")
+        tgt = int(tm.group(1), 16)
+        return nxt if m.z else tgt
+
+    if base_mnem == "add" and len(ops) in (3, 4):
+        dst = _check_gpr(ops[0], allow_lr=False)
+        lhs = _check_gpr(ops[1], allow_lr=True)
+        rhs = m.reg(_check_gpr(ops[2], allow_lr=True))
+        if len(ops) == 4:
+            sm = re.fullmatch(r"ror\s+#(\d+)", ops[3].strip(), re.I)
+            if not sm:
+                raise Unproved(f"unmodelled add shift {ops[3]!r}")
+            sh = int(sm.group(1))
+            if not (1 <= sh <= 31):
+                raise Unproved(f"unexpected add ror shift {sh}")
+            rhs = RotateRight(rhs, sh)
+        m.set(dst, m.reg(lhs) + rhs)
+        return nxt
+
+    if base_mnem == "eor" and len(ops) in (3, 4):
+        dst = _check_gpr(ops[0], allow_lr=False)
+        lhs = _check_gpr(ops[1], allow_lr=True)
+        rhs = m.reg(_check_gpr(ops[2], allow_lr=True))
+        if len(ops) == 4:
+            sm = re.fullmatch(r"ror\s+#(\d+)", ops[3].strip(), re.I)
+            if not sm:
+                raise Unproved(f"unmodelled eor shift {ops[3]!r}")
+            sh = int(sm.group(1))
+            if not (1 <= sh <= 31):
+                raise Unproved(f"unexpected eor ror shift {sh}")
+            rhs = RotateRight(rhs, sh)
+        m.set(dst, m.reg(lhs) ^ rhs)
         return nxt
 
     if base_mnem == "ror" and len(ops) == 3:

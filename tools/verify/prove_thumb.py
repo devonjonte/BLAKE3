@@ -19,7 +19,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
-from z3 import BitVec, Concat, Extract, Solver, ZeroExt, unsat
+from z3 import BitVec, BitVecVal, Concat, Extract, Solver, ZeroExt, unsat
 
 import lean_spec as spec
 import thumb
@@ -43,11 +43,11 @@ def same(a, b):
 
 def prove_compress16(obj):
     syms = thumb.symbols(obj)
-    for name in ("blake3_servil_compress16_thumbv8m", "blake3_servil_compress16_thumbv8m_end"):
+    for name in ("blake3_servil_compress16a_thumbv8m", "blake3_servil_compress16a_thumbv8m_end"):
         if name not in syms:
             raise Unproved(f"symbol {name} not found in assembled kernel")
-    entry = syms["blake3_servil_compress16_thumbv8m"]
-    stop = syms["blake3_servil_compress16_thumbv8m_end"]
+    entry = syms["blake3_servil_compress16a_thumbv8m"]
+    stop = syms["blake3_servil_compress16a_thumbv8m_end"]
     if not entry < stop:
         raise Unproved(f"kernel end ({stop:#x}) is not after entry ({entry:#x})")
     code = thumb.disassemble(obj, entry, stop)
@@ -74,9 +74,9 @@ def prove_compress16(obj):
 
     regions = {
         "cv": Region("cv", 32, False, lambda o: cv_bytes[o], align=4),
-        # align=1 enforces that the kernel NEVER performs 4-byte loads on `block`,
-        # proving full CCR.UNALIGN_TRP=1 compatibility on Cortex-M!
-        "block": Region("block", 64, False, lambda o: block_bytes[o], align=1),
+        # align=4 proves every 4-byte word load on `block` is strictly 4-byte
+        # aligned (Rust copies unaligned inputs before calling, preserving CCR.UNALIGN_TRP=1).
+        "block": Region("block", 64, False, lambda o: block_bytes[o], align=4),
         "meta": Region("meta", 16, False, lambda o: meta_bytes[o], align=4),
         "out": Region("out", 64, True, None, align=4),
         "stack": Region("stack", STACK, True, None, align=8),
@@ -222,16 +222,217 @@ def prove_compress4_mve(obj):
     return len(code)
 
 
+def prove_compress8_w36(obj):
+    syms = thumb.symbols(obj)
+    for name in ("blake3_servil_compress8_w36a_thumbv8m", "blake3_servil_compress8_w36a_thumbv8m_end"):
+        if name not in syms:
+            raise Unproved(f"symbol {name} not found in assembled kernel")
+    entry = syms["blake3_servil_compress8_w36a_thumbv8m"]
+    stop = syms["blake3_servil_compress8_w36a_thumbv8m_end"]
+    if not entry < stop:
+        raise Unproved(f"w36 kernel end ({stop:#x}) is not after entry ({entry:#x})")
+    code = thumb.disassemble(obj, entry, stop)
+    if not code:
+        raise Unproved("no instructions disassembled for w36")
+
+    cv_bytes = [BitVec(f"cv36_{i}", 8) for i in range(32)]
+    msg_bytes = [BitVec(f"m36_{i}", 8) for i in range(36)]
+    full_block = msg_bytes + [BitVecVal(0, 8)] * 28
+    counter = BitVec("counter36", 64)
+    block_len = BitVec("block_len36", 8)
+    flags = BitVec("flags36", 8)
+
+    meta_words = [
+        Extract(31, 0, counter),
+        Extract(63, 32, counter),
+        ZeroExt(24, block_len),
+        ZeroExt(24, flags),
+    ]
+    meta_bytes = []
+    for w in meta_words:
+        for b in range(4):
+            meta_bytes.append(Extract(8 * b + 7, 8 * b, w))
+
+    regions = {
+        "cv": Region("cv", 32, True, lambda o: cv_bytes[o], align=4),
+        "msg9": Region("msg9", 36, False, lambda o: msg_bytes[o], align=4),
+        "meta": Region("meta", 16, False, lambda o: meta_bytes[o], align=4),
+        "stack": Region("stack", STACK, True, None, align=8),
+        "return": Region("return", 0, False, None, align=4),
+    }
+    m = Machine(code, regions, allow_mve=False)
+
+    saved = {}
+    for i in range(4, 12):
+        v = BitVec(f"r{i}_in36", 32)
+        m.r[f"r{i}"] = v
+        saved[f"r{i}"] = v
+    m.r["r12"] = BitVec("r12_in36", 32)
+    sp0 = m.r["sp"]
+    assert sp0.offset % 8 == 0
+
+    m.r["r0"] = Ptr("cv", 0)
+    m.r["r1"] = Ptr("msg9", 0)
+    m.r["r2"] = Ptr("meta", 0)
+
+    thumb.run(m, entry)
+
+    if not (isinstance(m.r["sp"], Ptr) and m.r["sp"].region == "stack" and m.r["sp"].offset == sp0.offset):
+        raise Unproved(f"sp not restored in w36: {m.r['sp']!r} vs {sp0!r}")
+    for name, val in saved.items():
+        if not same(m.r[name], val):
+            raise Unproved(f"callee-saved {name} changed in w36")
+
+    got = spec.words([regions["cv"].read_byte(i) for i in range(32)])
+    want = spec.compress(
+        spec.words(cv_bytes),
+        spec.words(full_block),
+        counter,
+        ZeroExt(24, block_len),
+        ZeroExt(24, flags),
+    )[:8]
+    for i, (g, w) in enumerate(zip(got, want)):
+        if not same(g, w):
+            raise Unproved(f"w36 output word {i} differs from BLAKE3 Lean specification")
+    return len(code)
+
+
+def prove_unpack16(obj):
+    syms = thumb.symbols(obj)
+    for name in ("blake3_servil_unpack16_thumbv8m", "blake3_servil_unpack16_thumbv8m_end"):
+        if name not in syms:
+            raise Unproved(f"symbol {name} not found in assembled kernel")
+    entry = syms["blake3_servil_unpack16_thumbv8m"]
+    stop = syms["blake3_servil_unpack16_thumbv8m_end"]
+    if not entry < stop:
+        raise Unproved(f"unpack16 end ({stop:#x}) is not after entry ({entry:#x})")
+    code = thumb.disassemble(obj, entry, stop)
+    if not code:
+        raise Unproved("no instructions disassembled for unpack16")
+    src_bytes = [BitVec(f"u_src{i}", 8) for i in range(64)]
+    regions = {
+        # align=1 enforces byte-only loads (ldrb.w), proving CCR.UNALIGN_TRP=1 safety!
+        "src": Region("src", 64, False, lambda o: src_bytes[o], align=1),
+        "dst": Region("dst", 64, True, None, align=4),
+        "stack": Region("stack", STACK, True, None, align=8),
+        "return": Region("return", 0, False, None, align=4),
+    }
+    m = Machine(code, regions, allow_mve=False)
+    saved = {}
+    for i in range(4, 12):
+        v = BitVec(f"u_r{i}", 32)
+        m.r[f"r{i}"] = v
+        saved[f"r{i}"] = v
+    sp0 = m.r["sp"]
+    m.r["r0"] = Ptr("src", 0)
+    m.r["r1"] = Ptr("dst", 0)
+    thumb.run(m, entry)
+    if not (isinstance(m.r["sp"], Ptr) and m.r["sp"].region == "stack" and m.r["sp"].offset == sp0.offset):
+        raise Unproved("sp not restored in unpack16")
+    for name, val in saved.items():
+        if not same(m.r[name], val):
+            raise Unproved(f"callee-saved {name} changed in unpack16")
+    for i in range(64):
+        if not same(regions["dst"].read_byte(i), src_bytes[i]):
+            raise Unproved(f"unpack16 byte {i} differs")
+    return len(code)
+
+
+def prove_chain(obj, name, active_words, out_words, steps_list=(1, 2, 3)):
+    syms = thumb.symbols(obj)
+    for sym in (name, f"{name}_end"):
+        if sym not in syms:
+            raise Unproved(f"symbol {sym} not found in assembled chain kernel")
+    entry = syms[name]
+    stop = syms[f"{name}_end"]
+    if not entry < stop:
+        raise Unproved(f"{name} end ({stop:#x}) is not after entry ({entry:#x})")
+    code = thumb.disassemble(obj, entry, stop)
+    if not code:
+        raise Unproved(f"no instructions disassembled for {name}")
+
+    block_len = 4 * active_words
+    for steps in steps_list:
+        key_bytes = [BitVec(f"{name}_s{steps}_k{i}", 8) for i in range(32)]
+        msg_bytes = [BitVec(f"{name}_s{steps}_m{i}", 8) for i in range(block_len)]
+        flags = BitVec(f"{name}_s{steps}_fl", 8)
+
+        regions = {
+            "key": Region("key", 32, False, lambda o, kb=key_bytes: kb[o], align=4),
+            "msg": Region("msg", block_len, True, lambda o, mb=msg_bytes: mb[o], align=4),
+            "stack": Region("stack", STACK, True, None, align=8),
+            "return": Region("return", 0, False, None, align=4),
+        }
+        m = Machine(code, regions, allow_mve=False)
+        saved = {}
+        for i in range(4, 12):
+            v = BitVec(f"{name}_s{steps}_r{i}", 32)
+            m.r[f"r{i}"] = v
+            saved[f"r{i}"] = v
+        m.r["r12"] = BitVec(f"{name}_s{steps}_r12", 32)
+        sp0 = m.r["sp"]
+
+        m.r["r0"] = Ptr("key", 0)
+        m.r["r1"] = Ptr("msg", 0)
+        m.r["r2"] = ZeroExt(24, flags)
+        m.r["r3"] = BitVecVal(steps, 32)
+
+        thumb.run(m, entry, limit=25000)
+
+        if not (isinstance(m.r["sp"], Ptr) and m.r["sp"].region == "stack" and m.r["sp"].offset == sp0.offset):
+            raise Unproved(f"sp not restored in {name} (steps={steps})")
+        for rname, val in saved.items():
+            if not same(m.r[rname], val):
+                raise Unproved(f"callee-saved {rname} changed in {name} (steps={steps})")
+
+        key_w = spec.words(key_bytes)
+        cur_w = list(spec.words(msg_bytes))
+        zero_tail = [BitVecVal(0, 32)] * (16 - active_words)
+        for _ in range(steps):
+            out_w = spec.compress(
+                key_w,
+                cur_w + zero_tail,
+                BitVecVal(0, 64),
+                BitVecVal(block_len, 32),
+                ZeroExt(24, flags),
+            )[:out_words]
+            cur_w[4:4 + out_words] = out_w
+            cur_w[3] = cur_w[3] + BitVecVal(1, 32)
+
+        got_w = spec.words([regions["msg"].read_byte(i) for i in range(block_len)])
+        for i, (g, w) in enumerate(zip(got_w, cur_w)):
+            if not same(g, w):
+                raise Unproved(f"{name} (steps={steps}) word {i} differs from BLAKE3 Lean specification")
+    return len(code)
+
+
 def main():
     t0 = time.time()
     obj_scalar = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_thumbv8m.S"), mcpu="cortex-m33")
     n_scalar = prove_compress16(obj_scalar)
     t1 = time.time()
-    print(f"prove_thumb: compress16 proved ({n_scalar} instructions, {t1 - t0:.1f}s)")
+    print(f"prove_thumb: compress16a proved ({n_scalar} instructions, {t1 - t0:.1f}s)")
+
+    n_w36 = prove_compress8_w36(obj_scalar)
+    t2 = time.time()
+    print(f"prove_thumb: compress8_w36a proved ({n_w36} instructions, {t2 - t1:.1f}s)")
+
+    n_unpack = prove_unpack16(obj_scalar)
+    t3 = time.time()
+    print(f"prove_thumb: unpack16 proved ({n_unpack} instructions, align=1, {t3 - t2:.1f}s)")
+
+    obj_chain = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_chain_thumbv8m.S"), mcpu="cortex-m33")
+    n_c32 = prove_chain(obj_chain, "blake3_servil_chain32_trunc16_thumbv8m", active_words=8, out_words=4)
+    t4 = time.time()
+    print(f"prove_thumb: chain32_trunc16 proved ({n_c32} instructions, steps=1..3, {t4 - t3:.1f}s)")
+
+    n_c36 = prove_chain(obj_chain, "blake3_servil_chain36_trunc20_thumbv8m", active_words=9, out_words=5)
+    t5 = time.time()
+    print(f"prove_thumb: chain36_trunc20 proved ({n_c36} instructions, steps=1..3, {t5 - t4:.1f}s)")
 
     obj_mve = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_mve_thumbv8m.S"), mcpu="cortex-m55")
     n_mve = prove_compress4_mve(obj_mve)
-    print(f"prove_thumb: compress4_mve proved ({n_mve} instructions, 4 lanes, {time.time() - t1:.1f}s)")
+    print(f"prove_thumb: compress4_mve proved ({n_mve} instructions, 4 lanes, {time.time() - t5:.1f}s)")
 
 
 if __name__ == "__main__":
