@@ -98,6 +98,18 @@ def emit_avx512_load_pairs(L, child_len, dst_base, in_off=0):
         e("vpshufd zmm3, zmm3, 0xd8")
         e(f"vpunpcklqdq zmm{dst_base + 8}, zmm2, zmm3")
         e(f"vpunpckhqdq zmm{dst_base + 9}, zmm2, zmm3")
+    elif child_len == 24:
+        # 48 B/pair: three 16-byte groups (words 0..11).
+        for g in range(3):
+            off = 16 * g
+            for p in range(4):
+                e(f"vmovdqu xmm0, xmmword ptr [rdi + {in_off + (4 * p) * pair_bytes + off}]")
+                e(f"vinserti32x4 ymm0, ymm0, xmmword ptr [rdi + {in_off + (4 * p + 1) * pair_bytes + off}], 1")
+                e(f"vmovdqu xmm1, xmmword ptr [rdi + {in_off + (4 * p + 2) * pair_bytes + off}]")
+                e(f"vinserti32x4 ymm1, ymm1, xmmword ptr [rdi + {in_off + (4 * p + 3) * pair_bytes + off}], 1")
+                e(f"vinserti64x4 zmm{dst_base + 4 * g + p}, zmm0, ymm1, 1")
+            b = dst_base + 4 * g
+            L.extend(transpose4x4(f"zmm{b}", f"zmm{b + 1}", f"zmm{b + 2}", f"zmm{b + 3}", "zmm0", "zmm1", "zmm2", "zmm3"))
     else:
         raise ValueError(child_len)
 
@@ -107,6 +119,22 @@ def emit_avx512_store_trunc(L, child_len, s_base, t0, t1, t2, t3, dst_reg, dst_o
     nwords = child_len // 4
     for i in range(nwords):
         e(f"vpxord zmm{s_base + i}, zmm{s_base + i}, zmm{s_base + 8 + i}")
+    if child_len == 24:
+        e(f"vpunpckldq zmm{t0}, zmm{s_base + 4}, zmm{s_base + 5}")
+        e(f"vpunpckhdq zmm{t1}, zmm{s_base + 4}, zmm{s_base + 5}")
+        for q in range(4):
+            if q == 0:
+                e(f"vmovdqa32 xmm{t2}, xmm{t0}")
+                e(f"vmovdqa32 xmm{t3}, xmm{t1}")
+            else:
+                e(f"vshufi32x4 zmm{t2}, zmm{t0}, zmm{t0}, {q}")
+                e(f"vshufi32x4 zmm{t3}, zmm{t1}, zmm{t1}, {q}")
+            e(f"vmovq qword ptr [{dst_reg} + {dst_off + 24 * q + 16}], xmm{t2}")
+            e(f"vpunpckhqdq xmm{t2}, xmm{t2}, xmm{t2}")
+            e(f"vmovq qword ptr [{dst_reg} + {dst_off + 24 * (4 + q) + 16}], xmm{t2}")
+            e(f"vmovq qword ptr [{dst_reg} + {dst_off + 24 * (8 + q) + 16}], xmm{t3}")
+            e(f"vpunpckhqdq xmm{t3}, xmm{t3}, xmm{t3}")
+            e(f"vmovq qword ptr [{dst_reg} + {dst_off + 24 * (12 + q) + 16}], xmm{t3}")
     L.extend(transpose4x4(
         f"zmm{s_base}", f"zmm{s_base + 1}", f"zmm{s_base + 2}", f"zmm{s_base + 3}",
         f"zmm{t0}", f"zmm{t1}", f"zmm{t2}", f"zmm{t3}",
@@ -114,7 +142,7 @@ def emit_avx512_store_trunc(L, child_len, s_base, t0, t1, t2, t3, dst_reg, dst_o
     if child_len == 16:
         for p in range(4):
             e(f"vmovdqu32 zmmword ptr [{dst_reg} + {dst_off + 64 * p}], zmm{s_base + p}")
-    else:
+    elif child_len == 20:
         for p in range(4):
             for q in range(4):
                 lane = 4 * p + q
@@ -129,6 +157,13 @@ def emit_avx512_store_trunc(L, child_len, s_base, t0, t1, t2, t3, dst_reg, dst_o
             for p in (1, 2, 3):
                 e(f"vpshufd xmm{t0}, xmm{t0}, 0x39")
                 e(f"vmovd dword ptr [{dst_reg} + {dst_off + 20 * (4 * p + q) + 16}], xmm{t0}")
+    elif child_len == 24:
+        for p in range(4):
+            for q in range(4):
+                lane = 4 * p + q
+                e(f"vextracti32x4 xmmword ptr [{dst_reg} + {dst_off + 24 * lane}], zmm{s_base + p}, {q}")
+    else:
+        raise ValueError(child_len)
 
 
 def emit_avx512(name, child_len):
@@ -522,7 +557,7 @@ def emit_avx2(name, child_len):
         L.extend(transpose4x4("ymm4", "ymm5", "ymm6", "ymm7", "ymm8", "ymm9", "ymm10", "ymm11"))
         for i in range(4):
             e(f"vmovdqa ymmword ptr [rsp + {F_MSG + 32 * (8 + i)}], ymm{4 + i}")
-    else:
+    elif child_len == 20:
         for g in range(2):
             off = 16 * g
             for p in range(4):
@@ -547,6 +582,17 @@ def emit_avx2(name, child_len):
         e("vpunpckhqdq ymm3, ymm0, ymm1")
         e(f"vmovdqa ymmword ptr [rsp + {F_MSG + 32 * 12}], ymm2")
         e(f"vmovdqa ymmword ptr [rsp + {F_MSG + 32 * 13}], ymm3")
+    elif child_len == 24:
+        for g in range(3):
+            off = 16 * g
+            for p in range(4):
+                e(f"vmovdqu xmm{p}, xmmword ptr [rdi + {2 * p * pair_bytes + off}]")
+                e(f"vinserti128 ymm{p}, ymm{p}, xmmword ptr [rdi + {(2 * p + 1) * pair_bytes + off}], 1")
+            L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
+            for i in range(4):
+                e(f"vmovdqa ymmword ptr [rsp + {F_MSG + 32 * (4 + 4 * g + i)}], ymm{i}")
+    else:
+        raise ValueError(child_len)
 
     for i in range(8):
         e(f"vpbroadcastd ymm{i}, dword ptr [r8 + {4 * i}]")
@@ -603,7 +649,7 @@ def emit_avx2(name, child_len):
         e("vmovdqu ymmword ptr [r9 + 32], ymm1")
         e("vmovdqu ymmword ptr [r9 + 64], ymm2")
         e("vmovdqu ymmword ptr [r9 + 96], ymm3")
-    else:
+    elif child_len == 20:
         e(f"vpxor ymm4, ymm4, ymmword ptr [rsp + {F_D}]")
         L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
         for p in range(4):
@@ -618,6 +664,30 @@ def emit_avx2(name, child_len):
             for p in (1, 2, 3):
                 e("vpshufd xmm8, xmm8, 0x39")
                 e(f"vmovd dword ptr [r9 + {20 * (2 * p + q) + 16}], xmm8")
+    elif child_len == 24:
+        e(f"vpxor ymm4, ymm4, ymmword ptr [rsp + {F_D}]")
+        e(f"vpxor ymm5, ymm5, ymmword ptr [rsp + {F_D + 32}]")
+        e("vpunpckldq ymm10, ymm4, ymm5")
+        e("vpunpckhdq ymm11, ymm4, ymm5")
+        for q in range(2):
+            if q == 0:
+                e("vmovdqa xmm12, xmm10")
+                e("vmovdqa xmm15, xmm11")
+            else:
+                e("vperm2i128 ymm12, ymm10, ymm10, 1")
+                e("vperm2i128 ymm15, ymm11, ymm11, 1")
+            e(f"vmovq qword ptr [r9 + {24 * q + 16}], xmm12")
+            e("vpunpckhqdq xmm12, xmm12, xmm12")
+            e(f"vmovq qword ptr [r9 + {24 * (2 + q) + 16}], xmm12")
+            e(f"vmovq qword ptr [r9 + {24 * (4 + q) + 16}], xmm15")
+            e("vpunpckhqdq xmm15, xmm15, xmm15")
+            e(f"vmovq qword ptr [r9 + {24 * (6 + q) + 16}], xmm15")
+        L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
+        for p in range(4):
+            e(f"vmovdqu xmmword ptr [r9 + {24 * (2 * p)}], xmm{p}")
+            e(f"vextracti128 xmmword ptr [r9 + {24 * (2 * p + 1)}], ymm{p}, 1")
+    else:
+        raise ValueError(child_len)
 
     e(f"vmovdqa ymm0, ymmword ptr [rsp + {F_MSG + 96}]")
     e(f"vpaddd ymm0, ymm0, ymmword ptr [rsp + {F_STEP}]")
@@ -641,10 +711,10 @@ def emit_avx2(name, child_len):
 
 def main():
     parts = [
-        "// Generated by tools/gen_pairs_x86.py; direct-load x86-64 pairs{16,20}_trunc{16,20} contract in its header.",
+        "// Generated by tools/gen_pairs_x86.py; direct-load x86-64 pairs{16,20,24}_trunc{16,20,24} contract in its header.",
         ".intel_syntax noprefix\n.text",
     ]
-    for n in (16, 20):
+    for n in (16, 20, 24):
         parts.append(emit_avx512_x32(f"blake3_servil_avx512_pairs{n}_x32_trunc{n}", n))
         parts.append(emit_avx512(f"blake3_servil_avx512_pairs{n}_trunc{n}", n))
         parts.append(emit_avx2(f"blake3_servil_avx2_pairs{n}_trunc{n}", n))

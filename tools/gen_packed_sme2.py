@@ -11,6 +11,8 @@ Returns SVL in 32-bit lanes (16 on Apple M4/M6; does work only when == 16 and gr
   - `0x100` : 16-byte truncated digests (`trunc16`)
   - `0x200` : 20-byte truncated digests (`trunc20`)
   - `0x400` : 40-byte single-block XOF digests (`xof40`)
+  - `0x800` : 24-byte truncated digests (`trunc24`)
+  - `0x1000`: 48-byte single-block XOF digests (`xof48`)
 """
 IV = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A]
 SCHEDULE = [
@@ -152,6 +154,10 @@ def emit_kernel(name, nbytes):
     e("whilelo p2.s, xzr, x8")
     e("mov x8, #10")
     e("whilelo p3.s, xzr, x8")
+    e("mov x8, #6")
+    e("whilelo p4.s, xzr, x8")
+    e("mov x8, #12")
+    e("whilelo p5.s, xzr, x8")
 
     e("mov w12, #0")
     e("mov w13, #4")
@@ -224,6 +230,8 @@ def emit_kernel(name, nbytes):
     e(f"tbnz w2, #8, L_{name}_t16")
     e(f"tbnz w2, #9, L_{name}_t20")
     e(f"tbnz w2, #10, L_{name}_x40")
+    e(f"tbnz w2, #11, L_{name}_t24")
+    e(f"tbnz w2, #12, L_{name}_x48")
 
     for i in range(4, 8):
         e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
@@ -291,6 +299,30 @@ def emit_kernel(name, nbytes):
     e("mov za1v.s[w14, 0:3], { z8.s - z11.s }")
     L.extend(emit_store_za1_rows(40, "p3"))
     e("add x3, x3, #640")
+    e(f"b L_{name}_next")
+
+    # 24-byte truncated output (384 B/group): ZA1 transpose + predicated 6-word stores (p4).
+    L.append(f"L_{name}_t24:")
+    e("eor z4.d, z4.d, z12.d")
+    e("eor z5.d, z5.d, z13.d")
+    e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+    e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+    L.extend(emit_store_za1_rows(24, "p4"))
+    e("add x3, x3, #384")
+    e(f"b L_{name}_next")
+
+    # 48-byte single-block XOF output (768 B/group): ZA1 transpose + predicated 12-word stores (p5).
+    L.append(f"L_{name}_x48:")
+    for i in range(4, 8):
+        e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+    e("mov { z16.s - z19.s }, za3h.s[w12, 0:3]")
+    for i in range(4):
+        e(f"eor z{8 + i}.d, z{8 + i}.d, z{16 + i}.d")
+    e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+    e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+    e("mov za1v.s[w14, 0:3], { z8.s - z11.s }")
+    L.extend(emit_store_za1_rows(48, "p5"))
+    e("add x3, x3, #768")
 
     L.append(f"L_{name}_next:")
     e("subs x4, x4, #1")

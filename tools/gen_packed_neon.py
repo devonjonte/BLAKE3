@@ -14,6 +14,8 @@ zero-word message loads/adds omitted at generation time.
   - `0x100` : 16-byte truncated digests (`trunc16`)
   - `0x200` : 20-byte truncated digests (`trunc20`)
   - `0x400` : 40-byte single-block XOF digests (`xof40`)
+  - `0x800` : 24-byte truncated digests (`trunc24`)
+  - `0x1000`: 48-byte single-block XOF digests (`xof48`)
 """
 IV = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A]
 SCHEDULE = [
@@ -105,12 +107,15 @@ def scalar_one(slot, nbytes, nwords):
 
     for i in range(8):
         e(f"eor {s[i]}, {s[i]}, {s[i + 8]}")
-    # Also compute words 8..9 = s[8..9] ^ key[0..1] for xof40 (4 instructions).
+    # Also compute words 8..11 = s[8..11] ^ key[0..3] for xof40 / xof48.
     e("ldp w23, w24, [x26]")
     e(f"eor {s[8]}, {s[8]}, w23")
     e(f"eor {s[9]}, {s[9]}, w24")
+    e("ldp w23, w24, [x26, #8]")
+    e(f"eor {s[10]}, {s[10]}, w23")
+    e(f"eor {s[11]}, {s[11]}, w24")
     off = F_SC + 48 * slot
-    for i in range(0, 10, 2):
+    for i in range(0, 12, 2):
         e(f"stp {s[i]}, {s[i + 1]}, [sp, #{off + 4 * i}]")
     return L
 
@@ -345,6 +350,8 @@ def emit_kernel(name, nbytes):
     e(f"tbnz w28, #8, L_{name}_t16")
     e(f"tbnz w28, #9, L_{name}_t20")
     e(f"tbnz w28, #10, L_{name}_x40")
+    e(f"tbnz w28, #11, L_{name}_t24")
+    e(f"tbnz w28, #12, L_{name}_x48")
 
     # Standard 32-byte output (352 B/group).
     for s in range(3):
@@ -432,6 +439,87 @@ def emit_kernel(name, nbytes):
     L.extend(neon_store_quad(0, u0_slots, stride=40, halves=(0, 4)))
     L.extend(neon_store_quad(16, u1_slots, stride=40, halves=(0, 4)))
     e("add x25, x25, #440")
+    e(f"b L_{name}_next")
+
+    # 24-byte truncated output (264 B/group).
+    L.append(f"L_{name}_t24:")
+    for s in range(3):
+        e(f"ldr q28, [sp, #{F_SC + 48 * s}]")
+        e(f"ldr d29, [sp, #{F_SC + 48 * s + 16}]")
+        if (24 * s) % 16 == 0:
+            e(f"str q28, [x25, #{24 * s}]")
+        else:
+            e(f"add x6, x25, #{24 * s}")
+            e("str q28, [x6]")
+        e(f"str d29, [x25, #{24 * s + 16}]")
+    e("eor v4.16b, v4.16b, v12.16b")
+    e("eor v5.16b, v5.16b, v13.16b")
+    e(f"ldp q28, q29, [sp, #{F_DSPILL}]")
+    e("eor v20.16b, v20.16b, v28.16b")
+    e("eor v21.16b, v21.16b, v29.16b")
+    for base_reg, slots in ((0, u0_slots), (16, u1_slots)):
+        e(f"trn1 v30.4s, v{base_reg + 4}.4s, v{base_reg + 5}.4s")
+        e(f"str q30, [sp, #{F_MSG0}]")
+        e(f"ldr x6, [sp, #{F_MSG0}]")
+        e(f"ldr x7, [sp, #{F_MSG0 + 8}]")
+        e(f"str x6, [x25, #{24 * slots[0] + 16}]")
+        e(f"str x7, [x25, #{24 * slots[2] + 16}]")
+        e(f"trn2 v30.4s, v{base_reg + 4}.4s, v{base_reg + 5}.4s")
+        e(f"str q30, [sp, #{F_MSG0}]")
+        e(f"ldr x6, [sp, #{F_MSG0}]")
+        e(f"ldr x7, [sp, #{F_MSG0 + 8}]")
+        e(f"str x6, [x25, #{24 * slots[1] + 16}]")
+        e(f"str x7, [x25, #{24 * slots[3] + 16}]")
+    L.extend(neon_store_quad(0, u0_slots, stride=24, halves=(0,)))
+    L.extend(neon_store_quad(16, u1_slots, stride=24, halves=(0,)))
+    e("add x25, x25, #264")
+    e(f"b L_{name}_next")
+
+    # 48-byte single-block XOF output (528 B/group).
+    L.append(f"L_{name}_x48:")
+    for s in range(3):
+        e(f"ldp q28, q29, [sp, #{F_SC + 48 * s}]")
+        e(f"ldr q30, [sp, #{F_SC + 48 * s + 32}]")
+        e(f"stp q28, q29, [x25, #{48 * s}]")
+        e(f"str q30, [x25, #{48 * s + 32}]")
+    for i in range(4, 8):
+        e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
+    for i in range(4):
+        e(f"ldr q28, [sp, #{F_DSPILL + 16 * i}]")
+        e(f"eor v{20 + i}.16b, v{20 + i}.16b, v28.16b")
+    # Compute and transpose words 8..11 = v[8..11] ^ key[0..3] for quad 0 (using
+    # dead v12..15, v28..31 as temps) before neon_store_quad(0, ...) clobbers v8..15.
+    for i in range(4):
+        e(f"ldr w6, [x26, #{4 * i}]")
+        e("dup v28.4s, w6")
+        e(f"eor v{8 + i}.16b, v{8 + i}.16b, v28.16b")
+        e(f"eor v{24 + i}.16b, v{24 + i}.16b, v28.16b")
+    e("trn1 v12.4s, v8.4s, v9.4s")
+    e("trn2 v13.4s, v8.4s, v9.4s")
+    e("trn1 v14.4s, v10.4s, v11.4s")
+    e("trn2 v15.4s, v10.4s, v11.4s")
+    e("trn1 v28.2d, v12.2d, v14.2d")
+    e("trn1 v29.2d, v13.2d, v15.2d")
+    e("trn2 v30.2d, v12.2d, v14.2d")
+    e(f"str q28, [x25, #{48 * u0_slots[0] + 32}]")
+    e(f"str q29, [x25, #{48 * u0_slots[1] + 32}]")
+    e(f"str q30, [x25, #{48 * u0_slots[2] + 32}]")
+    e("trn2 v30.2d, v13.2d, v15.2d")
+    e(f"str q30, [x25, #{48 * u0_slots[3] + 32}]")
+    L.extend(neon_store_quad(0, u0_slots, stride=48, halves=(0, 4)))
+    # Now v0..7 are dead: transpose and store quad 1 words 8..11 (v24..27).
+    e("trn1 v0.4s, v24.4s, v25.4s")
+    e("trn2 v1.4s, v24.4s, v25.4s")
+    e("trn1 v2.4s, v26.4s, v27.4s")
+    e("trn2 v3.4s, v26.4s, v27.4s")
+    e("trn1 v4.2d, v0.2d, v2.2d")
+    e("trn1 v5.2d, v1.2d, v3.2d")
+    e("trn2 v6.2d, v0.2d, v2.2d")
+    e("trn2 v7.2d, v1.2d, v3.2d")
+    for j in range(4):
+        e(f"str q{4 + j}, [x25, #{48 * u1_slots[j] + 32}]")
+    L.extend(neon_store_quad(16, u1_slots, stride=48, halves=(0, 4)))
+    e("add x25, x25, #528")
 
     L.append(f"L_{name}_next:")
     e(f"add x30, x30, #{11 * nbytes}")

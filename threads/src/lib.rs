@@ -592,8 +592,8 @@ pub mod throughput {
     pub use crate::wrappers::TreeHasher;
     pub use blake3_servil_core::throughput::{
         Cv, LastCv, context_key, find_counter_range, hash, hash_chains_32_trunc16, hash_chains_36_trunc20, hash_chains_varlen_32_trunc16,
-        hash_chains_varlen_36_trunc20, hash_counter_range, hash_counter_range_trunc16, hash_each, hash_pairs_16_trunc16, hash_pairs_20_trunc20, left_len,
-        level_of,
+        hash_chains_varlen_36_trunc20, hash_counter_range, hash_counter_range_trunc16, hash_each, hash_pairs_16_trunc16, hash_pairs_20_trunc20,
+        hash_pairs_24_trunc24, left_len, level_of,
     };
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
@@ -620,6 +620,18 @@ pub mod throughput {
     #[inline(always)]
     pub fn hash_many_xof40<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 40]]) {
         blake3_servil_core::throughput::hash_many_xof40(mode, &crate::block::whole(batch), out);
+    }
+
+    /// The first 24 bytes of each digest in a [`Prepared`] batch, in `mode`, on the calling thread.
+    #[inline(always)]
+    pub fn hash_many_trunc24<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 24]]) {
+        blake3_servil_core::throughput::hash_many_trunc24(mode, &crate::block::whole(batch), out);
+    }
+
+    /// The first 48 bytes of each extended output (`XOF`) in a [`Prepared`] batch, in `mode`, on the calling thread.
+    #[inline(always)]
+    pub fn hash_many_xof48<P: Prepared + ?Sized>(mode: Mode<'_>, batch: &P, out: &mut [[u8; 48]]) {
+        blake3_servil_core::throughput::hash_many_xof48(mode, &crate::block::whole(batch), out);
     }
 
     /// Feed each piece to its [`Hasher`], hashing full staged groups together across hashers.

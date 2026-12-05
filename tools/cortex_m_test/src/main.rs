@@ -407,6 +407,36 @@ fn run_tests() {
         check(&pair20_out[i] == &hash(&msg).as_bytes()[..20], b"pairs20 mismatch\0");
     }
 
+    // trunc24 + xof48 + pairs24_trunc24
+    let mut out24 = [[0u8; 24]; 9];
+    let mut out48 = [[0u8; 48]; 9];
+    tree.hash_many_trunc24(&packed56[..], &mut out24);
+    tree.hash_many_xof48(&packed56[..], &mut out48);
+    for i in 0..9 {
+        let mut xof = [0u8; 48];
+        let mut h = Hasher::new(Mode::Plain, None);
+        h.update(&packed56[i]);
+        h.finalize_xof().fill(&mut xof);
+        check(&out24[i] == &xof[..24], b"hash_many_trunc24 mismatch\0");
+        check(&out48[i] == &xof, b"hash_many_xof48 mismatch\0");
+    }
+    let mut children24 = [[0u8; 24]; 14];
+    for (i, c) in children24.iter_mut().enumerate() {
+        for (j, b) in c.iter_mut().enumerate() {
+            *b = ((i * 19 + j * 11 + 3) & 0xff) as u8;
+        }
+    }
+    let mut pair24_out = [[0u8; 24]; 7];
+    tree.hash_pairs_24_trunc24(&prefix, u32::MAX - 2, &children24, &mut pair24_out);
+    for i in 0..7 {
+        let mut msg = [0u8; 64];
+        msg[..12].copy_from_slice(&prefix);
+        msg[12..16].copy_from_slice(&(u32::MAX - 2).wrapping_add(i as u32).to_le_bytes());
+        msg[16..40].copy_from_slice(&children24[2 * i]);
+        msg[40..64].copy_from_slice(&children24[2 * i + 1]);
+        check(&pair24_out[i] == &hash(&msg).as_bytes()[..24], b"pairs24 mismatch\0");
+    }
+
     // chains + varlen chains (covers MVE 4-lane quads, padded 3-chain tails, 1..=2 scalar tails, and LPT-quad varlen)
     let mut fixed32_in = [[0u8; 32]; 9];
     let mut fixed36_in = [[0u8; 36]; 9];

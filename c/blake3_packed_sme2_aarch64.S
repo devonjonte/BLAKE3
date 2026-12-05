@@ -52,6 +52,10 @@ L_blake3_servil_sme2_packed16_za_ok:
     whilelo p2.s, xzr, x8
     mov x8, #10
     whilelo p3.s, xzr, x8
+    mov x8, #6
+    whilelo p4.s, xzr, x8
+    mov x8, #12
+    whilelo p5.s, xzr, x8
     mov w12, #0
     mov w13, #4
     mov w14, #8
@@ -1124,6 +1128,8 @@ L_blake3_servil_sme2_packed16_ff:
     tbnz w2, #8, L_blake3_servil_sme2_packed16_t16
     tbnz w2, #9, L_blake3_servil_sme2_packed16_t20
     tbnz w2, #10, L_blake3_servil_sme2_packed16_x40
+    tbnz w2, #11, L_blake3_servil_sme2_packed16_t24
+    tbnz w2, #12, L_blake3_servil_sme2_packed16_x48
     eor z4.d, z4.d, z12.d
     eor z5.d, z5.d, z13.d
     eor z6.d, z6.d, z14.d
@@ -1259,6 +1265,90 @@ L_blake3_servil_sme2_packed16_x40:
     add x8, x3, #600
     st1w { za1h.s[w15, 3] }, p3, [x8]
     add x3, x3, #640
+    b L_blake3_servil_sme2_packed16_next
+L_blake3_servil_sme2_packed16_t24:
+    eor z4.d, z4.d, z12.d
+    eor z5.d, z5.d, z13.d
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov za1v.s[w13, 0:3], { z4.s - z7.s }
+    st1w { za1h.s[w12, 0] }, p4, [x3]
+    add x8, x3, #24
+    st1w { za1h.s[w12, 1] }, p4, [x8]
+    add x8, x3, #48
+    st1w { za1h.s[w12, 2] }, p4, [x8]
+    add x8, x3, #72
+    st1w { za1h.s[w12, 3] }, p4, [x8]
+    add x8, x3, #96
+    st1w { za1h.s[w13, 0] }, p4, [x8]
+    add x8, x3, #120
+    st1w { za1h.s[w13, 1] }, p4, [x8]
+    add x8, x3, #144
+    st1w { za1h.s[w13, 2] }, p4, [x8]
+    add x8, x3, #168
+    st1w { za1h.s[w13, 3] }, p4, [x8]
+    add x8, x3, #192
+    st1w { za1h.s[w14, 0] }, p4, [x8]
+    add x8, x3, #216
+    st1w { za1h.s[w14, 1] }, p4, [x8]
+    add x8, x3, #240
+    st1w { za1h.s[w14, 2] }, p4, [x8]
+    add x8, x3, #264
+    st1w { za1h.s[w14, 3] }, p4, [x8]
+    add x8, x3, #288
+    st1w { za1h.s[w15, 0] }, p4, [x8]
+    add x8, x3, #312
+    st1w { za1h.s[w15, 1] }, p4, [x8]
+    add x8, x3, #336
+    st1w { za1h.s[w15, 2] }, p4, [x8]
+    add x8, x3, #360
+    st1w { za1h.s[w15, 3] }, p4, [x8]
+    add x3, x3, #384
+    b L_blake3_servil_sme2_packed16_next
+L_blake3_servil_sme2_packed16_x48:
+    eor z4.d, z4.d, z12.d
+    eor z5.d, z5.d, z13.d
+    eor z6.d, z6.d, z14.d
+    eor z7.d, z7.d, z15.d
+    mov { z16.s - z19.s }, za3h.s[w12, 0:3]
+    eor z8.d, z8.d, z16.d
+    eor z9.d, z9.d, z17.d
+    eor z10.d, z10.d, z18.d
+    eor z11.d, z11.d, z19.d
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov za1v.s[w13, 0:3], { z4.s - z7.s }
+    mov za1v.s[w14, 0:3], { z8.s - z11.s }
+    st1w { za1h.s[w12, 0] }, p5, [x3]
+    add x8, x3, #48
+    st1w { za1h.s[w12, 1] }, p5, [x8]
+    add x8, x3, #96
+    st1w { za1h.s[w12, 2] }, p5, [x8]
+    add x8, x3, #144
+    st1w { za1h.s[w12, 3] }, p5, [x8]
+    add x8, x3, #192
+    st1w { za1h.s[w13, 0] }, p5, [x8]
+    add x8, x3, #240
+    st1w { za1h.s[w13, 1] }, p5, [x8]
+    add x8, x3, #288
+    st1w { za1h.s[w13, 2] }, p5, [x8]
+    add x8, x3, #336
+    st1w { za1h.s[w13, 3] }, p5, [x8]
+    add x8, x3, #384
+    st1w { za1h.s[w14, 0] }, p5, [x8]
+    add x8, x3, #432
+    st1w { za1h.s[w14, 1] }, p5, [x8]
+    add x8, x3, #480
+    st1w { za1h.s[w14, 2] }, p5, [x8]
+    add x8, x3, #528
+    st1w { za1h.s[w14, 3] }, p5, [x8]
+    add x8, x3, #576
+    st1w { za1h.s[w15, 0] }, p5, [x8]
+    add x8, x3, #624
+    st1w { za1h.s[w15, 1] }, p5, [x8]
+    add x8, x3, #672
+    st1w { za1h.s[w15, 2] }, p5, [x8]
+    add x8, x3, #720
+    st1w { za1h.s[w15, 3] }, p5, [x8]
+    add x3, x3, #768
 L_blake3_servil_sme2_packed16_next:
     subs x4, x4, #1
     b.ne L_blake3_servil_sme2_packed16_loop
@@ -1328,6 +1418,10 @@ L_blake3_servil_sme2_packed32_za_ok:
     whilelo p2.s, xzr, x8
     mov x8, #10
     whilelo p3.s, xzr, x8
+    mov x8, #6
+    whilelo p4.s, xzr, x8
+    mov x8, #12
+    whilelo p5.s, xzr, x8
     mov w12, #0
     mov w13, #4
     mov w14, #8
@@ -2457,6 +2551,8 @@ L_blake3_servil_sme2_packed32_ff:
     tbnz w2, #8, L_blake3_servil_sme2_packed32_t16
     tbnz w2, #9, L_blake3_servil_sme2_packed32_t20
     tbnz w2, #10, L_blake3_servil_sme2_packed32_x40
+    tbnz w2, #11, L_blake3_servil_sme2_packed32_t24
+    tbnz w2, #12, L_blake3_servil_sme2_packed32_x48
     eor z4.d, z4.d, z12.d
     eor z5.d, z5.d, z13.d
     eor z6.d, z6.d, z14.d
@@ -2592,6 +2688,90 @@ L_blake3_servil_sme2_packed32_x40:
     add x8, x3, #600
     st1w { za1h.s[w15, 3] }, p3, [x8]
     add x3, x3, #640
+    b L_blake3_servil_sme2_packed32_next
+L_blake3_servil_sme2_packed32_t24:
+    eor z4.d, z4.d, z12.d
+    eor z5.d, z5.d, z13.d
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov za1v.s[w13, 0:3], { z4.s - z7.s }
+    st1w { za1h.s[w12, 0] }, p4, [x3]
+    add x8, x3, #24
+    st1w { za1h.s[w12, 1] }, p4, [x8]
+    add x8, x3, #48
+    st1w { za1h.s[w12, 2] }, p4, [x8]
+    add x8, x3, #72
+    st1w { za1h.s[w12, 3] }, p4, [x8]
+    add x8, x3, #96
+    st1w { za1h.s[w13, 0] }, p4, [x8]
+    add x8, x3, #120
+    st1w { za1h.s[w13, 1] }, p4, [x8]
+    add x8, x3, #144
+    st1w { za1h.s[w13, 2] }, p4, [x8]
+    add x8, x3, #168
+    st1w { za1h.s[w13, 3] }, p4, [x8]
+    add x8, x3, #192
+    st1w { za1h.s[w14, 0] }, p4, [x8]
+    add x8, x3, #216
+    st1w { za1h.s[w14, 1] }, p4, [x8]
+    add x8, x3, #240
+    st1w { za1h.s[w14, 2] }, p4, [x8]
+    add x8, x3, #264
+    st1w { za1h.s[w14, 3] }, p4, [x8]
+    add x8, x3, #288
+    st1w { za1h.s[w15, 0] }, p4, [x8]
+    add x8, x3, #312
+    st1w { za1h.s[w15, 1] }, p4, [x8]
+    add x8, x3, #336
+    st1w { za1h.s[w15, 2] }, p4, [x8]
+    add x8, x3, #360
+    st1w { za1h.s[w15, 3] }, p4, [x8]
+    add x3, x3, #384
+    b L_blake3_servil_sme2_packed32_next
+L_blake3_servil_sme2_packed32_x48:
+    eor z4.d, z4.d, z12.d
+    eor z5.d, z5.d, z13.d
+    eor z6.d, z6.d, z14.d
+    eor z7.d, z7.d, z15.d
+    mov { z16.s - z19.s }, za3h.s[w12, 0:3]
+    eor z8.d, z8.d, z16.d
+    eor z9.d, z9.d, z17.d
+    eor z10.d, z10.d, z18.d
+    eor z11.d, z11.d, z19.d
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov za1v.s[w13, 0:3], { z4.s - z7.s }
+    mov za1v.s[w14, 0:3], { z8.s - z11.s }
+    st1w { za1h.s[w12, 0] }, p5, [x3]
+    add x8, x3, #48
+    st1w { za1h.s[w12, 1] }, p5, [x8]
+    add x8, x3, #96
+    st1w { za1h.s[w12, 2] }, p5, [x8]
+    add x8, x3, #144
+    st1w { za1h.s[w12, 3] }, p5, [x8]
+    add x8, x3, #192
+    st1w { za1h.s[w13, 0] }, p5, [x8]
+    add x8, x3, #240
+    st1w { za1h.s[w13, 1] }, p5, [x8]
+    add x8, x3, #288
+    st1w { za1h.s[w13, 2] }, p5, [x8]
+    add x8, x3, #336
+    st1w { za1h.s[w13, 3] }, p5, [x8]
+    add x8, x3, #384
+    st1w { za1h.s[w14, 0] }, p5, [x8]
+    add x8, x3, #432
+    st1w { za1h.s[w14, 1] }, p5, [x8]
+    add x8, x3, #480
+    st1w { za1h.s[w14, 2] }, p5, [x8]
+    add x8, x3, #528
+    st1w { za1h.s[w14, 3] }, p5, [x8]
+    add x8, x3, #576
+    st1w { za1h.s[w15, 0] }, p5, [x8]
+    add x8, x3, #624
+    st1w { za1h.s[w15, 1] }, p5, [x8]
+    add x8, x3, #672
+    st1w { za1h.s[w15, 2] }, p5, [x8]
+    add x8, x3, #720
+    st1w { za1h.s[w15, 3] }, p5, [x8]
+    add x3, x3, #768
 L_blake3_servil_sme2_packed32_next:
     subs x4, x4, #1
     b.ne L_blake3_servil_sme2_packed32_loop
@@ -2661,6 +2841,10 @@ L_blake3_servil_sme2_packed48_za_ok:
     whilelo p2.s, xzr, x8
     mov x8, #10
     whilelo p3.s, xzr, x8
+    mov x8, #6
+    whilelo p4.s, xzr, x8
+    mov x8, #12
+    whilelo p5.s, xzr, x8
     mov w12, #0
     mov w13, #4
     mov w14, #8
@@ -3847,6 +4031,8 @@ L_blake3_servil_sme2_packed48_ff:
     tbnz w2, #8, L_blake3_servil_sme2_packed48_t16
     tbnz w2, #9, L_blake3_servil_sme2_packed48_t20
     tbnz w2, #10, L_blake3_servil_sme2_packed48_x40
+    tbnz w2, #11, L_blake3_servil_sme2_packed48_t24
+    tbnz w2, #12, L_blake3_servil_sme2_packed48_x48
     eor z4.d, z4.d, z12.d
     eor z5.d, z5.d, z13.d
     eor z6.d, z6.d, z14.d
@@ -3982,6 +4168,90 @@ L_blake3_servil_sme2_packed48_x40:
     add x8, x3, #600
     st1w { za1h.s[w15, 3] }, p3, [x8]
     add x3, x3, #640
+    b L_blake3_servil_sme2_packed48_next
+L_blake3_servil_sme2_packed48_t24:
+    eor z4.d, z4.d, z12.d
+    eor z5.d, z5.d, z13.d
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov za1v.s[w13, 0:3], { z4.s - z7.s }
+    st1w { za1h.s[w12, 0] }, p4, [x3]
+    add x8, x3, #24
+    st1w { za1h.s[w12, 1] }, p4, [x8]
+    add x8, x3, #48
+    st1w { za1h.s[w12, 2] }, p4, [x8]
+    add x8, x3, #72
+    st1w { za1h.s[w12, 3] }, p4, [x8]
+    add x8, x3, #96
+    st1w { za1h.s[w13, 0] }, p4, [x8]
+    add x8, x3, #120
+    st1w { za1h.s[w13, 1] }, p4, [x8]
+    add x8, x3, #144
+    st1w { za1h.s[w13, 2] }, p4, [x8]
+    add x8, x3, #168
+    st1w { za1h.s[w13, 3] }, p4, [x8]
+    add x8, x3, #192
+    st1w { za1h.s[w14, 0] }, p4, [x8]
+    add x8, x3, #216
+    st1w { za1h.s[w14, 1] }, p4, [x8]
+    add x8, x3, #240
+    st1w { za1h.s[w14, 2] }, p4, [x8]
+    add x8, x3, #264
+    st1w { za1h.s[w14, 3] }, p4, [x8]
+    add x8, x3, #288
+    st1w { za1h.s[w15, 0] }, p4, [x8]
+    add x8, x3, #312
+    st1w { za1h.s[w15, 1] }, p4, [x8]
+    add x8, x3, #336
+    st1w { za1h.s[w15, 2] }, p4, [x8]
+    add x8, x3, #360
+    st1w { za1h.s[w15, 3] }, p4, [x8]
+    add x3, x3, #384
+    b L_blake3_servil_sme2_packed48_next
+L_blake3_servil_sme2_packed48_x48:
+    eor z4.d, z4.d, z12.d
+    eor z5.d, z5.d, z13.d
+    eor z6.d, z6.d, z14.d
+    eor z7.d, z7.d, z15.d
+    mov { z16.s - z19.s }, za3h.s[w12, 0:3]
+    eor z8.d, z8.d, z16.d
+    eor z9.d, z9.d, z17.d
+    eor z10.d, z10.d, z18.d
+    eor z11.d, z11.d, z19.d
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov za1v.s[w13, 0:3], { z4.s - z7.s }
+    mov za1v.s[w14, 0:3], { z8.s - z11.s }
+    st1w { za1h.s[w12, 0] }, p5, [x3]
+    add x8, x3, #48
+    st1w { za1h.s[w12, 1] }, p5, [x8]
+    add x8, x3, #96
+    st1w { za1h.s[w12, 2] }, p5, [x8]
+    add x8, x3, #144
+    st1w { za1h.s[w12, 3] }, p5, [x8]
+    add x8, x3, #192
+    st1w { za1h.s[w13, 0] }, p5, [x8]
+    add x8, x3, #240
+    st1w { za1h.s[w13, 1] }, p5, [x8]
+    add x8, x3, #288
+    st1w { za1h.s[w13, 2] }, p5, [x8]
+    add x8, x3, #336
+    st1w { za1h.s[w13, 3] }, p5, [x8]
+    add x8, x3, #384
+    st1w { za1h.s[w14, 0] }, p5, [x8]
+    add x8, x3, #432
+    st1w { za1h.s[w14, 1] }, p5, [x8]
+    add x8, x3, #480
+    st1w { za1h.s[w14, 2] }, p5, [x8]
+    add x8, x3, #528
+    st1w { za1h.s[w14, 3] }, p5, [x8]
+    add x8, x3, #576
+    st1w { za1h.s[w15, 0] }, p5, [x8]
+    add x8, x3, #624
+    st1w { za1h.s[w15, 1] }, p5, [x8]
+    add x8, x3, #672
+    st1w { za1h.s[w15, 2] }, p5, [x8]
+    add x8, x3, #720
+    st1w { za1h.s[w15, 3] }, p5, [x8]
+    add x3, x3, #768
 L_blake3_servil_sme2_packed48_next:
     subs x4, x4, #1
     b.ne L_blake3_servil_sme2_packed48_loop
@@ -4051,6 +4321,10 @@ L_blake3_servil_sme2_packed56_za_ok:
     whilelo p2.s, xzr, x8
     mov x8, #10
     whilelo p3.s, xzr, x8
+    mov x8, #6
+    whilelo p4.s, xzr, x8
+    mov x8, #12
+    whilelo p5.s, xzr, x8
     mov w12, #0
     mov w13, #4
     mov w14, #8
@@ -5266,6 +5540,8 @@ L_blake3_servil_sme2_packed56_ff:
     tbnz w2, #8, L_blake3_servil_sme2_packed56_t16
     tbnz w2, #9, L_blake3_servil_sme2_packed56_t20
     tbnz w2, #10, L_blake3_servil_sme2_packed56_x40
+    tbnz w2, #11, L_blake3_servil_sme2_packed56_t24
+    tbnz w2, #12, L_blake3_servil_sme2_packed56_x48
     eor z4.d, z4.d, z12.d
     eor z5.d, z5.d, z13.d
     eor z6.d, z6.d, z14.d
@@ -5401,6 +5677,90 @@ L_blake3_servil_sme2_packed56_x40:
     add x8, x3, #600
     st1w { za1h.s[w15, 3] }, p3, [x8]
     add x3, x3, #640
+    b L_blake3_servil_sme2_packed56_next
+L_blake3_servil_sme2_packed56_t24:
+    eor z4.d, z4.d, z12.d
+    eor z5.d, z5.d, z13.d
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov za1v.s[w13, 0:3], { z4.s - z7.s }
+    st1w { za1h.s[w12, 0] }, p4, [x3]
+    add x8, x3, #24
+    st1w { za1h.s[w12, 1] }, p4, [x8]
+    add x8, x3, #48
+    st1w { za1h.s[w12, 2] }, p4, [x8]
+    add x8, x3, #72
+    st1w { za1h.s[w12, 3] }, p4, [x8]
+    add x8, x3, #96
+    st1w { za1h.s[w13, 0] }, p4, [x8]
+    add x8, x3, #120
+    st1w { za1h.s[w13, 1] }, p4, [x8]
+    add x8, x3, #144
+    st1w { za1h.s[w13, 2] }, p4, [x8]
+    add x8, x3, #168
+    st1w { za1h.s[w13, 3] }, p4, [x8]
+    add x8, x3, #192
+    st1w { za1h.s[w14, 0] }, p4, [x8]
+    add x8, x3, #216
+    st1w { za1h.s[w14, 1] }, p4, [x8]
+    add x8, x3, #240
+    st1w { za1h.s[w14, 2] }, p4, [x8]
+    add x8, x3, #264
+    st1w { za1h.s[w14, 3] }, p4, [x8]
+    add x8, x3, #288
+    st1w { za1h.s[w15, 0] }, p4, [x8]
+    add x8, x3, #312
+    st1w { za1h.s[w15, 1] }, p4, [x8]
+    add x8, x3, #336
+    st1w { za1h.s[w15, 2] }, p4, [x8]
+    add x8, x3, #360
+    st1w { za1h.s[w15, 3] }, p4, [x8]
+    add x3, x3, #384
+    b L_blake3_servil_sme2_packed56_next
+L_blake3_servil_sme2_packed56_x48:
+    eor z4.d, z4.d, z12.d
+    eor z5.d, z5.d, z13.d
+    eor z6.d, z6.d, z14.d
+    eor z7.d, z7.d, z15.d
+    mov { z16.s - z19.s }, za3h.s[w12, 0:3]
+    eor z8.d, z8.d, z16.d
+    eor z9.d, z9.d, z17.d
+    eor z10.d, z10.d, z18.d
+    eor z11.d, z11.d, z19.d
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov za1v.s[w13, 0:3], { z4.s - z7.s }
+    mov za1v.s[w14, 0:3], { z8.s - z11.s }
+    st1w { za1h.s[w12, 0] }, p5, [x3]
+    add x8, x3, #48
+    st1w { za1h.s[w12, 1] }, p5, [x8]
+    add x8, x3, #96
+    st1w { za1h.s[w12, 2] }, p5, [x8]
+    add x8, x3, #144
+    st1w { za1h.s[w12, 3] }, p5, [x8]
+    add x8, x3, #192
+    st1w { za1h.s[w13, 0] }, p5, [x8]
+    add x8, x3, #240
+    st1w { za1h.s[w13, 1] }, p5, [x8]
+    add x8, x3, #288
+    st1w { za1h.s[w13, 2] }, p5, [x8]
+    add x8, x3, #336
+    st1w { za1h.s[w13, 3] }, p5, [x8]
+    add x8, x3, #384
+    st1w { za1h.s[w14, 0] }, p5, [x8]
+    add x8, x3, #432
+    st1w { za1h.s[w14, 1] }, p5, [x8]
+    add x8, x3, #480
+    st1w { za1h.s[w14, 2] }, p5, [x8]
+    add x8, x3, #528
+    st1w { za1h.s[w14, 3] }, p5, [x8]
+    add x8, x3, #576
+    st1w { za1h.s[w15, 0] }, p5, [x8]
+    add x8, x3, #624
+    st1w { za1h.s[w15, 1] }, p5, [x8]
+    add x8, x3, #672
+    st1w { za1h.s[w15, 2] }, p5, [x8]
+    add x8, x3, #720
+    st1w { za1h.s[w15, 3] }, p5, [x8]
+    add x3, x3, #768
 L_blake3_servil_sme2_packed56_next:
     subs x4, x4, #1
     b.ne L_blake3_servil_sme2_packed56_loop

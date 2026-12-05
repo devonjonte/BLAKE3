@@ -22,6 +22,12 @@ const PACKED_TRUNC20_BIT: u32 = 0x200;
 /// Bit 10 of `root_flags` requests 40-byte single-block XOF digests (`OUT == 40`).
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
 const PACKED_XOF40_BIT: u32 = 0x400;
+/// Bit 11 of `root_flags` requests 24-byte truncated digests (`OUT == 24`).
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+const PACKED_TRUNC24_BIT: u32 = 0x800;
+/// Bit 12 of `root_flags` requests 48-byte single-block XOF digests (`OUT == 48`).
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+const PACKED_XOF48_BIT: u32 = 0x1000;
 
 /// Minimum AArch64 NEON remainder count hashed by padding into one 11-lane
 /// `blake3_servil_neon_p11_packed{16,32,48}` call instead of expanding into a
@@ -151,7 +157,7 @@ fn x86_packed_tail<const N: usize, const OUT: usize, const W: usize>(
     outputs: &mut [[u8; OUT]],
 ) {
     const { assert!(N == 16 || N == 32 || N == 48 || N == 56, "packed messages are 16, 32, 48, or 56 bytes") };
-    const { assert!(OUT == 16 || OUT == 20 || OUT == 32 || OUT == 40, "packed outputs are 16, 20, 32, or 40 bytes") };
+    const { assert!(OUT == 16 || OUT == 20 || OUT == 24 || OUT == 32 || OUT == 40 || OUT == 48, "packed outputs are 16, 20, 24, 32, 40, or 48 bytes") };
     const { assert!(W == 8 || W == 16, "x86 packed tail width is 8 or 16") };
     assert!((X86_PACKED_PAD_MIN..W).contains(&outputs.len()), "x86 packed tail count must be in {X86_PACKED_PAD_MIN}..{W}");
     assert_eq!(input.len(), outputs.len() * N, "x86 packed tail input size mismatch");
@@ -172,7 +178,7 @@ fn x86_packed_tail<const N: usize, const OUT: usize, const W: usize>(
 #[inline(never)]
 fn neon_packed_tail<const N: usize, const OUT: usize>(input: &[u8], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT]]) {
     const { assert!(N == 16 || N == 32 || N == 48 || N == 56, "packed messages are 16, 32, 48, or 56 bytes") };
-    const { assert!(OUT == 16 || OUT == 20 || OUT == 32 || OUT == 40, "packed outputs are 16, 20, 32, or 40 bytes") };
+    const { assert!(OUT == 16 || OUT == 20 || OUT == 24 || OUT == 32 || OUT == 40 || OUT == 48, "packed outputs are 16, 20, 24, 32, 40, or 48 bytes") };
     assert!((NEON_PACKED_PAD_MIN..11).contains(&outputs.len()), "NEON packed tail count must be in {NEON_PACKED_PAD_MIN}..11");
     assert_eq!(input.len(), outputs.len() * N, "NEON packed tail input size mismatch");
     let kernel = neon_packed_kernel(N);
@@ -197,14 +203,16 @@ fn neon_packed_tail<const N: usize, const OUT: usize>(input: &[u8], key: &CVWord
 /// Requires `input.len() == len * outputs.len()`.
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unused_variables, unused_mut))]
 pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) -> usize {
-    const { assert!(OUT == 16 || OUT == 20 || OUT == 32 || OUT == 40, "packed outputs are 16, 20, 32, or 40 bytes") };
+    const { assert!(OUT == 16 || OUT == 20 || OUT == 24 || OUT == 32 || OUT == 40 || OUT == 48, "packed outputs are 16, 20, 24, 32, 40, or 48 bytes") };
     assert!(matches!(len, 16 | 32 | 48 | 56), "packed messages are 16, 32, 48, or 56 bytes, not {len}");
     assert_eq!(input.len(), len.checked_mul(outputs.len()).expect("packed input size overflow"), "packed input length must equal len * outputs.len()");
     let out_bit = match OUT {
         16 => PACKED_TRUNC16_BIT,
         20 => PACKED_TRUNC20_BIT,
+        24 => PACKED_TRUNC24_BIT,
         32 => 0,
         40 => PACKED_XOF40_BIT,
+        48 => PACKED_XOF48_BIT,
         _ => unreachable!(),
     };
     let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | out_bit;
@@ -879,6 +887,20 @@ mod tests {
                             let mut want = [0u8; 40];
                             blake3::Hasher::new().update(msg).finalize_xof().fill(&mut want);
                             assert_eq!(*got, want, "xof40 len={len} count={count} at_end={at_end} i={i}");
+                        }
+                        let mut out24 = Guarded::new(count * 24, at_end);
+                        let out24_slice = out24.bytes().as_chunks_mut::<24>().0;
+                        crate::many::hash_many_trunc24_on(input.bytes(), len, len, &crate::IV, 0, out24_slice, platform);
+                        for (i, (msg, got)) in input.bytes().chunks_exact(len).zip(out24_slice.iter()).enumerate() {
+                            assert_eq!(*got, crate::test::official::hash(Mode::Plain, msg)[..24], "trunc24 len={len} count={count} at_end={at_end} i={i}");
+                        }
+                        let mut out48 = Guarded::new(count * 48, at_end);
+                        let out48_slice = out48.bytes().as_chunks_mut::<48>().0;
+                        crate::many::hash_many_xof48_on(input.bytes(), len, len, &crate::IV, 0, out48_slice, platform);
+                        for (i, (msg, got)) in input.bytes().chunks_exact(len).zip(out48_slice.iter()).enumerate() {
+                            let mut want = [0u8; 48];
+                            blake3::Hasher::new().update(msg).finalize_xof().fill(&mut want);
+                            assert_eq!(*got, want, "xof48 len={len} count={count} at_end={at_end} i={i}");
                         }
                     }
                 }

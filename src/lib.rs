@@ -1520,6 +1520,20 @@ pub(crate) fn hash_many_xof40_serial(input: &[u8], message_len: usize, slot: usi
     many::hash_many_xof40_on(input, message_len, slot, key, flags, out, turn.platform());
 }
 
+#[inline]
+pub(crate) fn hash_many_trunc24_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; 24]]) {
+    let platform = Platform::detect();
+    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
+    many::hash_many_trunc24_on(input, message_len, slot, key, flags, out, turn.platform());
+}
+
+#[inline]
+pub(crate) fn hash_many_xof48_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; 48]]) {
+    let platform = Platform::detect();
+    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
+    many::hash_many_xof48_on(input, message_len, slot, key, flags, out, turn.platform());
+}
+
 mod hasher;
 pub(crate) use hasher::{ChunkState, CvStack, Output};
 

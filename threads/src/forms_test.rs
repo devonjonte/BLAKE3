@@ -467,6 +467,36 @@ fn packed_trunc16_and_pairs_16_trunc16_wrappers_match_core() {
     msg56[36..56].copy_from_slice(&children20[11]);
     assert_eq!(out20_free[5], tree.hash(&msg56).as_bytes()[..20]);
 
+    let mut t24_free = [[0u8; 24]; 35];
+    let mut t24_tree = [[0u8; 24]; 35];
+    let mut x48_free = [[0u8; 48]; 35];
+    let mut x48_tree = [[0u8; 48]; 35];
+    throughput::hash_many_trunc24(Mode::Plain, &packed56, &mut t24_free);
+    tree.hash_many_trunc24(&packed56, &mut t24_tree);
+    throughput::hash_many_xof48(Mode::Plain, &packed56, &mut x48_free);
+    tree.hash_many_xof48(&packed56, &mut x48_tree);
+    for i in 0..35 {
+        let mut want48 = [0u8; 48];
+        crate::convenience::hash_xof(Mode::Plain, &packed56[i]).fill(&mut want48);
+        assert_eq!(t24_free[i], want48[..24]);
+        assert_eq!(t24_tree[i], want48[..24]);
+        assert_eq!(x48_free[i], want48);
+        assert_eq!(x48_tree[i], want48);
+    }
+
+    let children24: Vec<[u8; 24]> = (0..66).map(|i| [i as u8; 24]).collect();
+    let mut out24_free = [[0u8; 24]; 33];
+    let mut out24_tree = [[0u8; 24]; 33];
+    throughput::hash_pairs_24_trunc24(Mode::Plain, &prefix, 7, &children24, &mut out24_free);
+    tree.hash_pairs_24_trunc24(&prefix, 7, &children24, &mut out24_tree);
+    assert_eq!(out24_free, out24_tree);
+    let mut msg64 = [0u8; 64];
+    msg64[..12].copy_from_slice(&prefix);
+    msg64[12..16].copy_from_slice(&12u32.to_le_bytes());
+    msg64[16..40].copy_from_slice(&children24[10]);
+    msg64[40..64].copy_from_slice(&children24[11]);
+    assert_eq!(out24_free[5], tree.hash(&msg64).as_bytes()[..24]);
+
     let chain36_in: Vec<[u8; 36]> = (0..25)
         .map(|i| {
             let mut b = [0u8; 36];

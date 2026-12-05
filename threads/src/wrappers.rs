@@ -256,6 +256,18 @@ impl TreeHasher {
         self.0.hash_many_xof40(&crate::block::whole(batch), out);
     }
 
+    /// The first 24 bytes of each digest in `batch`, on the calling thread.
+    #[inline]
+    pub fn hash_many_trunc24<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 24]]) {
+        self.0.hash_many_trunc24(&crate::block::whole(batch), out);
+    }
+
+    /// The first 48 bytes of each extended output (`XOF`) in `batch`, on the calling thread.
+    #[inline]
+    pub fn hash_many_xof48<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 48]]) {
+        self.0.hash_many_xof48(&crate::block::whole(batch), out);
+    }
+
     /// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent digests in this mode.
     #[inline]
     pub fn hash_pairs_16_trunc16(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 16]], out: &mut [[u8; 16]]) {
@@ -266,6 +278,12 @@ impl TreeHasher {
     #[inline]
     pub fn hash_pairs_20_trunc20(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 20]], out: &mut [[u8; 20]]) {
         self.0.hash_pairs_20_trunc20(prefix, start_u, children, out);
+    }
+
+    /// Fold `out.len()` adjacent 24-byte child pairs into 24-byte parent digests in this mode.
+    #[inline]
+    pub fn hash_pairs_24_trunc24(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 24]], out: &mut [[u8; 24]]) {
+        self.0.hash_pairs_24_trunc24(prefix, start_u, children, out);
     }
 
     /// Hash `out.len()` single-block counter-range messages in this mode.

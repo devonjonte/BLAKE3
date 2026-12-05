@@ -186,7 +186,7 @@ fn hash_packed_expand_trunc<const OUT: usize>(input: &[u8], len: usize, key: &CV
     }
 }
 
-/// `outputs[i] = hash(input[i * slot..][..len])[..OUT]` (`OUT` in `{16, 20}`)
+/// `outputs[i] = hash(input[i * slot..][..len])[..OUT]` (`OUT` in `{16, 20, 24}`)
 /// for every message, writing truncated digests directly from the packed SIMD
 /// kernels when `packed(len, slot)` holds.
 pub(crate) fn hash_many_trunc_on<const OUT: usize>(
@@ -198,7 +198,7 @@ pub(crate) fn hash_many_trunc_on<const OUT: usize>(
     outputs: &mut [[u8; OUT]],
     platform: Platform,
 ) {
-    const { assert!(OUT == 16 || OUT == 20, "truncated hash_many output is 16 or 20 bytes") };
+    const { assert!(OUT == 16 || OUT == 20 || OUT == 24, "truncated hash_many output is 16, 20, or 24 bytes") };
     assert_slots(input, len, slot, outputs.len());
     if outputs.len() <= 1 {
         if let Some(first) = outputs.first_mut() {
@@ -254,15 +254,21 @@ pub fn hash_many_trunc20_on(input: &[u8], len: usize, slot: usize, key: &CVWords
     hash_many_trunc_on::<20>(input, len, slot, key, flags, outputs, platform);
 }
 
+/// `outputs[i] = hash(input[i * slot..][..len])[..24]` for every message.
+pub fn hash_many_trunc24_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 24]], platform: Platform) {
+    hash_many_trunc_on::<24>(input, len, slot, key, flags, outputs, platform);
+}
+
 #[inline]
-fn hash_serial_xof40_on(msg: &[u8], key: &CVWords, flags: u8, platform: Platform) -> [u8; 40] {
-    let mut out = [0u8; 40];
+fn hash_serial_xof_on<const OUT: usize>(msg: &[u8], key: &CVWords, flags: u8, platform: Platform) -> [u8; OUT] {
+    const { assert!(OUT == 40 || OUT == 48, "single-block XOF hash_many output is 40 or 48 bytes") };
+    let mut out = [0u8; OUT];
     if msg.len() <= BLOCK_LEN {
         let mut block = [0u8; BLOCK_LEN];
         block[..msg.len()].copy_from_slice(msg);
         let block_len = u8::try_from(msg.len()).expect("single-block message length fits in u8");
         let full = platform.compress_xof(key, &block, block_len, 0, flags | CHUNK_START | CHUNK_END | ROOT);
-        out.copy_from_slice(&full[..40]);
+        out.copy_from_slice(&full[..OUT]);
     } else {
         let mut h = crate::incremental::Hasher::from_core(crate::incremental::HasherCore::new_from(crate::Domain::from_raw(*key, flags), platform));
         h.update(msg);
@@ -271,32 +277,44 @@ fn hash_serial_xof40_on(msg: &[u8], key: &CVWords, flags: u8, platform: Platform
     out
 }
 
-/// `outputs[i] = xof(input[i * slot..][..len])[..40]` for every message,
-/// writing 40-byte single-block XOF digests directly from the packed SIMD
-/// kernels when `packed(len, slot)` holds (`16`, `32`, `48`, or `56` B).
-pub fn hash_many_xof40_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 40]], platform: Platform) {
+fn hash_many_xof_on<const OUT: usize>(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) {
+    const { assert!(OUT == 40 || OUT == 48, "single-block XOF hash_many output is 40 or 48 bytes") };
     assert_slots(input, len, slot, outputs.len());
     if outputs.len() <= 1 {
         if let Some(first) = outputs.first_mut() {
             crate::ran(crate::Ran::MessageAlone);
-            *first = hash_serial_xof40_on(&input[..len], key, flags, platform);
+            *first = hash_serial_xof_on::<OUT>(&input[..len], key, flags, platform);
         }
         return;
     }
     if packed(len, slot) {
-        let done = crate::ffi_packed::hash_packed_groups::<40>(input, len, key, flags, outputs, platform);
+        let done = crate::ffi_packed::hash_packed_groups::<OUT>(input, len, key, flags, outputs, platform);
         for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
-            *dst = hash_serial_xof40_on(msg, key, flags, platform);
+            *dst = hash_serial_xof_on::<OUT>(msg, key, flags, platform);
         }
         return;
     }
     if len == 0 {
-        outputs.fill(hash_serial_xof40_on(&[], key, flags, platform));
+        outputs.fill(hash_serial_xof_on::<OUT>(&[], key, flags, platform));
         return;
     }
     for (i, dst) in outputs.iter_mut().enumerate() {
-        *dst = hash_serial_xof40_on(&input[i * slot..][..len], key, flags, platform);
+        *dst = hash_serial_xof_on::<OUT>(&input[i * slot..][..len], key, flags, platform);
     }
+}
+
+/// `outputs[i] = xof(input[i * slot..][..len])[..40]` for every message,
+/// writing 40-byte single-block XOF digests directly from the packed SIMD
+/// kernels when `packed(len, slot)` holds (`16`, `32`, `48`, or `56` B).
+pub fn hash_many_xof40_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 40]], platform: Platform) {
+    hash_many_xof_on::<40>(input, len, slot, key, flags, outputs, platform);
+}
+
+/// `outputs[i] = xof(input[i * slot..][..len])[..48]` for every message,
+/// writing 48-byte single-block XOF digests directly from the packed SIMD
+/// kernels when `packed(len, slot)` holds (`16`, `32`, `48`, or `56` B).
+pub fn hash_many_xof48_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 48]], platform: Platform) {
+    hash_many_xof_on::<48>(input, len, slot, key, flags, outputs, platform);
 }
 
 /// Packed messages (`len` bytes each, at a stride of `len`): full SIMD
