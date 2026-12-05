@@ -19,7 +19,8 @@
 //! `Platform` — never on key bytes or chain values.
 //!
 //! Stack hygiene boundary: like the other low-level hashing helpers in this
-//! crate, these kernels do not zeroize caller or callee stack frames after
+//! crate, these kernels do not zeroize caller or callee stack frames (including
+//! pre-broadcasted key words and hoisted Round-0 state on AVX-512/AVX2) after
 //! return. Callers handling secret chain material on shared-stack systems must
 //! scrub or isolate stack memory at the boundary they control.
 

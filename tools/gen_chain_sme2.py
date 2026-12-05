@@ -76,7 +76,49 @@ def emit_addr_stride(e, dst, base, idx, stride):
         raise ValueError(stride)
 
 
-def sme2_step_insns(pred_sel=None, nwords=8):
+def sme2_hoist_r0_insns(nwords=8):
+    """Pre-bake Round-0 loop-invariant state into za0h.s[w12..w15, 0:3] once per 16-chain group:
+    - za0h[w12, 0:3] = [v0_done, a1_half, key2 + key6, key3 + key7]
+    - za0h[w13, 0:3] = [v4_done, b1_half, key6,        key7]
+    - za0h[w14, 0:3] = [v8_done, c1_half, IV2,         IV3]
+    - za0h[w15, 0:3] = [v12_done, d1_half, in_bytes,   flags]
+    """
+    in_bytes = 4 * nwords
+    return [
+        "mov { z0.s - z3.s }, za3h.s[w12, 0:3]",
+        "mov { z4.s - z7.s }, za3h.s[w13, 0:3]",
+        "mov { z8.s - z11.s }, za2h.s[w12, 0:3]",
+        "mov z12.s, #0",
+        "mov z13.s, #0",
+        f"mov z14.s, #{in_bytes}",
+        f"dup z15.s, {FLAGS_REG}",
+        # Pre-add key[2]+key[6] into z2 and key[3]+key[7] into z3; run Half-1 of Col 0 (m0=z16) and Col 1 (m2=z18).
+        "add z0.s, z0.s, z4.s",
+        "add z1.s, z1.s, z5.s",
+        "add z2.s, z2.s, z6.s",
+        "add z3.s, z3.s, z7.s",
+        "add z0.s, z0.s, z16.s",
+        "add z1.s, z1.s, z18.s",
+        "xar z12.s, z12.s, z0.s, #16",
+        "xar z13.s, z13.s, z1.s, #16",
+        "add z8.s, z8.s, z12.s",
+        "add z9.s, z9.s, z13.s",
+        "xar z4.s, z4.s, z8.s, #12",
+        "xar z5.s, z5.s, z9.s, #12",
+        # Finish Half-2 of Col 0 (m1=z17); Col 1 stops after Half-1 (before m3=z19 step).
+        "add z0.s, z0.s, z4.s",
+        "add z0.s, z0.s, z17.s",
+        "xar z12.s, z12.s, z0.s, #8",
+        "add z8.s, z8.s, z12.s",
+        "xar z4.s, z4.s, z8.s, #7",
+        "mov za0h.s[w12, 0:3], { z0.s - z3.s }",
+        "mov za0h.s[w13, 0:3], { z4.s - z7.s }",
+        "mov za0h.s[w14, 0:3], { z8.s - z11.s }",
+        "mov za0h.s[w15, 0:3], { z12.s - z15.s }",
+    ]
+
+
+def sme2_step_insns(pred_sel=None, nwords=8, hoisted_r0=False):
     """One full 7-round SME2 compression + in-register feedback + step+=1 for 16 chains.
     - nwords == 8: z16..z18 prefix, z19 step, z20..z23 state[0..3], z28 = 1.
     - nwords == 9: z16..z18 prefix, z19 step, z20..z23 state[0..3], z28 = state[4], z27 = 1.
@@ -91,18 +133,53 @@ def sme2_step_insns(pred_sel=None, nwords=8):
             f"cmphi {pred_sel}.s, p0/z, z24.s, z25.s",
             f"add z24.s, {pred_sel}/m, z24.s, z26.s",
         ])
-    L.extend([
-        "mov { z0.s - z3.s }, za3h.s[w12, 0:3]",
-        "mov { z4.s - z7.s }, za3h.s[w13, 0:3]",
-        "mov { z8.s - z11.s }, za2h.s[w12, 0:3]",
-        "mov z12.s, #0",
-        "mov z13.s, #0",
-        f"mov z14.s, #{in_bytes}",
-        f"dup z15.s, {FLAGS_REG}",
-    ])
+    if hoisted_r0:
+        L.extend([
+            "mov { z0.s - z3.s }, za0h.s[w12, 0:3]",
+            "mov { z4.s - z7.s }, za0h.s[w13, 0:3]",
+            "mov { z8.s - z11.s }, za0h.s[w14, 0:3]",
+            "mov { z12.s - z15.s }, za0h.s[w15, 0:3]",
+            # Round 0 Cols: Col 0 complete, Half-Col 1 complete, z2=k2+k6, z3=k3+k7.
+            # Run Half-1 of Cols 2 & 3 (m4=z20, m6=z22).
+            "add z2.s, z2.s, z20.s",
+            "add z3.s, z3.s, z22.s",
+            "xar z14.s, z14.s, z2.s, #16",
+            "xar z15.s, z15.s, z3.s, #16",
+            "add z10.s, z10.s, z14.s",
+            "add z11.s, z11.s, z15.s",
+            "xar z6.s, z6.s, z10.s, #12",
+            "xar z7.s, z7.s, z11.s, #12",
+            # Run Half-2 of Cols 1, 2, 3 (m3=z19, m5=z21, m7=z23).
+            "add z1.s, z1.s, z5.s",
+            "add z2.s, z2.s, z6.s",
+            "add z3.s, z3.s, z7.s",
+            "add z1.s, z1.s, z19.s",
+            "add z2.s, z2.s, z21.s",
+            "add z3.s, z3.s, z23.s",
+            "xar z13.s, z13.s, z1.s, #8",
+            "xar z14.s, z14.s, z2.s, #8",
+            "xar z15.s, z15.s, z3.s, #8",
+            "add z9.s, z9.s, z13.s",
+            "add z10.s, z10.s, z14.s",
+            "add z11.s, z11.s, z15.s",
+            "xar z5.s, z5.s, z9.s, #7",
+            "xar z6.s, z6.s, z10.s, #7",
+            "xar z7.s, z7.s, z11.s, #7",
+        ])
+    else:
+        L.extend([
+            "mov { z0.s - z3.s }, za3h.s[w12, 0:3]",
+            "mov { z4.s - z7.s }, za3h.s[w13, 0:3]",
+            "mov { z8.s - z11.s }, za2h.s[w12, 0:3]",
+            "mov z12.s, #0",
+            "mov z13.s, #0",
+            f"mov z14.s, #{in_bytes}",
+            f"dup z15.s, {FLAGS_REG}",
+        ])
     for r in range(7):
         sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+        phases = ((DIAGS, 8),) if (hoisted_r0 and r == 0) else ((COLS, 0), (DIAGS, 8))
+        for quads, base in phases:
             cols = [(ai, bi, ci, di, sched[base + k], sched[base + k + 1])
                     for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
             for a, b, _, _, _, _ in cols:
@@ -347,15 +424,36 @@ def emit_kernel(name, nwords=8):
     e(f"add x0, x0, #{19 * in_bytes}")
     e(f"str x0, [sp, #{F_INIT}]")
 
+    for ins in sme2_hoist_r0_insns(nwords=nwords):
+        e(ins)
+
     e(f"ldr {STEP_REG}, [sp, #{F_STEPS}]")
 
     L.append(f"{step_lbl}:")
-    sme_insns = sme2_step_insns(pred_sel=None, nwords=nwords)
+    sme_insns = sme2_step_insns(pred_sel=None, nwords=nwords, hoisted_r0=True)
     int_insns = (
         int_lane_step_insns(F_INT0, nwords=nwords)
         + int_lane_step_insns(F_INT1, nwords=nwords)
         + int_lane_step_insns(F_INT2, nwords=nwords)
     )
+    # Invariant: ZA slice selectors w12..w15 and hoisted za0h state must never be clobbered inside L_step.
+    pinned_sels = {"w12", "w13", "w14", "w15", "x12", "x13", "x14", "x15"}
+    for ins in int_insns:
+        op, rest = ins.split(None, 1)
+        if op not in ("str", "stp"):
+            ops = [o.strip().rstrip("!") for o in rest.split(",")]
+            dests = ops[:2] if op == "ldp" else ops[:1]
+            for dst in dests:
+                assert dst not in pinned_sels, f"int_lane_step_insns clobbered pinned ZA selector {dst}: {ins}"
+            assert not any(tok.endswith("!") and tok.strip("[]!") in pinned_sels for tok in rest.split(",")), (
+                f"int_lane_step_insns writeback clobbered pinned ZA selector: {ins}"
+            )
+    for ins in sme_insns:
+        op, rest = ins.split(None, 1)
+        dst = rest.split(",")[0].strip()
+        assert not (dst.startswith("za0") or (op in ("ld1w", "zero") and "za0" in rest)), (
+            f"sme2_step_insns overwrote hoisted za0h: {ins}"
+        )
     for ins in interleave(sme_insns, int_insns):
         e(ins)
     e(f"subs {STEP_REG}, {STEP_REG}, #1")
