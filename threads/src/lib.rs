@@ -591,9 +591,9 @@ pub mod throughput {
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
     pub use crate::wrappers::TreeHasher;
     pub use blake3_servil_core::throughput::{
-        Cv, LastCv, context_key, find_counter_range, hash, hash_chains_32_trunc16, hash_chains_36_trunc20, hash_chains_varlen_32_trunc16,
-        hash_chains_varlen_36_trunc20, hash_counter_range, hash_counter_range_trunc16, hash_each, hash_pairs_16_trunc16, hash_pairs_20_trunc20,
-        hash_pairs_24_trunc24, left_len, level_of,
+        Cv, LastCv, context_key, find_counter_range, hash, hash_chains_32_trunc16, hash_chains_36_trunc20, hash_chains_40_trunc24,
+        hash_chains_varlen_32_trunc16, hash_chains_varlen_36_trunc20, hash_chains_varlen_40_trunc24, hash_counter_range, hash_counter_range_trunc16, hash_each,
+        hash_pairs_16_trunc16, hash_pairs_20_trunc20, hash_pairs_24_trunc24, left_len, level_of,
     };
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};

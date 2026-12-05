@@ -140,6 +140,8 @@
 //!   [`throughput::hash_chains_varlen_32_trunc16`],
 //!   [`throughput::hash_chains_36_trunc20`],
 //!   [`throughput::hash_chains_varlen_36_trunc20`],
+//!   [`throughput::hash_chains_40_trunc24`],
+//!   [`throughput::hash_chains_varlen_40_trunc24`],
 //!   [`Hasher::update`](convenience::Hasher::update),
 //!   [`Hasher::finalize`](convenience::Hasher::finalize), and [`OutputReader`].
 //!   On AArch64 Linux/macOS hosts with 512-bit SME2, the first post-init whole

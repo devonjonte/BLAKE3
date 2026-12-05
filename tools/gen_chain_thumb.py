@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Generate c/blake3_chain_thumbv8m.S: Arm Cortex-M Thumb-2 in-loop WOTS hash
-chain kernels for BLINCS-128-0x58 (`chain32_trunc16`, 32 B -> 16 B) and
-BLINCS-144-0x59 (`chain36_trunc20`, 36 B -> 20 B).
+chain kernels for BLINCS-128-0x58 (`chain32_trunc16`, 32 B -> 16 B),
+BLINCS-144-0x59 (`chain36_trunc20`, 36 B -> 20 B), and BLINCS-160-0x5A
+(`chain40_trunc24`, 40 B -> 24 B).
 
-Both kernels reuse the deferred-rotation barrel-shifter fusion and r12
+All three kernels reuse the deferred-rotation barrel-shifter fusion and r12
 column<->diagonal handoff from `tools/gen_thumb_scalar.py`, keeping
 `prefix12`, `step`, and `state` on the stack across all `steps >= 1` iterations:
 
@@ -36,22 +37,22 @@ from gen_thumb_scalar import IV, V, emit_rounds, emit_word_copy
 
 
 def emit_chain_kernel(out, name, active_words, out_words):
-    """Emit one in-loop Thumb-2 chain kernel (`active_words` in {8, 9}, `out_words` in {4, 5})."""
-    assert (active_words, out_words) in ((8, 4), (9, 5))
+    """Emit one in-loop Thumb-2 chain kernel (`active_words` in {8, 9, 10}, `out_words` in {4, 5, 6})."""
+    assert (active_words, out_words) in ((8, 4), (9, 5), (10, 6))
     block_len = 4 * active_words
-    # Frame: push {r4-r11, lr} = 36 B + local 68 B = 104 B (8-byte AAPCS aligned).
-    # [sp, #0..#32]  : 9 message words (36 B; slots 0..7 used by chain32, 0..8 by chain36)
-    # [sp, #36..#48] : v12..v15 (16 B)
-    # [sp, #52]      : saved key pointer (r0)
-    # [sp, #56]      : saved msg pointer (r1)
-    # [sp, #60]      : saved root_flags (r2)
-    # [sp, #64]      : remaining steps counter (r3)
-    v12_off = 36
-    key_off = 52
-    msg_off = 56
-    flags_off = 60
-    steps_off = 64
-    local_bytes = 68
+    # Frame: push {r4-r11, lr} = 36 B + local (68 B for 8/9 words, 76 B for 10 words) = 104 / 112 B (8-byte AAPCS aligned).
+    # [sp, #0..v12_off-4]    : message words (36 B for 8/9 words, 40 B for 10 words)
+    # [sp, #v12_off..+12]    : v12..v15 (16 B)
+    # [sp, #v12_off+16]      : saved key pointer (r0)
+    # [sp, #v12_off+20]      : saved msg pointer (r1)
+    # [sp, #v12_off+24]      : saved root_flags (r2)
+    # [sp, #v12_off+28]      : remaining steps counter (r3)
+    v12_off = 36 if active_words <= 9 else 40
+    key_off = v12_off + 16
+    msg_off = v12_off + 20
+    flags_off = v12_off + 24
+    steps_off = v12_off + 28
+    local_bytes = 68 if active_words <= 9 else 76
     loop_lbl = f".L{name}_loop"
 
     out.append("")
@@ -100,11 +101,16 @@ def emit_chain_kernel(out, name, active_words, out_words):
     for i in range(4):
         out.append(f"        eor.w {V[i]}, {V[i]}, {V[8 + i]}")
         out.append(f"        str.w {V[i]}, [sp, #{16 + 4 * i}]")
-    if out_words == 5:
+    if out_words >= 5:
         out.append("        ror.w r4, r4, #7")
         out.append(f"        ldr.w r12, [sp, #{v12_off}]")
         out.append("        eor.w r4, r4, r12, ror #8")
         out.append("        str.w r4, [sp, #32]")
+    if out_words == 6:
+        out.append("        ror.w r5, r5, #7")
+        out.append(f"        ldr.w r12, [sp, #{v12_off + 4}]")
+        out.append("        eor.w r5, r5, r12, ror #8")
+        out.append("        str.w r5, [sp, #36]")
 
     # Advance step counter m[3] = m[3].wrapping_add(1).
     out.append("        ldr.w r0, [sp, #12]")
@@ -147,6 +153,7 @@ def main():
     ]
     emit_chain_kernel(out, "blake3_servil_chain32_trunc16_thumbv8m", active_words=8, out_words=4)
     emit_chain_kernel(out, "blake3_servil_chain36_trunc20_thumbv8m", active_words=9, out_words=5)
+    emit_chain_kernel(out, "blake3_servil_chain40_trunc24_thumbv8m", active_words=10, out_words=6)
     print("\n".join(out) + "\n")
 
 

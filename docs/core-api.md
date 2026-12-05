@@ -170,6 +170,10 @@ The throughput API, for power users.
   Evaluate `init.len()` independent 36-byte iterated hash chains in `mode`, advancing each chain by `steps` iterations and writing its final 20-byte state to `out[i]`.
 - `fn hash_chains_varlen_36_trunc20(mode: Mode<'_>, init: &[[u8; 36]], steps: &[u32], out: &mut [[u8; 20]])`  
   Variable-step counterpart to `hash_chains_36_trunc20` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 20-byte state to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero heap allocation).
+- `fn hash_chains_40_trunc24(mode: Mode<'_>, init: &[[u8; 40]], steps: u32, out: &mut [[u8; 24]])`  
+  Evaluate `init.len()` independent 40-byte iterated hash chains in `mode`, advancing each chain by `steps` iterations and writing its final 24-byte state to `out[i]`.
+- `fn hash_chains_varlen_40_trunc24(mode: Mode<'_>, init: &[[u8; 40]], steps: &[u32], out: &mut [[u8; 24]])`  
+  Variable-step counterpart to `hash_chains_40_trunc24` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 24-byte state to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero heap allocation).
 - `fn context_key(context: &str) -> ContextKey`  
   Hash a key-derivation context string and return a `ContextKey`.
 - `const fn level_of(len: u64) -> u32`  
@@ -277,6 +281,8 @@ fn hash_chains_32_trunc16(&self, init: &[[u8; 32]], steps: u32, out: &mut [[u8; 
 fn hash_chains_varlen_32_trunc16(&self, init: &[[u8; 32]], steps: &[u32], out: &mut [[u8; 16]])
 fn hash_chains_36_trunc20(&self, init: &[[u8; 36]], steps: u32, out: &mut [[u8; 20]])
 fn hash_chains_varlen_36_trunc20(&self, init: &[[u8; 36]], steps: &[u32], out: &mut [[u8; 20]])
+fn hash_chains_40_trunc24(&self, init: &[[u8; 40]], steps: u32, out: &mut [[u8; 24]])
+fn hash_chains_varlen_40_trunc24(&self, init: &[[u8; 40]], steps: &[u32], out: &mut [[u8; 24]])
 fn hash_each(&self, items: &[(&[Block], usize)], out: &mut [[u8; 32]])
 fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv
 fn subtree_halves(&self, level: u32, index: u64, input: &[u8]) -> [Cv; 2]

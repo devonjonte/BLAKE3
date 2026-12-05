@@ -204,6 +204,7 @@ def main():
     for kname, ib, ob in [
         ("blake3_servil_sme2_chain32_trunc16", 32, 16),
         ("blake3_servil_sme2_chain36_trunc20", 36, 20),
+        ("blake3_servil_sme2_chain40_trunc24", 40, 24),
     ]:
         for steps, groups in [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1), (2, 2)]:
             tk = time.monotonic()
@@ -239,6 +240,7 @@ def main():
     for kname, ib, ob in [
         ("blake3_servil_sme2_chain32_varlen_trunc16", 32, 16),
         ("blake3_servil_sme2_chain36_varlen_trunc20", 36, 20),
+        ("blake3_servil_sme2_chain40_varlen_trunc24", 40, 24),
     ]:
         for sched, order, null_ord in varlen_cases:
             tk = time.monotonic()
@@ -253,6 +255,7 @@ def main():
     for kname, ib, ob in [
         ("blake3_servil_neon_p11_chain32_trunc16", 32, 16),
         ("blake3_servil_neon_p11_chain36_trunc20", 36, 20),
+        ("blake3_servil_neon_p11_chain40_trunc24", 40, 24),
     ]:
         for steps, groups in [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1), (2, 2)]:
             tk = time.monotonic()
@@ -289,6 +292,7 @@ def main():
     for kname, ib, ob in [
         ("blake3_servil_neon_p11_chain32_varlen_trunc16", 32, 16),
         ("blake3_servil_neon_p11_chain36_varlen_trunc20", 36, 20),
+        ("blake3_servil_neon_p11_chain40_varlen_trunc24", 40, 24),
     ]:
         for sched, order, null_ord in neon_varlen_cases:
             tk = time.monotonic()

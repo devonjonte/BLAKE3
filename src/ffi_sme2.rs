@@ -1703,6 +1703,85 @@ mod test {
         assert_eq!(chain36_out[0], h36_2.as_bytes()[..20]);
         assert_eq!(chain36_out[17], blake3::hash(&chain36_in[17]).as_bytes()[..20]);
 
+        // Fixed-step and varlen 40-byte -> 24-byte SME2 chain kernels (N=24).
+        let mut chain40_in = [[0u8; 40]; 19];
+        for (i, slot) in chain40_in.iter_mut().enumerate() {
+            slot[..40].copy_from_slice(&chunks_buf[i * 40..(i + 1) * 40]);
+        }
+        let mut chain40_out = [[0u8; 24]; 19];
+        assert_eq!(
+            run_with_dormant_za([0, 0, 0, 1, 0, 0], false, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain40(
+                    chain40_in.as_flattened().as_ptr(),
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    2,
+                    chain40_out.as_flattened_mut().as_mut_ptr(),
+                    1,
+                )
+            }),
+            0
+        );
+        assert_eq!(
+            run_with_dormant_za([0; 6], true, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain40(
+                    chain40_in.as_flattened().as_ptr(),
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    2,
+                    chain40_out.as_flattened_mut().as_mut_ptr(),
+                    1,
+                )
+            }),
+            16
+        );
+        let mut ref40 = chain40_in[0];
+        let s40_0 = u32::from_le_bytes(ref40[12..16].try_into().unwrap());
+        let h40_1 = blake3::hash(&ref40);
+        ref40[12..16].copy_from_slice(&s40_0.wrapping_add(1).to_le_bytes());
+        ref40[16..40].copy_from_slice(&h40_1.as_bytes()[..24]);
+        let h40_2 = blake3::hash(&ref40);
+        assert_eq!(chain40_out[0], h40_2.as_bytes()[..24]);
+        let mut ref40_18 = chain40_in[18];
+        let s40_18 = u32::from_le_bytes(ref40_18[12..16].try_into().unwrap());
+        let h40_18_1 = blake3::hash(&ref40_18);
+        ref40_18[12..16].copy_from_slice(&s40_18.wrapping_add(1).to_le_bytes());
+        ref40_18[16..40].copy_from_slice(&h40_18_1.as_bytes()[..24]);
+        let h40_18_2 = blake3::hash(&ref40_18);
+        assert_eq!(chain40_out[18], h40_18_2.as_bytes()[..24]);
+
+        chain40_out.fill([0u8; 24]);
+        assert_eq!(
+            run_with_dormant_za([0, 0, 0, 1, 0, 0], false, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain40_varlen(
+                    chain40_in.as_flattened().as_ptr(),
+                    varlen_steps.as_ptr(),
+                    varlen_order.as_ptr(),
+                    18,
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    chain40_out.as_flattened_mut().as_mut_ptr(),
+                )
+            }),
+            0
+        );
+        assert_eq!(
+            run_with_dormant_za([0; 6], true, &mut || unsafe {
+                crate::ffi_chain::call_sme2_chain40_varlen(
+                    chain40_in.as_flattened().as_ptr(),
+                    varlen_steps.as_ptr(),
+                    varlen_order.as_ptr(),
+                    18,
+                    crate::IV.as_ptr(),
+                    u32::from(packed_flags),
+                    chain40_out.as_flattened_mut().as_mut_ptr(),
+                )
+            }),
+            16
+        );
+        assert_eq!(chain40_out[0], h40_2.as_bytes()[..24]);
+        assert_eq!(chain40_out[17], blake3::hash(&chain40_in[17]).as_bytes()[..24]);
+
         // Direct-load 16-lane SME2 16-byte Merkle pair-folding kernel.
         let pairs_prefix = [0x1122_3344u32, 0x5566_7788, 0x99aa_bbcc];
         let pairs_start_flags = u64::from(100u32) | (u64::from(packed_flags) << 32);

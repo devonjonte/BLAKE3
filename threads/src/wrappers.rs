@@ -337,6 +337,18 @@ impl TreeHasher {
         self.0.hash_chains_varlen_36_trunc20(init, steps, out);
     }
 
+    /// Evaluate `init.len()` fixed-step 40-byte iterated hash chains.
+    #[inline]
+    pub fn hash_chains_40_trunc24(&self, init: &[[u8; 40]], steps: u32, out: &mut [[u8; 24]]) {
+        self.0.hash_chains_40_trunc24(init, steps, out);
+    }
+
+    /// Evaluate `init.len()` variable-step 40-byte iterated hash chains.
+    #[inline]
+    pub fn hash_chains_varlen_40_trunc24(&self, init: &[[u8; 40]], steps: &[u32], out: &mut [[u8; 24]]) {
+        self.0.hash_chains_varlen_40_trunc24(init, steps, out);
+    }
+
     /// Hash a group of independent messages if they fit the fast group path.
     #[doc(hidden)]
     #[inline]

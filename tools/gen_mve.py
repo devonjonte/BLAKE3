@@ -420,6 +420,7 @@ def generate():
     ])
     _emit_chain_mve(out, "blake3_servil_chain32_trunc16_mve", nwords=8, out_words=4)
     _emit_chain_mve(out, "blake3_servil_chain36_trunc20_mve", nwords=9, out_words=5)
+    _emit_chain_mve(out, "blake3_servil_chain40_trunc24_mve", nwords=10, out_words=6)
     return "\n".join(out)
 
 

@@ -19,21 +19,24 @@ mod asm {
         pub fn blake3_servil_unpack16_thumbv8m(src: *const u8, dst: *mut u32);
         pub fn blake3_servil_chain32_trunc16_thumbv8m(key: *const u32, msg8: *mut u32, root_flags: u32, steps: u32);
         pub fn blake3_servil_chain36_trunc20_thumbv8m(key: *const u32, msg9: *mut u32, root_flags: u32, steps: u32);
+        pub fn blake3_servil_chain40_trunc24_thumbv8m(key: *const u32, msg10: *mut u32, root_flags: u32, steps: u32);
         #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
         #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_chain32_trunc16_mve(key: *const u32, msg4: *mut u32, root_flags: u32, steps: u32);
         #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_chain36_trunc20_mve(key: *const u32, msg4: *mut u32, root_flags: u32, steps: u32);
+        #[cfg(blake3_cortex_m_mve)]
+        pub fn blake3_servil_chain40_trunc24_mve(key: *const u32, msg4: *mut u32, root_flags: u32, steps: u32);
     }
 }
 
 /// Read `IN / 4` little-endian `u32` words from an arbitrarily aligned `init`
-/// slice into `[u32; 9]` without ever triggering an unaligned word load under
+/// slice into `[u32; 10]` without ever triggering an unaligned word load under
 /// `CCR.UNALIGN_TRP = 1`.
 #[inline]
-fn read_chain_words<const IN: usize>(init: &[u8; IN]) -> [u32; 9] {
-    let mut msg = [0u32; 9];
+fn read_chain_words<const IN: usize>(init: &[u8; IN]) -> [u32; 10] {
+    let mut msg = [0u32; 10];
     let words = IN / 4;
     if (init.as_ptr() as usize) & 3 == 0 {
         let src = init.as_ptr().cast::<u32>();
@@ -70,18 +73,20 @@ fn read_chain_words<const IN: usize>(init: &[u8; IN]) -> [u32; 9] {
 /// wrapper nor the Thumb-2 frame zeroizes stack temporaries on return.
 pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [u8; OUT] {
     const {
-        assert!((IN == 32 && OUT == 16) || (IN == 36 && OUT == 20));
+        assert!((IN == 32 && OUT == 16) || (IN == 36 && OUT == 20) || (IN == 40 && OUT == 24));
     }
     let mut msg = read_chain_words(init);
-    // Sound: `key` holds 8 readable aligned u32 words, `msg` holds 9 readable/writable
+    // Sound: `key` holds 8 readable aligned u32 words, `msg` holds 10 readable/writable
     // aligned u32 words, and `steps` is `NonZeroU32` (`>= 1`). Kernel ABI and
     // functional correctness are Z3-proved for steps in {1, 2, 3} and cross-checked
     // on QEMU through `steps = 255`.
     unsafe {
         if IN == 32 {
             asm::blake3_servil_chain32_trunc16_thumbv8m(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps.get());
-        } else {
+        } else if IN == 36 {
             asm::blake3_servil_chain36_trunc20_thumbv8m(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps.get());
+        } else {
+            asm::blake3_servil_chain40_trunc24_thumbv8m(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps.get());
         }
     }
     let mut out = [0u8; OUT];
@@ -91,33 +96,35 @@ pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN],
     out
 }
 
-/// Advance 4 independent 32-byte (`IN == 32, OUT == 16`) or 36-byte
-/// (`IN == 36, OUT == 20`) WOTS chains in parallel using the Z3-proved 4-lane
+/// Advance 4 independent 32-byte (`IN == 32, OUT == 16`), 36-byte (`IN == 36, OUT == 20`),
+/// or 40-byte (`IN == 40, OUT == 24`) WOTS chains in parallel using the Z3-proved 4-lane
 /// Helium MVE in-loop kernel (`c/blake3_mve_thumbv8m.S`).
 #[cfg(blake3_cortex_m_mve)]
 fn hash_chains_4_mve<const IN: usize, const OUT: usize>(inits: [&[u8; IN]; 4], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [[u8; OUT]; 4] {
     const {
-        assert!((IN == 32 && OUT == 16) || (IN == 36 && OUT == 20));
+        assert!((IN == 32 && OUT == 16) || (IN == 36 && OUT == 20) || (IN == 40 && OUT == 24));
     }
     let words = IN / 4;
     let out_words = OUT / 4;
-    let mut msg4 = [[0u32; 4]; 9];
+    let mut msg4 = [[0u32; 4]; 10];
     for (lane, init) in inits.iter().enumerate() {
         let w = read_chain_words(init);
         for wi in 0..words {
             msg4[wi][lane] = w[wi];
         }
     }
-    // Sound: `key` holds 8 readable aligned u32 words, `msg4` holds `9 * 4`
-    // aligned readable/writable u32 words (144 B >= both 128 B and 144 B), and
-    // `steps` is `NonZeroU32` (`>= 1`). Both 4-lane MVE kernels are Z3-proved
+    // Sound: `key` holds 8 readable aligned u32 words, `msg4` holds `10 * 4`
+    // aligned readable/writable u32 words (160 B >= 128/144/160 B), and
+    // `steps` is `NonZeroU32` (`>= 1`). All 4-lane MVE kernels are Z3-proved
     // for `steps in {1, 2, 3}` by `prove_thumb.py` (with loop-body register
     // independence) and cross-checked on QEMU Cortex-M55 through `steps = 16`.
     unsafe {
         if IN == 32 {
             asm::blake3_servil_chain32_trunc16_mve(key.as_ptr(), msg4.as_mut_ptr().cast::<u32>(), u32::from(root_flags), steps.get());
-        } else {
+        } else if IN == 36 {
             asm::blake3_servil_chain36_trunc20_mve(key.as_ptr(), msg4.as_mut_ptr().cast::<u32>(), u32::from(root_flags), steps.get());
+        } else {
+            asm::blake3_servil_chain40_trunc24_mve(key.as_ptr(), msg4.as_mut_ptr().cast::<u32>(), u32::from(root_flags), steps.get());
         }
     }
     let mut out = [[0u8; OUT]; 4];

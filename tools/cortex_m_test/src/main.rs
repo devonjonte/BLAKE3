@@ -279,6 +279,15 @@ fn run_tests() {
             let c36_u_slot: &[u8; 36] = c36_u_in[off..off + 36].try_into().unwrap();
             unalign_tree.hash_chains_36_trunc20(core::slice::from_ref(c36_u_slot), 3, &mut c36_out);
             check(c36_out[0] == chain_ref::<36, 20>(&c36_ref, 3), b"unaligned chain36 mismatch\0");
+
+            let mut c40_ref = [0u8; 40];
+            c40_ref.copy_from_slice(&aligned_bytes[..40]);
+            let mut c40_out = [[0u8; 24]; 1];
+            let mut c40_u_in = [0u8; 48];
+            c40_u_in[off..off + 40].copy_from_slice(&c40_ref);
+            let c40_u_slot: &[u8; 40] = c40_u_in[off..off + 40].try_into().unwrap();
+            unalign_tree.hash_chains_40_trunc24(core::slice::from_ref(c40_u_slot), 3, &mut c40_out);
+            check(c40_out[0] == chain_ref::<40, 24>(&c40_ref, 3), b"unaligned chain40 mismatch\0");
         }
 
         write_volatile(ccr, old_ccr);
@@ -440,6 +449,7 @@ fn run_tests() {
     // chains + varlen chains (covers MVE 4-lane quads, padded 3-chain tails, 1..=2 scalar tails, and LPT-quad varlen)
     let mut fixed32_in = [[0u8; 32]; 9];
     let mut fixed36_in = [[0u8; 36]; 9];
+    let mut fixed40_in = [[0u8; 40]; 9];
     for i in 0..9 {
         fixed32_in[i][0] = (i + 1) as u8;
         fixed32_in[i][12..16].copy_from_slice(&(0xFFFF_FFFEu32.wrapping_add(i as u32)).to_le_bytes());
@@ -447,25 +457,32 @@ fn run_tests() {
         fixed32_in[i][31] = (i * 7 + 5) as u8;
         fixed36_in[i][..32].copy_from_slice(&fixed32_in[i]);
         fixed36_in[i][32..36].copy_from_slice(&(0x1234_5678u32.wrapping_add(i as u32)).to_le_bytes());
+        fixed40_in[i][..36].copy_from_slice(&fixed36_in[i]);
+        fixed40_in[i][36..40].copy_from_slice(&(0x9ABC_DEF0u32.wrapping_add(i as u32)).to_le_bytes());
     }
     let mut fixed32_out = [[0u8; 16]; 9];
     let mut fixed36_out = [[0u8; 20]; 9];
+    let mut fixed40_out = [[0u8; 24]; 9];
     for &n in &[0usize, 1, 2, 3, 4, 5, 7, 8, 9] {
         for &st in &[0u32, 1, 4] {
             tree.hash_chains_32_trunc16(&fixed32_in[..n], st, &mut fixed32_out[..n]);
             tree.hash_chains_36_trunc20(&fixed36_in[..n], st, &mut fixed36_out[..n]);
+            tree.hash_chains_40_trunc24(&fixed40_in[..n], st, &mut fixed40_out[..n]);
             for i in 0..n {
                 check(fixed32_out[i] == chain_ref::<32, 16>(&fixed32_in[i], st), b"fixed chain32 mismatch\0");
                 check(fixed36_out[i] == chain_ref::<36, 20>(&fixed36_in[i], st), b"fixed chain36 mismatch\0");
+                check(fixed40_out[i] == chain_ref::<40, 24>(&fixed40_in[i], st), b"fixed chain40 mismatch\0");
             }
         }
     }
     let var_steps = [0u32, 7, 1, 5, 2, 5, 0, 9, 4];
     tree.hash_chains_varlen_32_trunc16(&fixed32_in, &var_steps, &mut fixed32_out);
     tree.hash_chains_varlen_36_trunc20(&fixed36_in, &var_steps, &mut fixed36_out);
+    tree.hash_chains_varlen_40_trunc24(&fixed40_in, &var_steps, &mut fixed40_out);
     for i in 0..9 {
         check(fixed32_out[i] == chain_ref::<32, 16>(&fixed32_in[i], var_steps[i]), b"varlen chain32 mismatch\0");
         check(fixed36_out[i] == chain_ref::<36, 20>(&fixed36_in[i], var_steps[i]), b"varlen chain36 mismatch\0");
+        check(fixed40_out[i] == chain_ref::<40, 24>(&fixed40_in[i], var_steps[i]), b"varlen chain40 mismatch\0");
     }
     // Exercise mid-stream wave flush (`66 > WAVE_CAP = 64`) in varlen MVE dispatch.
     let mut wave_in = [[0u8; 32]; 66];

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Generate c/blake3_chain_neon_aarch64.S: 11-lane AArch64 NEON dual-quad +
 3 sequential scalar (8+3) fused multi-step hash-chain kernels for 32-byte
-(`chain32_trunc16`, #584/#607) and 36-byte (`chain36_trunc20`, N=20) slots:
+(`chain32_trunc16`, #584/#607), 36-byte (`chain36_trunc20`, N=20), and
+40-byte (`chain40_trunc24`, N=24) slots:
 
 - `blake3_servil_neon_p11_chain32_trunc16`: fixed-step groups of 11 chains (32 B -> 16 B).
 - `blake3_servil_neon_p11_chain32_varlen_trunc16`: single-entry continuous-refill varlen (32 B -> 16 B).
 - `blake3_servil_neon_p11_chain36_trunc20`: fixed-step groups of 11 chains (36 B -> 20 B).
 - `blake3_servil_neon_p11_chain36_varlen_trunc20`: single-entry continuous-refill varlen (36 B -> 20 B).
+- `blake3_servil_neon_p11_chain40_trunc24`: fixed-step groups of 11 chains (40 B -> 24 B).
+- `blake3_servil_neon_p11_chain40_varlen_trunc24`: single-entry continuous-refill varlen (40 B -> 24 B).
 
 x18 untouched; d8-d15 and x19-x30 preserved.
 
@@ -85,9 +88,15 @@ def emit_addr_stride(e, dst, base, idx, stride):
     elif stride == 20:
         e(f"add {dst}, {idx}, {idx}, lsl #2")
         e(f"add {dst}, {base}, {dst}, lsl #2")
+    elif stride == 24:
+        e(f"add {dst}, {idx}, {idx}, lsl #1")
+        e(f"add {dst}, {base}, {dst}, lsl #3")
     elif stride == 36:
         e(f"add {dst}, {idx}, {idx}, lsl #3")
         e(f"add {dst}, {base}, {dst}, lsl #2")
+    elif stride == 40:
+        e(f"add {dst}, {idx}, {idx}, lsl #2")
+        e(f"add {dst}, {base}, {dst}, lsl #3")
     elif stride == 48:
         e(f"add {dst}, {idx}, {idx}, lsl #1")
         e(f"add {dst}, {base}, {dst}, lsl #4")
@@ -149,9 +158,12 @@ def scalar_one_step(slot, lay, nwords=8):
         e(f"eor {s[i]}, {s[i]}, {s[i + 8]}")
     e(f"stp {s[0]}, {s[1]}, [sp, #{base_off + 16}]")
     e(f"stp {s[2]}, {s[3]}, [sp, #{base_off + 24}]")
-    if nwords == 9:
+    if nwords >= 9:
         e(f"eor {s[4]}, {s[4]}, {s[12]}")
         e(f"str {s[4]}, [sp, #{base_off + 32}]")
+    if nwords == 10:
+        e(f"eor {s[5]}, {s[5]}, {s[13]}")
+        e(f"str {s[5]}, [sp, #{base_off + 36}]")
     e(f"ldr w23, [sp, #{base_off + 12}]")
     e("add w23, w23, #1")
     e(f"str w23, [sp, #{base_off + 12}]")
@@ -180,10 +192,14 @@ def neon_transpose_quad(slots, msg_base, nwords=8):
         e("trn2 v3.2d, v5.2d, v7.2d")
         e(f"stp q0, q1, [sp, #{msg_base + 64 * q}]")
         e(f"stp q2, q3, [sp, #{msg_base + 64 * q + 32}]")
-    if nwords == 9:
+    if nwords >= 9:
         for j in range(4):
             e(f"ldr w6, [x30, #{in_bytes * slots[j] + 32}]")
             e(f"str w6, [sp, #{msg_base + 128 + 4 * j}]")
+    if nwords == 10:
+        for j in range(4):
+            e(f"ldr w6, [x30, #{in_bytes * slots[j] + 36}]")
+            e(f"str w6, [sp, #{msg_base + 144 + 4 * j}]")
     return L
 
 
@@ -295,6 +311,9 @@ def neon_store_quad(msg_base, slots, out_words=4):
             e(f"str q{8 + j}, [x6]")
             e(f"ldr w7, [sp, #{msg_base + 128 + 4 * j}]")
             e("str w7, [x6, #16]")
+            if out_words == 6:
+                e(f"ldr w7, [sp, #{msg_base + 144 + 4 * j}]")
+                e("str w7, [x6, #20]")
     return L
 
 
@@ -335,9 +354,12 @@ def emit_p11_step_body(lay, nwords=8):
         e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
     e(f"stp q0, q1, [sp, #{lay['F_MSG0'] + 64}]")
     e(f"stp q2, q3, [sp, #{lay['F_MSG0'] + 96}]")
-    if nwords == 9:
+    if nwords >= 9:
         e("eor v4.16b, v4.16b, v12.16b")
         e(f"str q4, [sp, #{lay['F_MSG0'] + 128}]")
+    if nwords == 10:
+        e("eor v5.16b, v5.16b, v13.16b")
+        e(f"str q5, [sp, #{lay['F_MSG0'] + 144}]")
     e(f"ldr q28, [sp, #{lay['F_MSG0'] + 48}]")
     e(f"ldr q29, [sp, #{lay['F_ONE']}]")
     e("add v28.4s, v28.4s, v29.4s")
@@ -347,10 +369,14 @@ def emit_p11_step_body(lay, nwords=8):
         e(f"eor v{16 + i}.16b, v{16 + i}.16b, v{24 + i}.16b")
     e(f"stp q16, q17, [sp, #{lay['F_MSG1'] + 64}]")
     e(f"stp q18, q19, [sp, #{lay['F_MSG1'] + 96}]")
-    if nwords == 9:
+    if nwords >= 9:
         e(f"ldr q28, [sp, #{lay['F_DSPILL']}]")
         e("eor v20.16b, v20.16b, v28.16b")
         e(f"str q20, [sp, #{lay['F_MSG1'] + 128}]")
+    if nwords == 10:
+        e(f"ldr q28, [sp, #{lay['F_DSPILL'] + 16}]")
+        e("eor v21.16b, v21.16b, v28.16b")
+        e(f"str q21, [sp, #{lay['F_MSG1'] + 144}]")
     e(f"ldr q28, [sp, #{lay['F_MSG1'] + 48}]")
     e("add v28.4s, v28.4s, v29.4s")
     e(f"str q28, [sp, #{lay['F_MSG1'] + 48}]")
@@ -438,8 +464,12 @@ def emit_kernel(name, nwords=8):
             e(f"stp x6, x7, [sp, #{dst_off}]")
             e("ldp x6, x7, [x8, #16]")
             e(f"stp x6, x7, [sp, #{dst_off + 16}]")
-            e("ldr w6, [x8, #32]")
-            e(f"str w6, [sp, #{dst_off + 32}]")
+            if nwords == 9:
+                e("ldr w6, [x8, #32]")
+                e(f"str w6, [sp, #{dst_off + 32}]")
+            else:
+                e("ldr x6, [x8, #32]")
+                e(f"str x6, [sp, #{dst_off + 32}]")
 
     L.extend(neon_transpose_quad(u0_slots, lay["F_MSG0"], nwords=nwords))
     L.extend(neon_transpose_quad(u1_slots, lay["F_MSG1"], nwords=nwords))
@@ -460,9 +490,14 @@ def emit_kernel(name, nwords=8):
         else:
             e(f"add x8, x25, #{dst_off}")
             e(f"ldp x6, x7, [sp, #{src_off}]")
-            e(f"ldr w9, [sp, #{src_off + 16}]")
-            e("stp x6, x7, [x8, #0]")
-            e("str w9, [x8, #16]")
+            if out_words == 5:
+                e(f"ldr w9, [sp, #{src_off + 16}]")
+                e("stp x6, x7, [x8, #0]")
+                e("str w9, [x8, #16]")
+            else:
+                e(f"ldr x9, [sp, #{src_off + 16}]")
+                e("stp x6, x7, [x8, #0]")
+                e("str x9, [x8, #16]")
     L.extend(neon_store_quad(lay["F_MSG0"], u0_slots, out_words=out_words))
     L.extend(neon_store_quad(lay["F_MSG1"], u1_slots, out_words=out_words))
 
@@ -499,6 +534,9 @@ def emit_load_slot(k, src_reg, lay, nwords=8):
         if nwords == 9:
             e(f"ldr w9, [{src_reg}, #32]")
             e(f"str w9, [sp, #{off + 32}]")
+        elif nwords == 10:
+            e(f"ldr x9, [{src_reg}, #32]")
+            e(f"str x9, [sp, #{off + 32}]")
     else:
         msg_base = lay["F_MSG0"] if k < 7 else lay["F_MSG1"]
         j = (k - 3) if k < 7 else (k - 7)
@@ -506,9 +544,12 @@ def emit_load_slot(k, src_reg, lay, nwords=8):
             e(f"ldp w9, w10, [{src_reg}, #{4 * w}]")
             e(f"str w9, [sp, #{msg_base + 16 * w + 4 * j}]")
             e(f"str w10, [sp, #{msg_base + 16 * (w + 1) + 4 * j}]")
-        if nwords == 9:
+        if nwords >= 9:
             e(f"ldr w9, [{src_reg}, #32]")
             e(f"str w9, [sp, #{msg_base + 128 + 4 * j}]")
+        if nwords == 10:
+            e(f"ldr w9, [{src_reg}, #36]")
+            e(f"str w9, [sp, #{msg_base + 144 + 4 * j}]")
     return L
 
 
@@ -522,6 +563,9 @@ def emit_store_slot(k, dst_reg, lay, out_words=4):
         if out_words == 5:
             e(f"ldr w9, [sp, #{off + 16}]")
             e(f"str w9, [{dst_reg}, #16]")
+        elif out_words == 6:
+            e(f"ldr x9, [sp, #{off + 16}]")
+            e(f"str x9, [{dst_reg}, #16]")
     else:
         msg_base = lay["F_MSG0"] if k < 7 else lay["F_MSG1"]
         j = (k - 3) if k < 7 else (k - 7)
@@ -531,9 +575,12 @@ def emit_store_slot(k, dst_reg, lay, out_words=4):
         e(f"ldr w9, [sp, #{msg_base + 96 + 4 * j}]")
         e(f"ldr w10, [sp, #{msg_base + 112 + 4 * j}]")
         e(f"stp w9, w10, [{dst_reg}, #8]")
-        if out_words == 5:
+        if out_words >= 5:
             e(f"ldr w9, [sp, #{msg_base + 128 + 4 * j}]")
             e(f"str w9, [{dst_reg}, #16]")
+        if out_words == 6:
+            e(f"ldr w9, [sp, #{msg_base + 144 + 4 * j}]")
+            e(f"str w9, [{dst_reg}, #20]")
     return L
 
 
@@ -548,6 +595,9 @@ def emit_extract_slot_to_sc(k, dst_ptr_reg, lay, nwords=8):
         if nwords == 9:
             e(f"ldr w9, [sp, #{off + 32}]")
             e(f"str w9, [{dst_ptr_reg}, #32]")
+        elif nwords == 10:
+            e(f"ldr x9, [sp, #{off + 32}]")
+            e(f"str x9, [{dst_ptr_reg}, #32]")
     else:
         msg_base = lay["F_MSG0"] if k < 7 else lay["F_MSG1"]
         j = (k - 3) if k < 7 else (k - 7)
@@ -555,9 +605,12 @@ def emit_extract_slot_to_sc(k, dst_ptr_reg, lay, nwords=8):
             e(f"ldr w9, [sp, #{msg_base + 16 * w + 4 * j}]")
             e(f"ldr w10, [sp, #{msg_base + 16 * (w + 1) + 4 * j}]")
             e(f"stp w9, w10, [{dst_ptr_reg}, #{4 * w}]")
-        if nwords == 9:
+        if nwords >= 9:
             e(f"ldr w9, [sp, #{msg_base + 128 + 4 * j}]")
             e(f"str w9, [{dst_ptr_reg}, #32]")
+        if nwords == 10:
+            e(f"ldr w9, [sp, #{msg_base + 144 + 4 * j}]")
+            e(f"str w9, [{dst_ptr_reg}, #36]")
     return L
 
 
@@ -614,10 +667,14 @@ def emit_varlen_kernel(name, nwords=8):
     e("ldp x10, x11, [x9, #16]")
     if out_words == 5:
         e("ldr w13, [x9, #32]")
+    elif out_words == 6:
+        e("ldr x13, [x9, #32]")
     emit_addr_stride(e, "x12", "x25", "x7", out_bytes)
     e("stp x10, x11, [x12, #0]")
     if out_words == 5:
         e("str w13, [x12, #16]")
+    elif out_words == 6:
+        e("str x13, [x12, #16]")
     e(f"b {p}_c1_next")
     L.append(f"{p}_c1_nz:")
     e("ldr w9, [x14, x8, lsl #2]")
@@ -813,6 +870,9 @@ def emit_varlen_kernel(name, nwords=8):
     if nwords == 9:
         e(f"ldr w9, [sp, #{lay['F_SC'] + lay['sc_stride'] + 32}]")
         e(f"str w9, [sp, #{lay['F_SC'] + 32}]")
+    elif nwords == 10:
+        e(f"ldr x9, [sp, #{lay['F_SC'] + lay['sc_stride'] + 32}]")
+        e(f"str x9, [sp, #{lay['F_SC'] + 32}]")
 
     L.append(f"{p}_phase3:")
     e(f"ldr w27, [sp, #{lay['V_REM']}]")
@@ -847,6 +907,8 @@ def main():
         emit_varlen_kernel("blake3_servil_neon_p11_chain32_varlen_trunc16", 8),
         emit_kernel("blake3_servil_neon_p11_chain36_trunc20", 9),
         emit_varlen_kernel("blake3_servil_neon_p11_chain36_varlen_trunc20", 9),
+        emit_kernel("blake3_servil_neon_p11_chain40_trunc24", 10),
+        emit_varlen_kernel("blake3_servil_neon_p11_chain40_varlen_trunc24", 10),
         '#if defined(__ELF__) && defined(__linux__)\n.section .note.GNU-stack,"",@progbits\n#endif',
     ]
     print("\n\n".join(parts))

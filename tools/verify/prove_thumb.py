@@ -422,17 +422,25 @@ def main():
     t5 = time.time()
     print(f"prove_thumb: chain36_trunc20 proved ({n_c36} instructions, steps=1..3, {t5 - t4:.1f}s)")
 
+    n_c40 = prove_chain(obj_chain, "blake3_servil_chain40_trunc24_thumbv8m", active_words=10, out_words=6)
+    t5b = time.time()
+    print(f"prove_thumb: chain40_trunc24 proved ({n_c40} instructions, steps=1..3, {t5b - t5:.1f}s)")
+
     obj_mve = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_mve_thumbv8m.S"), mcpu="cortex-m55")
     n_mve = prove_compress4_mve(obj_mve)
     t6 = time.time()
-    print(f"prove_thumb: compress4_mve proved ({n_mve} instructions, 4 lanes, {t6 - t5:.1f}s)")
+    print(f"prove_thumb: compress4_mve proved ({n_mve} instructions, 4 lanes, {t6 - t5b:.1f}s)")
 
     n_mve32 = prove_chain_mve(obj_mve, "blake3_servil_chain32_trunc16_mve", active_words=8, out_words=4)
     t7 = time.time()
     print(f"prove_thumb: chain32_trunc16_mve proved ({n_mve32} instructions, 4 lanes, steps=1..3, {t7 - t6:.1f}s)")
 
     n_mve36 = prove_chain_mve(obj_mve, "blake3_servil_chain36_trunc20_mve", active_words=9, out_words=5)
-    print(f"prove_thumb: chain36_trunc20_mve proved ({n_mve36} instructions, 4 lanes, steps=1..3, {time.time() - t7:.1f}s)")
+    t8 = time.time()
+    print(f"prove_thumb: chain36_trunc20_mve proved ({n_mve36} instructions, 4 lanes, steps=1..3, {t8 - t7:.1f}s)")
+
+    n_mve40 = prove_chain_mve(obj_mve, "blake3_servil_chain40_trunc24_mve", active_words=10, out_words=6)
+    print(f"prove_thumb: chain40_trunc24_mve proved ({n_mve40} instructions, 4 lanes, steps=1..3, {time.time() - t8:.1f}s)")
 
 
 if __name__ == "__main__":

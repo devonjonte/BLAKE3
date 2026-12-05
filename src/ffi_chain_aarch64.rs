@@ -1,6 +1,6 @@
 //! AArch64 SME2 + integer hybrid (19-lane fixed / 18-lane varlen) and NEON 8+3
 //! (11-lane) fused multi-step hash-chain FFI wrappers for 32-byte (`chain32_trunc16`,
-//! #584/#607) and 36-byte (`chain36_trunc20`, N=20) chain slots.
+//! #584/#607), 36-byte (`chain36_trunc20`, N=20), and 40-byte (`chain40_trunc24`, N=24) slots.
 
 use super::{STACK_QUEUE_CAP, hash_chain_padded};
 use crate::{CVWords, platform::Platform};
@@ -28,6 +28,7 @@ const fn fixed_kernels<const IN: usize, const OUT: usize>() -> (Sme2FixedKernel,
     match (IN, OUT) {
         (32, 16) => (ffi_sme2::blake3_servil_sme2_chain32_trunc16, ffi_neon::blake3_servil_neon_p11_chain32_trunc16),
         (36, 20) => (ffi_sme2::blake3_servil_sme2_chain36_trunc20, ffi_neon::blake3_servil_neon_p11_chain36_trunc20),
+        (40, 24) => (ffi_sme2::blake3_servil_sme2_chain40_trunc24, ffi_neon::blake3_servil_neon_p11_chain40_trunc24),
         _ => panic!("unsupported chain shape"),
     }
 }
@@ -37,6 +38,7 @@ const fn varlen_kernels<const IN: usize, const OUT: usize>() -> (Sme2VarlenKerne
     match (IN, OUT) {
         (32, 16) => (ffi_sme2::blake3_servil_sme2_chain32_varlen_trunc16, ffi_neon::blake3_servil_neon_p11_chain32_varlen_trunc16),
         (36, 20) => (ffi_sme2::blake3_servil_sme2_chain36_varlen_trunc20, ffi_neon::blake3_servil_neon_p11_chain36_varlen_trunc20),
+        (40, 24) => (ffi_sme2::blake3_servil_sme2_chain40_varlen_trunc24, ffi_neon::blake3_servil_neon_p11_chain40_varlen_trunc24),
         _ => panic!("unsupported chain shape"),
     }
 }
@@ -247,22 +249,26 @@ pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
 }
 
 #[cfg(test)]
-pub(crate) fn entries_neon() -> [(&'static str, *const ()); 4] {
+pub(crate) fn entries_neon() -> [(&'static str, *const ()); 6] {
     [
         ("neon_p11_chain32_trunc16", ffi_neon::blake3_servil_neon_p11_chain32_trunc16 as *const ()),
         ("neon_p11_chain32_varlen_trunc16", ffi_neon::blake3_servil_neon_p11_chain32_varlen_trunc16 as *const ()),
         ("neon_p11_chain36_trunc20", ffi_neon::blake3_servil_neon_p11_chain36_trunc20 as *const ()),
         ("neon_p11_chain36_varlen_trunc20", ffi_neon::blake3_servil_neon_p11_chain36_varlen_trunc20 as *const ()),
+        ("neon_p11_chain40_trunc24", ffi_neon::blake3_servil_neon_p11_chain40_trunc24 as *const ()),
+        ("neon_p11_chain40_varlen_trunc24", ffi_neon::blake3_servil_neon_p11_chain40_varlen_trunc24 as *const ()),
     ]
 }
 
 #[cfg(test)]
-pub(crate) fn entries_sme2() -> [(&'static str, *const ()); 4] {
+pub(crate) fn entries_sme2() -> [(&'static str, *const ()); 6] {
     [
         ("sme2_chain32_trunc16", ffi_sme2::blake3_servil_sme2_chain32_trunc16 as *const ()),
         ("sme2_chain32_varlen_trunc16", ffi_sme2::blake3_servil_sme2_chain32_varlen_trunc16 as *const ()),
         ("sme2_chain36_trunc20", ffi_sme2::blake3_servil_sme2_chain36_trunc20 as *const ()),
         ("sme2_chain36_varlen_trunc20", ffi_sme2::blake3_servil_sme2_chain36_varlen_trunc20 as *const ()),
+        ("sme2_chain40_trunc24", ffi_sme2::blake3_servil_sme2_chain40_trunc24 as *const ()),
+        ("sme2_chain40_varlen_trunc24", ffi_sme2::blake3_servil_sme2_chain40_varlen_trunc24 as *const ()),
     ]
 }
 
@@ -302,6 +308,28 @@ pub(crate) unsafe fn call_sme2_chain36_varlen(
     unsafe { ffi_sme2::blake3_servil_sme2_chain36_varlen_trunc20(init, steps, order, n, key, flags, out) }
 }
 
+#[cfg(test)]
+pub(crate) unsafe fn call_sme2_chain40(init: *const u8, key: *const u32, flags: u32, steps: u32, out: *mut u8, groups: u64) -> u64 {
+    // Sound: caller verified SME2 support and provided valid buffers covering
+    // `19 * groups` 40-byte inputs, 8 `u32` key words, and `19 * groups` 24-byte outputs.
+    unsafe { ffi_sme2::blake3_servil_sme2_chain40_trunc24(init, key, flags, steps, out, groups) }
+}
+
+#[cfg(test)]
+pub(crate) unsafe fn call_sme2_chain40_varlen(
+    init: *const u8,
+    steps: *const u32,
+    order: *const usize,
+    n: u64,
+    key: *const u32,
+    flags: u32,
+    out: *mut u8,
+) -> u64 {
+    // Sound: caller verified SME2 support and provided valid buffers covering
+    // every index in `order[..n]` (`steps[idx] > 0`) plus 8 `u32` key words.
+    unsafe { ffi_sme2::blake3_servil_sme2_chain40_varlen_trunc24(init, steps, order, n, key, flags, out) }
+}
+
 mod ffi_sme2 {
     unsafe extern "C" {
         pub fn blake3_servil_sme2_chain32_trunc16(init: *const u8, key: *const u32, flags: u32, steps: u32, out: *mut u8, groups: u64) -> u64;
@@ -316,6 +344,16 @@ mod ffi_sme2 {
         ) -> u64;
         pub fn blake3_servil_sme2_chain36_trunc20(init: *const u8, key: *const u32, flags: u32, steps: u32, out: *mut u8, groups: u64) -> u64;
         pub fn blake3_servil_sme2_chain36_varlen_trunc20(
+            init: *const u8,
+            steps: *const u32,
+            order: *const usize,
+            n: u64,
+            key: *const u32,
+            flags: u32,
+            out: *mut u8,
+        ) -> u64;
+        pub fn blake3_servil_sme2_chain40_trunc24(init: *const u8, key: *const u32, flags: u32, steps: u32, out: *mut u8, groups: u64) -> u64;
+        pub fn blake3_servil_sme2_chain40_varlen_trunc24(
             init: *const u8,
             steps: *const u32,
             order: *const usize,
@@ -341,6 +379,16 @@ mod ffi_neon {
         );
         pub fn blake3_servil_neon_p11_chain36_trunc20(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
         pub fn blake3_servil_neon_p11_chain36_varlen_trunc20(
+            init: *const u8,
+            steps: *const u32,
+            order: *const usize,
+            n: u64,
+            key: *const u32,
+            flags: u32,
+            out: *mut u8,
+        );
+        pub fn blake3_servil_neon_p11_chain40_trunc24(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
+        pub fn blake3_servil_neon_p11_chain40_varlen_trunc24(
             init: *const u8,
             steps: *const u32,
             order: *const usize,

@@ -521,4 +521,29 @@ fn packed_trunc16_and_pairs_16_trunc16_wrappers_match_core() {
     assert_eq!(c36v_free, c36v_tree);
     assert_eq!(c36v_free[0], chain36_in[0][16..36]);
     assert_eq!(c36v_free[3], c36_free[3]);
+
+    let chain40_in: Vec<[u8; 40]> = (0..25)
+        .map(|i| {
+            let mut b = [0u8; 40];
+            b[0] = i as u8;
+            b[12..16].copy_from_slice(&(i as u32 + 1).to_le_bytes());
+            for (j, byte) in b[16..].iter_mut().enumerate() {
+                *byte = ((i * 23 + j * 11 + 5) & 0xff) as u8;
+            }
+            b
+        })
+        .collect();
+    let chain40_steps: Vec<u32> = (0..25).map(|i| (i as u32) % 6).collect();
+    let mut c40_free = [[0u8; 24]; 25];
+    let mut c40_tree = [[0u8; 24]; 25];
+    let mut c40v_free = [[0u8; 24]; 25];
+    let mut c40v_tree = [[0u8; 24]; 25];
+    throughput::hash_chains_40_trunc24(Mode::Plain, &chain40_in, 3, &mut c40_free);
+    tree.hash_chains_40_trunc24(&chain40_in, 3, &mut c40_tree);
+    assert_eq!(c40_free, c40_tree);
+    throughput::hash_chains_varlen_40_trunc24(Mode::Plain, &chain40_in, &chain40_steps, &mut c40v_free);
+    tree.hash_chains_varlen_40_trunc24(&chain40_in, &chain40_steps, &mut c40v_tree);
+    assert_eq!(c40v_free, c40v_tree);
+    assert_eq!(c40v_free[0], chain40_in[0][16..40]);
+    assert_eq!(c40v_free[3], c40_free[3]);
 }

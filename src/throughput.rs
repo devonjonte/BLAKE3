@@ -672,6 +672,67 @@ fn hash_chains_varlen_36_trunc20_checked(
     crate::ffi_chain::hash_chains_varlen_36_trunc20_on(init, steps, key, flags, out, platform);
 }
 
+/// Evaluate `init.len()` independent 40-byte iterated hash chains in `mode`,
+/// advancing each chain by `steps` iterations and writing its final 24-byte
+/// state to `out[i]`.
+///
+/// Each 40-byte slot in `init` holds `[prefix12 || start_step_u32_le || state24]`.
+/// Each step `s in 0..steps` replaces `state` with:
+///
+/// ```text
+/// state_{s+1} = H_mode(prefix12 || start_step.wrapping_add(s).to_le_bytes() || state_s)[..24]
+/// ```
+///
+/// When `steps == 0`, each `out[i]` receives the initial 24-byte state
+/// `init[i][16..40]`. Panics if `init.len() != out.len()`.
+#[inline(always)]
+pub fn hash_chains_40_trunc24(mode: Mode, init: &[[u8; 40]], steps: u32, out: &mut [[u8; 24]]) {
+    assert_eq!(init.len(), out.len(), "one 24-byte output per chain");
+    let platform = crate::Platform::detect();
+    if init.is_empty() {
+        return;
+    }
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    hash_chains_40_trunc24_checked(init, steps, key, flags, out, platform);
+}
+
+#[inline(always)]
+fn hash_chains_40_trunc24_checked(init: &[[u8; 40]], steps: u32, key: &crate::CVWords, flags: u8, out: &mut [[u8; 24]], platform: crate::platform::Platform) {
+    crate::ffi_chain::hash_chains_40_trunc24_on(init, steps, key, flags, out, platform);
+}
+
+/// Variable-step counterpart to [`hash_chains_40_trunc24`] that advances chain
+/// `i` by `steps[i]` iterations in `mode` and writes its final 24-byte state
+/// to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero
+/// heap allocation).
+///
+/// Panics if `init.len() != steps.len()` or `init.len() != out.len()`.
+#[inline(always)]
+pub fn hash_chains_varlen_40_trunc24(mode: Mode, init: &[[u8; 40]], steps: &[u32], out: &mut [[u8; 24]]) {
+    assert_eq!(init.len(), steps.len(), "one step count per chain");
+    assert_eq!(init.len(), out.len(), "one 24-byte output per chain");
+    let platform = crate::Platform::detect();
+    if init.is_empty() {
+        return;
+    }
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    hash_chains_varlen_40_trunc24_checked(init, steps, key, flags, out, platform);
+}
+
+#[inline(always)]
+fn hash_chains_varlen_40_trunc24_checked(
+    init: &[[u8; 40]],
+    steps: &[u32],
+    key: &crate::CVWords,
+    flags: u8,
+    out: &mut [[u8; 24]],
+    platform: crate::platform::Platform,
+) {
+    crate::ffi_chain::hash_chains_varlen_40_trunc24_on(init, steps, key, flags, out, platform);
+}
+
 /// Hash a key-derivation context string and return a [`ContextKey`].
 ///
 /// This has the same security requirement as key derivation. **The context
@@ -1419,6 +1480,38 @@ impl TreeHasher {
             return;
         }
         hash_chains_varlen_36_trunc20_checked(init, steps, self.domain.key(), self.domain.flags(), out, platform);
+    }
+
+    /// Evaluate `init.len()` independent 40-byte iterated hash chains in this
+    /// `TreeHasher`'s mode, advancing each chain by `steps` iterations and
+    /// writing its final 24-byte state to `out[i]`.
+    ///
+    /// See [`hash_chains_40_trunc24`] for the 40-byte `[prefix12 || step_u32_le || state24]`
+    /// layout. Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts.
+    /// Panics if `init.len() != out.len()` (checked in every build).
+    pub fn hash_chains_40_trunc24(&self, init: &[[u8; 40]], steps: u32, out: &mut [[u8; 24]]) {
+        assert_eq!(init.len(), out.len(), "one 24-byte output per chain");
+        let platform = self.platform();
+        if init.is_empty() {
+            return;
+        }
+        hash_chains_40_trunc24_checked(init, steps, self.domain.key(), self.domain.flags(), out, platform);
+    }
+
+    /// Variable-step counterpart to [`Self::hash_chains_40_trunc24`]: advances
+    /// chain `i` by `steps[i]` iterations in this `TreeHasher`'s mode and
+    /// writes its final 24-byte state to `out[i]`.
+    ///
+    /// Respects [`Self::on_this_core`]. Panics if `init.len() != steps.len()`
+    /// or `init.len() != out.len()`.
+    pub fn hash_chains_varlen_40_trunc24(&self, init: &[[u8; 40]], steps: &[u32], out: &mut [[u8; 24]]) {
+        assert_eq!(init.len(), steps.len(), "one step count per chain");
+        assert_eq!(init.len(), out.len(), "one 24-byte output per chain");
+        let platform = self.platform();
+        if init.is_empty() {
+            return;
+        }
+        hash_chains_varlen_40_trunc24_checked(init, steps, self.domain.key(), self.domain.flags(), out, platform);
     }
 
     /// Try the whole-block lanes with separate readable inputs. Returns

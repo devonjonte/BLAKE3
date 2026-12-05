@@ -166,6 +166,9 @@ def main():
         ("blake3_servil_avx512_chain36_x32_trunc20", 32, 36, 20),
         ("blake3_servil_avx512_chain36_trunc20", 16, 36, 20),
         ("blake3_servil_avx2_chain36_trunc20", 8, 36, 20),
+        ("blake3_servil_avx512_chain40_x32_trunc24", 32, 40, 24),
+        ("blake3_servil_avx512_chain40_trunc24", 16, 40, 24),
+        ("blake3_servil_avx2_chain40_trunc24", 8, 40, 24),
     ]:
         for steps, groups in [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1), (2, 2)]:
             tk = time.monotonic()
@@ -250,6 +253,9 @@ def main():
         ("blake3_servil_avx512_chain36_x32_varlen_trunc20", 36, 20, avx512_x32_scheds),
         ("blake3_servil_avx512_chain36_varlen_trunc20", 36, 20, avx512_scheds),
         ("blake3_servil_avx2_chain36_varlen_trunc20", 36, 20, avx2_scheds),
+        ("blake3_servil_avx512_chain40_x32_varlen_trunc24", 40, 24, avx512_x32_scheds),
+        ("blake3_servil_avx512_chain40_varlen_trunc24", 40, 24, avx512_scheds),
+        ("blake3_servil_avx2_chain40_varlen_trunc24", 40, 24, avx2_scheds),
     ]:
         for item in clist:
             steps_list, use_csort = item[0], item[1]
