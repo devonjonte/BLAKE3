@@ -516,7 +516,66 @@ fn run_tests() {
         tmpl[16..20].copy_from_slice(&ctr.to_le_bytes());
         check(&digest == hash(&tmpl).as_bytes(), b"find digest mismatch\0");
     }
-    puts(b"  [ok] TreeHasher batch, trunc16, pairs16, chains, counter-range, find\n\0");
+
+    // merkle path 16/20/24
+    let mp_pfx = [0x5bu8, 0x09, 0x01, 0xee, 1, 2, 3, 4, 5, 6, 7, 8];
+    let mp_sibs16 = [[0x21u8; 16], [0x32u8; 16], [0x43u8; 16]];
+    let mp_got16 = tree.hash_merkle_path_16(&mp_pfx, 0, 5, &[0x11u8; 16], &mp_sibs16);
+    let mut mp_cur16 = [0x11u8; 16];
+    let mut mp_msg48 = [0u8; 48];
+    mp_msg48[..12].copy_from_slice(&mp_pfx);
+    for h in 0..3usize {
+        mp_msg48[3] = h as u8;
+        mp_msg48[12..16].copy_from_slice(&(5u32 >> (h + 1)).to_le_bytes());
+        if ((5usize >> h) & 1) == 0 {
+            mp_msg48[16..32].copy_from_slice(&mp_cur16);
+            mp_msg48[32..48].copy_from_slice(&mp_sibs16[h]);
+        } else {
+            mp_msg48[16..32].copy_from_slice(&mp_sibs16[h]);
+            mp_msg48[32..48].copy_from_slice(&mp_cur16);
+        }
+        mp_cur16.copy_from_slice(&hash(&mp_msg48).as_bytes()[..16]);
+    }
+    check(mp_got16 == mp_cur16, b"merkle_path_16 mismatch\0");
+    check(tree.hash_merkle_path_16(&mp_pfx, 0, 5, &[0x11u8; 16], &[]) == [0x11u8; 16], b"merkle_path_16 empty mismatch\0");
+    let mp_sibs20 = [[0x22u8; 20], [0x33u8; 20]];
+    let mp_got20 = tree.hash_merkle_path_20(&mp_pfx, 2, 2, &[0x12u8; 20], &mp_sibs20);
+    let mut mp_cur20 = [0x12u8; 20];
+    let mut mp_msg56 = [0u8; 56];
+    mp_msg56[..12].copy_from_slice(&mp_pfx);
+    for h in 0..2usize {
+        mp_msg56[3] = (2 + h) as u8;
+        mp_msg56[12..16].copy_from_slice(&(2u32 >> (h + 1)).to_le_bytes());
+        if ((2usize >> h) & 1) == 0 {
+            mp_msg56[16..36].copy_from_slice(&mp_cur20);
+            mp_msg56[36..56].copy_from_slice(&mp_sibs20[h]);
+        } else {
+            mp_msg56[16..36].copy_from_slice(&mp_sibs20[h]);
+            mp_msg56[36..56].copy_from_slice(&mp_cur20);
+        }
+        mp_cur20.copy_from_slice(&hash(&mp_msg56).as_bytes()[..20]);
+    }
+    check(mp_got20 == mp_cur20, b"merkle_path_20 mismatch\0");
+    let mp_sibs24 = [[0x24u8; 24], [0x35u8; 24]];
+    let mp_got24 = tree.hash_merkle_path_24(&mp_pfx, 4, 3, &[0x13u8; 24], &mp_sibs24);
+    let mut mp_cur24 = [0x13u8; 24];
+    let mut mp_msg64 = [0u8; 64];
+    mp_msg64[..12].copy_from_slice(&mp_pfx);
+    for h in 0..2usize {
+        mp_msg64[3] = (4 + h) as u8;
+        mp_msg64[12..16].copy_from_slice(&(3u32 >> (h + 1)).to_le_bytes());
+        if ((3usize >> h) & 1) == 0 {
+            mp_msg64[16..40].copy_from_slice(&mp_cur24);
+            mp_msg64[40..64].copy_from_slice(&mp_sibs24[h]);
+        } else {
+            mp_msg64[16..40].copy_from_slice(&mp_sibs24[h]);
+            mp_msg64[40..64].copy_from_slice(&mp_cur24);
+        }
+        mp_cur24.copy_from_slice(&hash(&mp_msg64).as_bytes()[..24]);
+    }
+    check(mp_got24 == mp_cur24, b"merkle_path_24 mismatch\0");
+
+    puts(b"  [ok] TreeHasher batch, trunc16, pairs16, chains, merkle-path, counter-range, find\n\0");
 
     // 5. Constant-time Hash::eq (ct::eq_32)
     let h1 = hash(b"cortex-m constant-time equality test");

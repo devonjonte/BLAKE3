@@ -546,4 +546,20 @@ fn packed_trunc16_and_pairs_16_trunc16_wrappers_match_core() {
     assert_eq!(c40v_free, c40v_tree);
     assert_eq!(c40v_free[0], chain40_in[0][16..40]);
     assert_eq!(c40v_free[3], c40_free[3]);
+
+    let mp_sibs16 = [[0x21u8; 16], [0x32u8; 16], [0x43u8; 16]];
+    let mp_sibs20 = [[0x21u8; 20], [0x32u8; 20]];
+    let mp_sibs24 = [[0x21u8; 24], [0x32u8; 24]];
+    let mp_key = [0x6au8; 32];
+    let mp_keyed = throughput::TreeHasher::new(Mode::Keyed(&mp_key));
+    let mp16_free = throughput::hash_merkle_path_16(Mode::Keyed(&mp_key), &prefix, 0, 5, &[0x11u8; 16], &mp_sibs16);
+    let mp16_tree = mp_keyed.hash_merkle_path_16(&prefix, 0, 5, &[0x11u8; 16], &mp_sibs16);
+    assert_eq!(mp16_free, mp16_tree);
+    assert_eq!(mp_keyed.hash_merkle_path_16(&prefix, 0, 5, &[0x11u8; 16], &[]), [0x11u8; 16]);
+    let mp20_free = throughput::hash_merkle_path_20(Mode::Plain, &prefix, 2, 3, &[0x12u8; 20], &mp_sibs20);
+    let mp20_tree = tree.hash_merkle_path_20(&prefix, 2, 3, &[0x12u8; 20], &mp_sibs20);
+    assert_eq!(mp20_free, mp20_tree);
+    let mp24_free = throughput::hash_merkle_path_24(Mode::Plain, &prefix, 4, 2, &[0x13u8; 24], &mp_sibs24);
+    let mp24_tree = tree.hash_merkle_path_24(&prefix, 4, 2, &[0x13u8; 24], &mp_sibs24);
+    assert_eq!(mp24_free, mp24_tree);
 }

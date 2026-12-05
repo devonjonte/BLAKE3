@@ -142,6 +142,9 @@
 //!   [`throughput::hash_chains_varlen_36_trunc20`],
 //!   [`throughput::hash_chains_40_trunc24`],
 //!   [`throughput::hash_chains_varlen_40_trunc24`],
+//!   [`throughput::hash_merkle_path_16`],
+//!   [`throughput::hash_merkle_path_20`],
+//!   [`throughput::hash_merkle_path_24`],
 //!   [`Hasher::update`](convenience::Hasher::update),
 //!   [`Hasher::finalize`](convenience::Hasher::finalize), and [`OutputReader`].
 //!   On AArch64 Linux/macOS hosts with 512-bit SME2, the first post-init whole
@@ -281,6 +284,7 @@ mod riscv;
 mod sse41;
 
 mod many;
+mod merkle_path;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod output_common;
 #[cfg(target_arch = "x86_64")]

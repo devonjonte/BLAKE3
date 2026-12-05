@@ -400,6 +400,115 @@ pub fn hash_pairs_24_trunc24(mode: Mode, prefix: &[u8; 12], start_u: u32, childr
     crate::ffi_pairs::hash_pairs_24_trunc24_on(prefix, start_u, children, key, flags, out, platform);
 }
 
+/// Climb `siblings.len()` Merkle authentication-path levels from a 16-byte
+/// `leaf` in `mode`, hashing at each level `h in 0..siblings.len()` the 48-byte
+/// single-block message:
+/// `[prefix[0..3] || start_h.wrapping_add(h as u8) || prefix[4..12] || LE32(u_h) || left(16) || right(16)]`
+/// where `u_h` is the low 32 bits of `leaf_index >> (h + 1)` (`0` once
+/// `h + 1 >= 64`), and `(left, right)` is `(cur, siblings[h])` when bit `h` of
+/// `leaf_index` is `0` (`(siblings[h], cur)` otherwise), truncating each digest
+/// to 16 bytes.
+///
+/// Returns `*leaf` unchanged when `siblings` is empty (still verifying that
+/// [`crate::initialize`] has completed). Callers authenticating a leaf position
+/// must enforce `leaf_index < 2^H` (bits at or above `H + 32` do not enter any
+/// node hash, and `start_h.wrapping_add(h)` wraps modulo 256 if `start_h + H > 256`).
+/// Uses bounded stack storage with zero heap allocation.
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let prefix = *b"BLINCS-node0";
+/// let leaf = [0x11u8; 16];
+/// let siblings = [[0x22u8; 16], [0x33u8; 16]];
+/// let got = throughput::hash_merkle_path_16(Mode::Plain, &prefix, 0, 1, &leaf, &siblings);
+/// let mut msg = [0u8; 48];
+/// msg[..12].copy_from_slice(&prefix);
+/// msg[3] = 0;
+/// msg[12..16].copy_from_slice(&0u32.to_le_bytes());
+/// msg[16..32].copy_from_slice(&siblings[0]);
+/// msg[32..48].copy_from_slice(&leaf);
+/// let h1: [u8; 16] = convenience::hash(&msg).as_bytes()[..16].try_into().unwrap();
+/// msg[3] = 1;
+/// msg[16..32].copy_from_slice(&h1);
+/// msg[32..48].copy_from_slice(&siblings[1]);
+/// assert_eq!(got, convenience::hash(&msg).as_bytes()[..16]);
+/// ```
+#[inline(always)]
+pub fn hash_merkle_path_16(mode: Mode, prefix: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; 16], siblings: &[[u8; 16]]) -> [u8; 16] {
+    let platform = crate::Platform::detect();
+    if siblings.is_empty() {
+        return *leaf;
+    }
+    let mut room = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut room);
+    crate::merkle_path::hash_merkle_path_16_on(prefix, start_h, leaf_index, leaf, siblings, key, flags, platform)
+}
+
+/// Climb `siblings.len()` Merkle authentication-path levels from a 20-byte
+/// `leaf` in `mode` (`56 B -> 20 B` per level). See [`hash_merkle_path_16`].
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let prefix = *b"BLINCS-node0";
+/// let leaf = [0x11u8; 20];
+/// let siblings = [[0x22u8; 20]];
+/// let got = throughput::hash_merkle_path_20(Mode::Plain, &prefix, 2, 6, &leaf, &siblings);
+/// let mut msg = [0u8; 56];
+/// msg[..12].copy_from_slice(&prefix);
+/// msg[3] = 2;
+/// msg[12..16].copy_from_slice(&3u32.to_le_bytes());
+/// msg[16..36].copy_from_slice(&leaf);
+/// msg[36..56].copy_from_slice(&siblings[0]);
+/// assert_eq!(got, convenience::hash(&msg).as_bytes()[..20]);
+/// ```
+#[inline(always)]
+pub fn hash_merkle_path_20(mode: Mode, prefix: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; 20], siblings: &[[u8; 20]]) -> [u8; 20] {
+    let platform = crate::Platform::detect();
+    if siblings.is_empty() {
+        return *leaf;
+    }
+    let mut room = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut room);
+    crate::merkle_path::hash_merkle_path_20_on(prefix, start_h, leaf_index, leaf, siblings, key, flags, platform)
+}
+
+/// Climb `siblings.len()` Merkle authentication-path levels from a 24-byte
+/// `leaf` in `mode` (`64 B -> 24 B` per level). See [`hash_merkle_path_16`].
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let prefix = *b"BLINCS-node0";
+/// let leaf = [0x11u8; 24];
+/// let siblings = [[0x22u8; 24]];
+/// let got = throughput::hash_merkle_path_24(Mode::Plain, &prefix, 4, 7, &leaf, &siblings);
+/// let mut msg = [0u8; 64];
+/// msg[..12].copy_from_slice(&prefix);
+/// msg[3] = 4;
+/// msg[12..16].copy_from_slice(&3u32.to_le_bytes());
+/// msg[16..40].copy_from_slice(&siblings[0]);
+/// msg[40..64].copy_from_slice(&leaf);
+/// assert_eq!(got, convenience::hash(&msg).as_bytes()[..24]);
+/// ```
+#[inline(always)]
+pub fn hash_merkle_path_24(mode: Mode, prefix: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; 24], siblings: &[[u8; 24]]) -> [u8; 24] {
+    let platform = crate::Platform::detect();
+    if siblings.is_empty() {
+        return *leaf;
+    }
+    let mut room = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut room);
+    crate::merkle_path::hash_merkle_path_24_on(prefix, start_h, leaf_index, leaf, siblings, key, flags, platform)
+}
+
 /// Hash `out.len()` single-block messages derived from `template` (`4..=64`
 /// bytes) in `mode`, replacing the 4-byte little-endian word at byte offset
 /// `counter_word * 4` with `start.wrapping_add(i)` (modulo 2^32) for
@@ -1357,6 +1466,39 @@ impl TreeHasher {
             return;
         }
         crate::ffi_pairs::hash_pairs_24_trunc24_on(prefix, start_u, children, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Climb `siblings.len()` Merkle authentication-path levels from a 16-byte
+    /// `leaf` in this `TreeHasher`'s mode (`48 B -> 16 B` per level). See
+    /// [`hash_merkle_path_16`].
+    pub fn hash_merkle_path_16(&self, prefix: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; 16], siblings: &[[u8; 16]]) -> [u8; 16] {
+        let platform = self.platform();
+        if siblings.is_empty() {
+            return *leaf;
+        }
+        crate::merkle_path::hash_merkle_path_16_on(prefix, start_h, leaf_index, leaf, siblings, self.domain.key(), self.domain.flags(), platform)
+    }
+
+    /// Climb `siblings.len()` Merkle authentication-path levels from a 20-byte
+    /// `leaf` in this `TreeHasher`'s mode (`56 B -> 20 B` per level). See
+    /// [`hash_merkle_path_20`].
+    pub fn hash_merkle_path_20(&self, prefix: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; 20], siblings: &[[u8; 20]]) -> [u8; 20] {
+        let platform = self.platform();
+        if siblings.is_empty() {
+            return *leaf;
+        }
+        crate::merkle_path::hash_merkle_path_20_on(prefix, start_h, leaf_index, leaf, siblings, self.domain.key(), self.domain.flags(), platform)
+    }
+
+    /// Climb `siblings.len()` Merkle authentication-path levels from a 24-byte
+    /// `leaf` in this `TreeHasher`'s mode (`64 B -> 24 B` per level). See
+    /// [`hash_merkle_path_24`].
+    pub fn hash_merkle_path_24(&self, prefix: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; 24], siblings: &[[u8; 24]]) -> [u8; 24] {
+        let platform = self.platform();
+        if siblings.is_empty() {
+            return *leaf;
+        }
+        crate::merkle_path::hash_merkle_path_24_on(prefix, start_h, leaf_index, leaf, siblings, self.domain.key(), self.domain.flags(), platform)
     }
 
     /// Hash `out.len()` single-block messages derived from `template`
@@ -2713,6 +2855,81 @@ mod tree_test {
         let children = [[0u8; 24]; 3];
         let mut out = [[0u8; 24]; 2];
         hash_pairs_24_trunc24(Mode::Plain, &[0u8; 12], 0, &children, &mut out);
+    }
+
+    #[test]
+    fn hash_merkle_path_16_20_24_match_reference_across_modes_heights_and_boundaries() {
+        crate::initialize();
+        let key = [0x3du8; 32];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("merkle path test ctx")];
+        // Deliberately non-zero `prefix[3]` to verify each level overwrites it with `start_h.wrapping_add(h)`.
+        let prefix: [u8; 12] = [0x5b, 0x09, 0x03, 0xee, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80];
+        let start_hs = [0u8, 2, 4, 254];
+        let indices = [0u64, 1, 2, 7, 0x5555_aaaa_1234_5678, u64::MAX];
+        let heights = [0usize, 1, 2, 7, 14, 65];
+
+        fn ref_climb<const N: usize, const MSG_LEN: usize>(
+            tree: &TreeHasher,
+            prefix: &[u8; 12],
+            start_h: u8,
+            leaf_index: u64,
+            leaf: &[u8; N],
+            siblings: &[[u8; N]],
+        ) -> [u8; N] {
+            let mut cur = *leaf;
+            let mut msg = [0u8; MSG_LEN];
+            msg[..12].copy_from_slice(prefix);
+            let mut idx = leaf_index;
+            let mut h = start_h;
+            for sib in siblings {
+                let right = (idx & 1) != 0;
+                idx >>= 1;
+                msg[3] = h;
+                msg[12..16].copy_from_slice(&(idx as u32).to_le_bytes());
+                if !right {
+                    msg[16..16 + N].copy_from_slice(&cur);
+                    msg[16 + N..16 + 2 * N].copy_from_slice(sib);
+                } else {
+                    msg[16..16 + N].copy_from_slice(sib);
+                    msg[16 + N..16 + 2 * N].copy_from_slice(&cur);
+                }
+                cur.copy_from_slice(&tree.hash(&msg).as_bytes()[..N]);
+                h = h.wrapping_add(1);
+            }
+            cur
+        }
+
+        let leaf16: [u8; 16] = core::array::from_fn(|i| (i as u8).wrapping_mul(17).wrapping_add(3));
+        let leaf20: [u8; 20] = core::array::from_fn(|i| (i as u8).wrapping_mul(19).wrapping_add(5));
+        let leaf24: [u8; 24] = core::array::from_fn(|i| (i as u8).wrapping_mul(23).wrapping_add(7));
+        let sibs16: Vec<[u8; 16]> = (0..65).map(|i| core::array::from_fn(|j| ((i * 31 + j * 13 + 1) & 0xff) as u8)).collect();
+        let sibs20: Vec<[u8; 20]> = (0..65).map(|i| core::array::from_fn(|j| ((i * 37 + j * 11 + 2) & 0xff) as u8)).collect();
+        let sibs24: Vec<[u8; 24]> = (0..65).map(|i| core::array::from_fn(|j| ((i * 41 + j * 7 + 3) & 0xff) as u8)).collect();
+
+        for mode in modes {
+            let tree = TreeHasher::new(mode);
+            let on_core = TreeHasher::new(mode).on_this_core();
+            for &start_h in &start_hs {
+                for &leaf_index in &indices {
+                    for &height in &heights {
+                        let want16 = ref_climb::<16, 48>(&tree, &prefix, start_h, leaf_index, &leaf16, &sibs16[..height]);
+                        assert_eq!(hash_merkle_path_16(mode, &prefix, start_h, leaf_index, &leaf16, &sibs16[..height]), want16);
+                        assert_eq!(tree.hash_merkle_path_16(&prefix, start_h, leaf_index, &leaf16, &sibs16[..height]), want16);
+                        assert_eq!(on_core.hash_merkle_path_16(&prefix, start_h, leaf_index, &leaf16, &sibs16[..height]), want16);
+
+                        let want20 = ref_climb::<20, 56>(&tree, &prefix, start_h, leaf_index, &leaf20, &sibs20[..height]);
+                        assert_eq!(hash_merkle_path_20(mode, &prefix, start_h, leaf_index, &leaf20, &sibs20[..height]), want20);
+                        assert_eq!(tree.hash_merkle_path_20(&prefix, start_h, leaf_index, &leaf20, &sibs20[..height]), want20);
+                        assert_eq!(on_core.hash_merkle_path_20(&prefix, start_h, leaf_index, &leaf20, &sibs20[..height]), want20);
+
+                        let want24 = ref_climb::<24, 64>(&tree, &prefix, start_h, leaf_index, &leaf24, &sibs24[..height]);
+                        assert_eq!(hash_merkle_path_24(mode, &prefix, start_h, leaf_index, &leaf24, &sibs24[..height]), want24);
+                        assert_eq!(tree.hash_merkle_path_24(&prefix, start_h, leaf_index, &leaf24, &sibs24[..height]), want24);
+                        assert_eq!(on_core.hash_merkle_path_24(&prefix, start_h, leaf_index, &leaf24, &sibs24[..height]), want24);
+                    }
+                }
+            }
+        }
     }
 }
 

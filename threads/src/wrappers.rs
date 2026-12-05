@@ -286,6 +286,24 @@ impl TreeHasher {
         self.0.hash_pairs_24_trunc24(prefix, start_u, children, out);
     }
 
+    /// Climb `siblings.len()` Merkle authentication-path levels from a 16-byte `leaf` in this mode.
+    #[inline]
+    pub fn hash_merkle_path_16(&self, prefix: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; 16], siblings: &[[u8; 16]]) -> [u8; 16] {
+        self.0.hash_merkle_path_16(prefix, start_h, leaf_index, leaf, siblings)
+    }
+
+    /// Climb `siblings.len()` Merkle authentication-path levels from a 20-byte `leaf` in this mode.
+    #[inline]
+    pub fn hash_merkle_path_20(&self, prefix: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; 20], siblings: &[[u8; 20]]) -> [u8; 20] {
+        self.0.hash_merkle_path_20(prefix, start_h, leaf_index, leaf, siblings)
+    }
+
+    /// Climb `siblings.len()` Merkle authentication-path levels from a 24-byte `leaf` in this mode.
+    #[inline]
+    pub fn hash_merkle_path_24(&self, prefix: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; 24], siblings: &[[u8; 24]]) -> [u8; 24] {
+        self.0.hash_merkle_path_24(prefix, start_h, leaf_index, leaf, siblings)
+    }
+
     /// Hash `out.len()` single-block counter-range messages in this mode.
     #[inline]
     pub fn hash_counter_range(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; OUT_LEN]]) {
