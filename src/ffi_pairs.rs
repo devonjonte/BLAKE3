@@ -10,12 +10,11 @@
 
 use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
 
+/// Minimum pairs remainder routed through the 11-lane NEON pairs kernel
+/// (overlapping in-place when `done > 0`, padded stack tail when `done == 0`;
+/// measured `-6.8%` faster at `n = 7` on AmpereOne vs `hash_many` fallback).
 #[cfg(target_arch = "aarch64")]
-const NEON_PAIRS_PAD_MIN: usize = 8;
-/// Minimum remainder for zero-copy in-place overlapping 11-lane NEON pairs tail
-/// when `done > 0` (avoids double-copying and 1.5 KiB stack zeroing on `N = 18`).
-#[cfg(target_arch = "aarch64")]
-const NEON_PAIRS_OVERLAP_MIN: usize = 7;
+const NEON_PAIRS_PAD_MIN: usize = 7;
 /// Minimum pairs remainder padded into 8-lane AVX2 on x86-64 (`N = 1..=2`
 /// stay serial for lone batches on AVX2 and `!wide` AVX-512; measured on EPYC
 /// 9255 / Ice Lake / Zen 3 at `-22%..-56%` faster for `3..=7` pairs).
@@ -259,13 +258,12 @@ fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
             done += groups * 11;
         }
         let rem = out.len() - done;
-        let pad_min = if done > 0 { NEON_PAIRS_OVERLAP_MIN } else { NEON_PAIRS_PAD_MIN };
-        if rem >= pad_min {
+        if rem >= NEON_PAIRS_PAD_MIN {
             if done > 0 {
                 let tail_start = out.len() - 11;
                 let u = wrapping_add_usize(start_u, tail_start);
-                // Sound: `done > 0` and `rem >= 8` guarantee `out.len() >= 11`,
-                // so `children[2 * tail_start..]` holds 22 `N`-byte items and
+                // Sound: `done > 0` guarantees `out.len() >= 11`, so
+                // `children[2 * tail_start..]` holds 22 `N`-byte items and
                 // `out[tail_start..]` holds 11 writable `N`-byte slots.
                 unsafe {
                     kernel(

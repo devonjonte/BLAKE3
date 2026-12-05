@@ -667,12 +667,119 @@ def emit_avx512_x32(name, nwords=8):
     return "\n".join(L)
 
 
+def _emit_avx512_precompute_key(e, key_reg, f_key):
+    """Precompute F_KEY[0..3] = key[0..3] + key[4..7] and F_KEY[4..7] = key[4..7]."""
+    for col in range(4):
+        e(f"vpbroadcastd zmm0, dword ptr [{key_reg} + {4 * col}]")
+        e(f"vpbroadcastd zmm1, dword ptr [{key_reg} + {4 * (col + 4)}]")
+        e("vpaddd zmm0, zmm0, zmm1")
+        e(f"vmovdqa32 zmmword ptr [rsp + {f_key + 64 * col}], zmm0")
+        e(f"vmovdqa32 zmmword ptr [rsp + {f_key + 64 * (col + 4)}], zmm1")
+
+
+def _emit_avx512_r0_cols_reg(e, msg_reg, f_key, f_iv):
+    """Round 0 column half for 16-lane AVX-512 (messages in ZMM regs, F_KEY holding
+    [k0+k4..k3+k7, k4..k7], F_IV holding [IV0..3, in_bytes, flags]). Eliminates
+    all 16 state-init loads/zeroings, 4 key adds, and 2 zero-XORs per step."""
+    for col in range(4):
+        e(f"vpaddd zmm{col}, {msg_reg(2 * col)}, zmmword ptr [rsp + {f_key + 64 * col}]")
+    e("vprord zmm12, zmm0, 16")
+    e("vprord zmm13, zmm1, 16")
+    e(f"vpxord zmm14, zmm2, zmmword ptr [rsp + {f_iv + 256}]")
+    e(f"vpxord zmm15, zmm3, zmmword ptr [rsp + {f_iv + 320}]")
+    e("vprord zmm14, zmm14, 16")
+    e("vprord zmm15, zmm15, 16")
+    for col in range(4):
+        e(f"vpaddd zmm{8 + col}, zmm{12 + col}, zmmword ptr [rsp + {f_iv + 64 * col}]")
+    for col in range(4):
+        e(f"vpxord zmm{4 + col}, zmm{8 + col}, zmmword ptr [rsp + {f_key + 64 * (4 + col)}]")
+    for col in range(4):
+        e(f"vprord zmm{4 + col}, zmm{4 + col}, 12")
+    # Half 2 (my = 1, 3, 5, 7 — all < 8 <= nwords)
+    for col in range(4):
+        e(f"vpaddd zmm{col}, zmm{col}, {msg_reg(2 * col + 1)}")
+    for col in range(4):
+        e(f"vpaddd zmm{col}, zmm{col}, zmm{4 + col}")
+    for col in range(4):
+        e(f"vpxord zmm{12 + col}, zmm{12 + col}, zmm{col}")
+    for col in range(4):
+        e(f"vprord zmm{12 + col}, zmm{12 + col}, 8")
+    for col in range(4):
+        e(f"vpaddd zmm{8 + col}, zmm{8 + col}, zmm{12 + col}")
+    for col in range(4):
+        e(f"vpxord zmm{4 + col}, zmm{4 + col}, zmm{8 + col}")
+    for col in range(4):
+        e(f"vprord zmm{4 + col}, zmm{4 + col}, 7")
+
+
+def _emit_avx512_x32_r0_cols(e, f_ma, f_mb, f_key, f_iv):
+    """Round 0 column half for 32-lane double-pumped AVX-512 (messages on stack at
+    F_MA/F_MB, F_KEY holding [k0+k4..k3+k7, k4..k7], F_IV holding [IV0..3, in_bytes, flags])."""
+    for col in range(4):
+        mx = 2 * col
+        e(f"vmovdqa32 zmm{col}, zmmword ptr [rsp + {f_key + 64 * col}]")
+        e(f"vpaddd zmm{16 + col}, zmm{col}, zmmword ptr [rsp + {f_mb + 64 * mx}]")
+        e(f"vpaddd zmm{col}, zmm{col}, zmmword ptr [rsp + {f_ma + 64 * mx}]")
+    e("vprord zmm12, zmm0, 16")
+    e("vprord zmm28, zmm16, 16")
+    e("vprord zmm13, zmm1, 16")
+    e("vprord zmm29, zmm17, 16")
+    e(f"vmovdqa32 zmm14, zmmword ptr [rsp + {f_iv + 256}]")
+    e("vpxord zmm30, zmm14, zmm18")
+    e("vpxord zmm14, zmm14, zmm2")
+    e(f"vmovdqa32 zmm15, zmmword ptr [rsp + {f_iv + 320}]")
+    e("vpxord zmm31, zmm15, zmm19")
+    e("vpxord zmm15, zmm15, zmm3")
+    e("vprord zmm14, zmm14, 16")
+    e("vprord zmm30, zmm30, 16")
+    e("vprord zmm15, zmm15, 16")
+    e("vprord zmm31, zmm31, 16")
+    for col in range(4):
+        e(f"vmovdqa32 zmm{8 + col}, zmmword ptr [rsp + {f_iv + 64 * col}]")
+        e(f"vpaddd zmm{24 + col}, zmm{8 + col}, zmm{28 + col}")
+        e(f"vpaddd zmm{8 + col}, zmm{8 + col}, zmm{12 + col}")
+    for col in range(4):
+        e(f"vmovdqa32 zmm{4 + col}, zmmword ptr [rsp + {f_key + 64 * (4 + col)}]")
+        e(f"vpxord zmm{20 + col}, zmm{4 + col}, zmm{24 + col}")
+        e(f"vpxord zmm{4 + col}, zmm{4 + col}, zmm{8 + col}")
+    for col in range(4):
+        e(f"vprord zmm{4 + col}, zmm{4 + col}, 12")
+        e(f"vprord zmm{20 + col}, zmm{20 + col}, 12")
+    # Half 2 (my = 1, 3, 5, 7)
+    for col in range(4):
+        my = 2 * col + 1
+        e(f"vpaddd zmm{col}, zmm{col}, zmmword ptr [rsp + {f_ma + 64 * my}]")
+        e(f"vpaddd zmm{16 + col}, zmm{16 + col}, zmmword ptr [rsp + {f_mb + 64 * my}]")
+    for col in range(4):
+        e(f"vpaddd zmm{col}, zmm{col}, zmm{4 + col}")
+        e(f"vpaddd zmm{16 + col}, zmm{16 + col}, zmm{20 + col}")
+    for col in range(4):
+        e(f"vpxord zmm{12 + col}, zmm{12 + col}, zmm{col}")
+        e(f"vpxord zmm{28 + col}, zmm{28 + col}, zmm{16 + col}")
+    for col in range(4):
+        e(f"vprord zmm{12 + col}, zmm{12 + col}, 8")
+        e(f"vprord zmm{28 + col}, zmm{28 + col}, 8")
+    for col in range(4):
+        e(f"vpaddd zmm{8 + col}, zmm{8 + col}, zmm{12 + col}")
+        e(f"vpaddd zmm{24 + col}, zmm{24 + col}, zmm{28 + col}")
+    for col in range(4):
+        e(f"vpxord zmm{4 + col}, zmm{4 + col}, zmm{8 + col}")
+        e(f"vpxord zmm{20 + col}, zmm{20 + col}, zmm{24 + col}")
+    for col in range(4):
+        e(f"vprord zmm{4 + col}, zmm{4 + col}, 7")
+        e(f"vprord zmm{20 + col}, zmm{20 + col}, 7")
+
+
 def emit_avx512(name, nwords=8):
     in_bytes = 4 * nwords
     out_words = nwords - 4
     out_bytes = 4 * out_words
     # m0..m7 in zmm16..23; ONE in zmm24; m8 in zmm25; m9 in zmm26.
     msg_reg = lambda idx: f"zmm{16 + idx}" if idx < 8 else f"zmm{17 + idx}"
+    F_IV  = 0          # 6 x 64 B = 384 B (IV0..3, in_bytes, flags)
+    F_KEY = 384        # 8 x 64 B = 512 B (k0+k4..k3+k7, k4..k7)
+    FRAME = F_KEY + 512
+    assert FRAME % 64 == 0 and FRAME < 4096
 
     L = [
         ".p2align 6",
@@ -693,6 +800,25 @@ def emit_avx512(name, nwords=8):
     e(f"jz {done_lbl}")
     e("test r9d, r9d")
     e(f"jz {done_lbl}")
+
+    e("push rbp")
+    L.append(".cfi_def_cfa_offset 16")
+    L.append(".cfi_offset rbp, -16")
+    e("mov rbp, rsp")
+    L.append(".cfi_def_cfa_register rbp")
+    e("and rsp, -64")
+    e(f"sub rsp, {FRAME}")
+
+    for i in range(4):
+        e(f"mov eax, {IV[i]}")
+        e("vpbroadcastd zmm0, eax")
+        e(f"vmovdqa32 zmmword ptr [rsp + {F_IV + 64 * i}], zmm0")
+    e(f"mov eax, {in_bytes}")
+    e("vpbroadcastd zmm0, eax")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_IV + 256}], zmm0")
+    e("vpbroadcastd zmm0, ecx")
+    e(f"vmovdqa32 zmmword ptr [rsp + {F_IV + 320}], zmm0")
+    _emit_avx512_precompute_key(e, "rdx", F_KEY)
 
     e("mov eax, 1")
     e("vpbroadcastd zmm24, eax")
@@ -718,20 +844,12 @@ def emit_avx512(name, nwords=8):
     L.append(".p2align 5")
     L.append(f"{step_lbl}:")
 
-    for i in range(8):
-        e(f"vpbroadcastd zmm{i}, dword ptr [rdx + {4 * i}]")
-    for i in range(4):
-        e(f"mov eax, {IV[i]}")
-        e(f"vpbroadcastd zmm{8 + i}, eax")
-    e("vpxord zmm12, zmm12, zmm12")
-    e("vpxord zmm13, zmm13, zmm13")
-    e(f"mov eax, {in_bytes}")
-    e("vpbroadcastd zmm14, eax")
-    e("vpbroadcastd zmm15, ecx")
+    _emit_avx512_r0_cols_reg(e, msg_reg, F_KEY, F_IV)
 
     for r in range(7):
         sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+        halves = ((DIAGS, 8),) if r == 0 else ((COLS, 0), (DIAGS, 8))
+        for quads, base in halves:
             cols = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}", sched[base + k], sched[base + k + 1])
                     for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
             for a, _, _, _, mx, _ in cols:
@@ -790,6 +908,10 @@ def emit_avx512(name, nwords=8):
     e("dec rsi")
     e(f"jnz {group_lbl}")
     e("vzeroupper")
+    e("mov rsp, rbp")
+    e("pop rbp")
+    L.append(".cfi_def_cfa rsp, 8")
+    L.append(".cfi_restore rbp")
     L.append(f"{done_lbl}:")
     e("ret")
     L.append(".cfi_endproc")
@@ -815,7 +937,7 @@ def emit_avx512_varlen(name, nwords=8):
     F_ORD = 320      # 128 x u64 = 1,024 B (320..1344)
     F_IDX = 1344     # 16 x u64 = 128 B (1344..1472) active caller indices
     F_IV  = 1472     # 6 x 64 B = 384 B (1472..1856) IV0..3, in_bytes, flags
-    F_KEY = 1856     # 8 x 64 B = 512 B (1856..2368) pre-broadcasted key[0..7]
+    F_KEY = 1856     # 8 x 64 B = 512 B (1856..2368) [k0+k4..k3+k7, k4..k7]
     F_SPILL = 2368   # (nwords + 1) x 64 B: m[0..nwords] + rem (zmm25)
     F_SPILL_REM = F_SPILL + 64 * nwords
     F_SC  = F_SPILL_REM + 64    # 32/36/40 B lone-outlier scalar buffer (padded to 48 B if > 32)
@@ -944,9 +1066,7 @@ def emit_avx512_varlen(name, nwords=8):
     e(f"vmovdqa32 zmmword ptr [rsp + {F_IV + 256}], zmm0")
     e("vpbroadcastd zmm0, ebx")
     e(f"vmovdqa32 zmmword ptr [rsp + {F_IV + 320}], zmm0")
-    for i in range(8):
-        e(f"vpbroadcastd zmm0, dword ptr [r15 + {4 * i}]")
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_KEY + 64 * i}], zmm0")
+    _emit_avx512_precompute_key(e, "r15", F_KEY)
 
     e("mov eax, 1")
     e("vpbroadcastd zmm24, eax")
@@ -989,18 +1109,12 @@ def emit_avx512_varlen(name, nwords=8):
 
     L.append(".p2align 5")
     L.append(f".L_{name}_step:")
-    for i in range(8):
-        e(f"vmovdqa32 zmm{i}, zmmword ptr [rsp + {F_KEY + 64 * i}]")
-    for i in range(4):
-        e(f"vmovdqa32 zmm{8 + i}, zmmword ptr [rsp + {F_IV + 64 * i}]")
-    e("vpxord zmm12, zmm12, zmm12")
-    e("vpxord zmm13, zmm13, zmm13")
-    e(f"vmovdqa32 zmm14, zmmword ptr [rsp + {F_IV + 256}]")
-    e(f"vmovdqa32 zmm15, zmmword ptr [rsp + {F_IV + 320}]")
+    _emit_avx512_r0_cols_reg(e, msg_reg, F_KEY, F_IV)
 
     for r in range(7):
         sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+        halves = ((DIAGS, 8),) if r == 0 else ((COLS, 0), (DIAGS, 8))
+        for quads, base in halves:
             cols = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}", sched[base + k], sched[base + k + 1])
                     for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
             for a, _, _, _, mx, _ in cols:
@@ -1153,7 +1267,7 @@ def emit_avx512_x32_varlen(name, nwords=8):
         F_IDXB = 1472                     # 16 x u64 = 128 B
         F_IV = 1600                       # 7 x 64 B = 448 B: IV0..3, in_bytes, flags, ONE
         F_ONE = F_IV + 384
-        F_KEY = 2048                      # 8 x 64 B = 512 B: pre-broadcasted key[0..7]
+        F_KEY = 2048                      # 8 x 64 B = 512 B: [k0+k4..k3+k7, k4..k7]
         F_MA = 2560                       # nwords x 64 B
         F_MB = F_MA + 64 * nwords         # nwords x 64 B
         F_REMA = F_MB + 64 * nwords       # 64 B
@@ -1304,9 +1418,7 @@ def emit_avx512_x32_varlen(name, nwords=8):
     e("mov eax, 1")
     e("vpbroadcastd zmm0, eax")
     e(f"vmovdqa32 zmmword ptr [rsp + {F_ONE}], zmm0")
-    for i in range(8):
-        e(f"vpbroadcastd zmm0, dword ptr [r15 + {4 * i}]")
-        e(f"vmovdqa32 zmmword ptr [rsp + {F_KEY + 64 * i}], zmm0")
+    _emit_avx512_precompute_key(e, "r15", F_KEY)
 
     # Zero F_MA, F_MB, F_REMA, F_REMB so inactive lanes hold deterministic zeros.
     e("vpxord zmm0, zmm0, zmm0")
@@ -1374,24 +1486,12 @@ def emit_avx512_x32_varlen(name, nwords=8):
     # Phase 1: 32-lane double-pumped lockstep step loop (maskA != 0 && maskB != 0).
     L.append(".p2align 5")
     L.append(f".L_{name}_step32:")
-    for i in range(8):
-        e(f"vmovdqa32 zmm{i}, zmmword ptr [rsp + {F_KEY + 64 * i}]")
-        e(f"vmovdqa32 zmm{16 + i}, zmm{i}")
-    for i in range(4):
-        e(f"vmovdqa32 zmm{8 + i}, zmmword ptr [rsp + {F_IV + 64 * i}]")
-        e(f"vmovdqa32 zmm{24 + i}, zmm{8 + i}")
-    e("vpxord zmm12, zmm12, zmm12")
-    e("vpxord zmm28, zmm28, zmm28")
-    e("vpxord zmm13, zmm13, zmm13")
-    e("vpxord zmm29, zmm29, zmm29")
-    e(f"vmovdqa32 zmm14, zmmword ptr [rsp + {F_IV + 256}]")
-    e("vmovdqa32 zmm30, zmm14")
-    e(f"vmovdqa32 zmm15, zmmword ptr [rsp + {F_IV + 320}]")
-    e("vmovdqa32 zmm31, zmm15")
+    _emit_avx512_x32_r0_cols(e, F_MA, F_MB, F_KEY, F_IV)
 
     for r in range(7):
         sched = SCHEDULE[r]
-        _emit_avx512_x32_quad_step(e, COLS, sched, 0, F_MA, F_MB, nwords)
+        if r > 0:
+            _emit_avx512_x32_quad_step(e, COLS, sched, 0, F_MA, F_MB, nwords)
         _emit_avx512_x32_quad_step(e, DIAGS, sched, 8, F_MA, F_MB, nwords)
 
     for i in range(out_words):
@@ -1544,18 +1644,12 @@ def emit_avx512_x32_varlen(name, nwords=8):
 
     L.append(".p2align 5")
     L.append(f".L_{name}_step16:")
-    for i in range(8):
-        e(f"vmovdqa32 zmm{i}, zmmword ptr [rsp + {F_KEY + 64 * i}]")
-    for i in range(4):
-        e(f"vmovdqa32 zmm{8 + i}, zmmword ptr [rsp + {F_IV + 64 * i}]")
-    e("vpxord zmm12, zmm12, zmm12")
-    e("vpxord zmm13, zmm13, zmm13")
-    e(f"vmovdqa32 zmm14, zmmword ptr [rsp + {F_IV + 256}]")
-    e(f"vmovdqa32 zmm15, zmmword ptr [rsp + {F_IV + 320}]")
+    _emit_avx512_r0_cols_reg(e, msg_reg, F_KEY, F_IV)
 
     for r in range(7):
         sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+        halves = ((DIAGS, 8),) if r == 0 else ((COLS, 0), (DIAGS, 8))
+        for quads, base in halves:
             cols = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}", sched[base + k], sched[base + k + 1])
                     for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
             for a, _, _, _, mx, _ in cols:
