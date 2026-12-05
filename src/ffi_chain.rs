@@ -217,11 +217,11 @@ fn hash_chains_varlen_on<const IN: usize, const OUT: usize>(
         let mut wave_max = 0u32;
         let mut counts = [0u8; COUNT_MAX + 1];
 
-        let run_wave = |order: &[usize], total_work: u64, out: &mut [[u8; OUT]]| {
+        let run_wave = |order: &[usize], total_work: u64, max_step: u32, out: &mut [[u8; OUT]]| {
             // Sound: `init.len() == steps.len() == out.len()` was asserted at entry,
             // and `flush_wave` populates `order` with distinct indices `< init.len()`
             // whose `steps[idx] > 0`.
-            if unsafe { arch::try_hash_chains_varlen_wave::<IN, OUT>(init, steps, order, total_work, key, rflags, out, platform) } {
+            if unsafe { arch::try_hash_chains_varlen_wave::<IN, OUT>(init, steps, order, total_work, max_step, key, rflags, out, platform) } {
                 return;
             }
             for &idx in order {
@@ -265,7 +265,7 @@ fn hash_chains_varlen_on<const IN: usize, const OUT: usize>(
                 }
                 stack_order[..n].sort_unstable_by(|&a, &b| steps[b].cmp(&steps[a]));
             }
-            run_wave(&stack_order[..n], *wave_work, out);
+            run_wave(&stack_order[..n], *wave_work, *wave_max, out);
             counts[..=(*wave_max as usize).min(COUNT_MAX)].fill(0);
             *wave_start = wave_end;
             *wave_len = 0;
@@ -663,6 +663,43 @@ mod tests {
                 hash_chains_32_trunc16_on(&init[..32], 2, &crate::IV, 0, &mut out[..32], platform);
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32)), "32 chains must run 32-lane AVX-512");
                 assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512)));
+                // Wide AVX-512 (Zen 5) uses 32-lane double-pumped varlen only when
+                // `active_nz >= 24 && total_work > 22 * max_step` (throughput-bound);
+                // skewed latency-bound waves stay on 16-lane in-register varlen.
+                let avx512_x32_varlen = entries_avx512().iter().find(|(n, _)| *n == "avx512_chain32_x32_varlen_trunc16").unwrap().1 as usize;
+                let init36 = make_init(36);
+                let steps36_bal: [u32; 36] = [5u32; 36]; // work=180 > 22*5=110
+                let mut out36 = [[0u8; 16]; 36];
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_32_trunc16_on(&init36, &steps36_bal, &crate::IV, 0, &mut out36, platform);
+                let want_big_varlen = if crate::platform::wide_avx512() { avx512_x32_varlen } else { avx512_varlen };
+                assert!(
+                    crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_big_varlen)),
+                    "balanced 36 varlen chains must dispatch to expected AVX-512 varlen kernel"
+                );
+                for i in 0..36 {
+                    assert_eq!(out36[i], official_chain(Mode::Plain, &init36[i], steps36_bal[i]));
+                }
+                let mut steps36_skew = [2u32; 36];
+                steps36_skew[0] = 12; // work=82 <= 22*12=264 -> stays on 16-lane even on wide AVX-512
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_32_trunc16_on(&init36, &steps36_skew, &crate::IV, 0, &mut out36, platform);
+                assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_varlen)), "latency-bound skewed 36 varlen chains stay on 16-lane AVX-512");
+                assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32_varlen)));
+                for i in 0..36 {
+                    assert_eq!(out36[i], official_chain(Mode::Plain, &init36[i], steps36_skew[i]));
+                }
+                // External-order path (max_step > 64) balanced wave: 36 chains with steps 65..68 -> work=2394 > 22*68=1496
+                let steps36_ext: [u32; 36] = core::array::from_fn(|i| 65 + (i as u32 % 4));
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_32_trunc16_on(&init36, &steps36_ext, &crate::IV, 0, &mut out36, platform);
+                assert!(
+                    crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_big_varlen)),
+                    "balanced external-order 36 varlen wave must dispatch to expected AVX-512 varlen kernel"
+                );
+                for i in 0..36 {
+                    assert_eq!(out36[i], official_chain(Mode::Plain, &init36[i], steps36_ext[i]));
+                }
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -889,6 +926,20 @@ mod tests {
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 hash_chains_36_trunc20_on(&init[..32], 2, &crate::IV, 0, &mut out[..32], platform);
                 assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&avx512_x32)), "32 chain36 must run AVX-512 x32");
+                let avx512_x32_varlen = entries_avx512().iter().find(|(n, _)| *n == "avx512_chain36_x32_varlen_trunc20").unwrap().1 as usize;
+                let init44 = make_init_n::<36>(44);
+                let steps44: [u32; 44] = core::array::from_fn(|i| ((i % 4) + 5) as u32); // max=8, work=286 > 22*8=176
+                let mut out44 = [[0u8; 20]; 44];
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                hash_chains_varlen_36_trunc20_on(&init44, &steps44, &crate::IV, 0, &mut out44, platform);
+                let want_big_varlen = if crate::platform::wide_avx512() { avx512_x32_varlen } else { avx512_varlen };
+                assert!(
+                    crate::RAN_ENTRIES.with(|r| r.borrow().contains(&want_big_varlen)),
+                    "44 varlen chain36 must dispatch to expected AVX-512 varlen kernel"
+                );
+                for i in 0..44 {
+                    assert_eq!(out44[i], official_chain_n::<36, 20>(Mode::Plain, &init44[i], steps44[i]));
+                }
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -941,5 +992,66 @@ mod tests {
         let init = make_init_n::<36>(3);
         let mut out = [[0u8; 20]; 2];
         TreeHasher::new(Mode::Plain).hash_chains_varlen_36_trunc20(&init, &[1, 2, 3], &mut out);
+    }
+
+    /// Direct differential test of both 32-lane double-pumped AVX-512 varlen kernels
+    /// (`chain32_x32_varlen_trunc16` and `chain36_x32_varlen_trunc20`) gated strictly
+    /// on `Platform::AVX512` (runs on Intel Ice Lake CI / SDE as well as Zen 5).
+    #[cfg(all(target_arch = "x86_64", unix, not(target_os = "macos")))]
+    #[test]
+    fn avx512_x32_varlen_direct_schedule_matrix_matches_official() {
+        crate::initialize();
+        let platform = Platform::detect();
+        if !matches!(platform, Platform::AVX512 { .. }) {
+            return;
+        }
+        fn run_matrix<const IN: usize, const OUT: usize>(platform: Platform) {
+            let key_bytes: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(11));
+            let key: CVWords = crate::platform::words_from_le_bytes_32(&key_bytes);
+            let mode = Mode::Keyed(&key_bytes);
+            let rflags = root_flags_u32(crate::KEYED_HASH);
+            let schedules: &[(&str, Vec<u32>, bool)] = &[
+                ("nz=24 csort", vec![3; 24], true),
+                ("nz=31 csort", (0..31).map(|i| (i % 7) as u32 + 1).collect(), true),
+                ("nz=32 sim-zero", vec![2; 32], true),
+                ("nz=32 sim-lone-scalar", [vec![3], vec![2; 31]].concat(), true),
+                ("nz=32 sim-phase2-4", [vec![3; 4], vec![2; 28]].concat(), true),
+                ("nz=33 phase1-to-scalar", [vec![5], vec![1; 32]].concat(), true),
+                ("nz=47 mixed", (0..47).map(|i| (i % 11) as u32 + 1).collect(), true),
+                ("nz=48 mixed", (0..48).map(|i| (i % 9) as u32 + 1).collect(), true),
+                ("nz=49 mixed", (0..49).map(|i| (i % 8) as u32 + 1).collect(), true),
+                ("b-outlasts-a-with-refill", [vec![1; 16], vec![5; 16], vec![1; 8]].concat(), false),
+                ("interleaved-zeros-n128-nz24", (0..128).map(|i| if i % 5 == 0 && i < 120 { (i % 7) as u32 + 1 } else { 0 }).collect(), true),
+                ("external-steps-gt-64-n130", (0..130).map(|i| 65 + (i % 17) as u32).collect(), false),
+            ];
+            for (label, steps, use_csort) in schedules {
+                let init = make_init_n::<IN>(steps.len());
+                let mut out = vec![[0xAAu8; OUT]; steps.len()];
+                if *use_csort {
+                    // Sound: `platform` is `AVX512`, `init.len() <= 128`, every `steps[i] <= 64`.
+                    unsafe {
+                        arch::call_avx512_x32_varlen_direct(&init, steps, None, &key, rflags, &mut out, platform);
+                    }
+                } else {
+                    let mut ord: Vec<usize> = (0..steps.len()).filter(|&i| steps[i] > 0).collect();
+                    // Keep explicit ordering for b-outlasts-a-with-refill so Group B genuinely outlasts Group A.
+                    if *label != "b-outlasts-a-with-refill" {
+                        ord.sort_unstable_by(|&a, &b| steps[b].cmp(&steps[a]));
+                    }
+                    // Sound: `platform` is `AVX512`, `ord` holds distinct in-bounds indices with `steps > 0`.
+                    unsafe {
+                        arch::call_avx512_x32_varlen_direct(&init, steps, Some(&ord), &key, rflags, &mut out, platform);
+                    }
+                }
+                for (i, (&st, got)) in steps.iter().zip(out.iter()).enumerate() {
+                    if *use_csort || st > 0 {
+                        let want = official_chain_n::<IN, OUT>(mode, &init[i], st);
+                        assert_eq!(*got, want, "mismatch on {label} IN={IN} OUT={OUT} lane={i} steps={st}");
+                    }
+                }
+            }
+        }
+        run_matrix::<32, 16>(platform);
+        run_matrix::<36, 20>(platform);
     }
 }
