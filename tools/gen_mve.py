@@ -153,6 +153,7 @@ def _emit_chain_mve(out, name, nwords, out_words):
     loop_lbl = f".L_{name}_loop"
 
     out.extend([
+        f'.section .text.{name},"ax",%progbits',
         ".balign 4",
         f".global {name}",
         f".type {name}, %function",
@@ -368,7 +369,7 @@ def generate():
         ".syntax unified",
         ".cpu cortex-m55",
         ".thumb",
-        '.section .text.blake3_servil_asm,"ax",%progbits',
+        '.section .text.blake3_servil_compress4_mve,"ax",%progbits',
         ".balign 4",
         ".global blake3_servil_compress4_mve",
         ".type blake3_servil_compress4_mve, %function",

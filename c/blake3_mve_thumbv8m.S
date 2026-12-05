@@ -5,7 +5,7 @@
 .syntax unified
 .cpu cortex-m55
 .thumb
-.section .text.blake3_servil_asm,"ax",%progbits
+.section .text.blake3_servil_compress4_mve,"ax",%progbits
 .balign 4
 .global blake3_servil_compress4_mve
 .type blake3_servil_compress4_mve, %function
@@ -1610,6 +1610,7 @@ blake3_servil_compress4_mve:
 blake3_servil_compress4_mve_end:
 .size blake3_servil_compress4_mve, .-blake3_servil_compress4_mve
 
+.section .text.blake3_servil_chain32_trunc16_mve,"ax",%progbits
 .balign 4
 .global blake3_servil_chain32_trunc16_mve
 .type blake3_servil_chain32_trunc16_mve, %function
@@ -3096,6 +3097,7 @@ blake3_servil_chain32_trunc16_mve:
 blake3_servil_chain32_trunc16_mve_end:
 .size blake3_servil_chain32_trunc16_mve, .-blake3_servil_chain32_trunc16_mve
 
+.section .text.blake3_servil_chain36_trunc20_mve,"ax",%progbits
 .balign 4
 .global blake3_servil_chain36_trunc20_mve
 .type blake3_servil_chain36_trunc20_mve, %function
@@ -4600,6 +4602,7 @@ blake3_servil_chain36_trunc20_mve:
 blake3_servil_chain36_trunc20_mve_end:
 .size blake3_servil_chain36_trunc20_mve, .-blake3_servil_chain36_trunc20_mve
 
+.section .text.blake3_servil_chain40_trunc24_mve,"ax",%progbits
 .balign 4
 .global blake3_servil_chain40_trunc24_mve
 .type blake3_servil_chain40_trunc24_mve, %function

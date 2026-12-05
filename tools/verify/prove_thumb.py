@@ -42,15 +42,18 @@ def same(a, b):
 
 
 def _load_kernel(obj, name, mcpu="cortex-m33"):
-    syms = thumb.symbols(obj)
+    syms = thumb.symbols_with_sections(obj)
+    expected_sec = f".text.{name}"
     for sym in (name, f"{name}_end"):
         if sym not in syms:
             raise Unproved(f"symbol {sym} not found in assembled kernel")
-    entry = syms[name]
-    stop = syms[f"{name}_end"]
+        if syms[sym][1] != expected_sec:
+            raise Unproved(f"symbol {sym} is in section {syms[sym][1]!r}, expected {expected_sec!r}")
+    entry = syms[name][0]
+    stop = syms[f"{name}_end"][0]
     if not entry < stop:
         raise Unproved(f"{name} end ({stop:#x}) is not after entry ({entry:#x})")
-    code = thumb.disassemble(obj, entry, stop, mcpu=mcpu)
+    code = thumb.disassemble(obj, entry, stop, mcpu=mcpu, section=expected_sec)
     if not code:
         raise Unproved(f"no instructions disassembled for {name}")
     return entry, code

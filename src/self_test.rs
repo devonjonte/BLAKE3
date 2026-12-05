@@ -73,7 +73,7 @@ pub(crate) const CASES: &[(Case, &str)] = &[
     (Many { offset: 1, len: 64, count: 17 }, "seventeen 64-byte messages, unaligned: batch dispatch, vector/SME2 unit and tail"),
     (Keyed { len: 100 }, "keyed hashing: domain flags and key loading"),
     (Derive { len: 64 }, "key derivation: context hashing and material flags"),
-    (Xof { len: 100, skip: 37, out: 300 }, "extended output from an unaligned position through Hasher"),
+    (Xof { len: 100, skip: 37, out: 300 }, "extended output from an unaligned position"),
 ];
 
 /// The largest input any case reads, offset included.
@@ -166,12 +166,28 @@ pub(crate) fn outputs(platform: Platform, case: Case, input: &[u8], previous: &[
 }
 
 /// Extended output of `input` from position `skip`, into `out`.
+///
+/// On 64-bit targets this exercises `Hasher` (staging + `CvStack`) as well as
+/// `OutputReader`. On Arm Cortex-M (`target_arch = "arm"`), the single-chunk
+/// self-test case runs through `ChunkState` directly so `initialize()` avoids
+/// allocating `Hasher`/`CvStack` on the stack and lets `--gc-sections` drop
+/// `Hasher` in one-shot / `TreeHasher` binaries.
 #[cold]
 #[inline(never)]
 fn xof(platform: Platform, input: &[u8], skip: u64, out: &mut [u8]) -> usize {
-    let mut hasher = crate::Hasher::from_core(crate::HasherCore::new_from(crate::Domain::plain(), platform));
-    hasher.update(input);
-    let mut reader = hasher.finalize_xof();
+    #[cfg(target_arch = "arm")]
+    let mut reader = {
+        assert!(input.len() <= crate::CHUNK_LEN, "self-test XOF case fits in one chunk");
+        let mut chunk = crate::ChunkState::new(crate::IV, 0, 0, platform);
+        chunk.update(input);
+        crate::OutputReader::new(chunk.output())
+    };
+    #[cfg(not(target_arch = "arm"))]
+    let mut reader = {
+        let mut hasher = crate::incremental::Hasher::from_core(crate::incremental::HasherCore::new_from(crate::Domain::plain(), platform));
+        hasher.update(input);
+        hasher.finalize_xof()
+    };
     reader.set_position(skip);
     reader.fill(out);
     out.len()

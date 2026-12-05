@@ -137,7 +137,7 @@ def emit_compress16(out):
     out_off = 84
     local_bytes = 92
 
-    out.append(".text")
+    out.append('.section .text.blake3_servil_compress16a_thumbv8m,"ax",%progbits')
     out.append(".align 2")
     out.append(".global blake3_servil_compress16a_thumbv8m")
     out.append(".type blake3_servil_compress16a_thumbv8m, %function")
@@ -212,6 +212,7 @@ def emit_compress8_w36(out):
     local_bytes = 60
 
     out.append("")
+    out.append('.section .text.blake3_servil_compress8_w36a_thumbv8m,"ax",%progbits')
     out.append(".align 2")
     out.append(".global blake3_servil_compress8_w36a_thumbv8m")
     out.append(".type blake3_servil_compress8_w36a_thumbv8m, %function")
@@ -265,6 +266,7 @@ def emit_compress8_w36(out):
 def emit_unpack16(out):
     """Assemble 16 little-endian u32 words from arbitrary byte alignment via ldrb.w only."""
     out.append("")
+    out.append('.section .text.blake3_servil_unpack16_thumbv8m,"ax",%progbits')
     out.append(".align 2")
     out.append(".global blake3_servil_unpack16_thumbv8m")
     out.append(".type blake3_servil_unpack16_thumbv8m, %function")

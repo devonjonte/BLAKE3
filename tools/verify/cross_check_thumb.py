@@ -310,10 +310,10 @@ def main():
     syms = thumb.symbols(obj_asm)
     entry = syms["blake3_servil_compress16a_thumbv8m"]
     stop = syms["blake3_servil_compress16a_thumbv8m_end"]
-    code = thumb.disassemble(obj_asm, entry, stop)
+    code = thumb.disassemble(obj_asm, entry, stop, section=".text.blake3_servil_compress16a_thumbv8m")
     entry_w36 = syms["blake3_servil_compress8_w36a_thumbv8m"]
     stop_w36 = syms["blake3_servil_compress8_w36a_thumbv8m_end"]
-    code_w36 = thumb.disassemble(obj_asm, entry_w36, stop_w36)
+    code_w36 = thumb.disassemble(obj_asm, entry_w36, stop_w36, section=".text.blake3_servil_compress8_w36a_thumbv8m")
 
     d = tempfile.mkdtemp()
     with open(os.path.join(d, "cases.h"), "w") as f:
@@ -606,7 +606,7 @@ def check_mve(qemu, n):
     syms = thumb.symbols(obj_asm)
     entry = syms["blake3_servil_compress4_mve"]
     stop = syms["blake3_servil_compress4_mve_end"]
-    code = thumb.disassemble(obj_asm, entry, stop, mcpu="cortex-m55")
+    code = thumb.disassemble(obj_asm, entry, stop, mcpu="cortex-m55", section=".text.blake3_servil_compress4_mve")
 
     d = tempfile.mkdtemp()
     with open(os.path.join(d, "mve_cases.h"), "w") as f:
@@ -906,11 +906,11 @@ def check_chains(qemu):
     obj_asm = thumb.assemble(src_asm)
     syms = thumb.symbols(obj_asm)
     e32, s32 = syms["blake3_servil_chain32_trunc16_thumbv8m"], syms["blake3_servil_chain32_trunc16_thumbv8m_end"]
-    c32 = thumb.disassemble(obj_asm, e32, s32)
+    c32 = thumb.disassemble(obj_asm, e32, s32, section=".text.blake3_servil_chain32_trunc16_thumbv8m")
     e36, s36 = syms["blake3_servil_chain36_trunc20_thumbv8m"], syms["blake3_servil_chain36_trunc20_thumbv8m_end"]
-    c36 = thumb.disassemble(obj_asm, e36, s36)
+    c36 = thumb.disassemble(obj_asm, e36, s36, section=".text.blake3_servil_chain36_trunc20_thumbv8m")
     e40, s40 = syms["blake3_servil_chain40_trunc24_thumbv8m"], syms["blake3_servil_chain40_trunc24_thumbv8m_end"]
-    c40 = thumb.disassemble(obj_asm, e40, s40)
+    c40 = thumb.disassemble(obj_asm, e40, s40, section=".text.blake3_servil_chain40_trunc24_thumbv8m")
 
     d = tempfile.mkdtemp()
     with open(os.path.join(d, "chain_cases.h"), "w") as f:
@@ -1201,11 +1201,11 @@ def check_mve_chains(qemu):
     obj_asm = thumb.assemble(src_asm, mcpu="cortex-m55")
     syms = thumb.symbols(obj_asm)
     e32, s32 = syms["blake3_servil_chain32_trunc16_mve"], syms["blake3_servil_chain32_trunc16_mve_end"]
-    c32 = thumb.disassemble(obj_asm, e32, s32, mcpu="cortex-m55")
+    c32 = thumb.disassemble(obj_asm, e32, s32, mcpu="cortex-m55", section=".text.blake3_servil_chain32_trunc16_mve")
     e36, s36 = syms["blake3_servil_chain36_trunc20_mve"], syms["blake3_servil_chain36_trunc20_mve_end"]
-    c36 = thumb.disassemble(obj_asm, e36, s36, mcpu="cortex-m55")
+    c36 = thumb.disassemble(obj_asm, e36, s36, mcpu="cortex-m55", section=".text.blake3_servil_chain36_trunc20_mve")
     e40, s40 = syms["blake3_servil_chain40_trunc24_mve"], syms["blake3_servil_chain40_trunc24_mve_end"]
-    c40 = thumb.disassemble(obj_asm, e40, s40, mcpu="cortex-m55")
+    c40 = thumb.disassemble(obj_asm, e40, s40, mcpu="cortex-m55", section=".text.blake3_servil_chain40_trunc24_mve")
 
     d = tempfile.mkdtemp()
     with open(os.path.join(d, "mve_chain_cases.h"), "w") as f:

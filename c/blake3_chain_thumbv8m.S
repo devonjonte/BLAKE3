@@ -10,8 +10,8 @@
 .syntax unified
 .arch armv8-m.main
 .thumb
-.text
 
+.section .text.blake3_servil_chain32_trunc16_thumbv8m,"ax",%progbits
 .align 2
 .global blake3_servil_chain32_trunc16_thumbv8m
 .type blake3_servil_chain32_trunc16_thumbv8m, %function
@@ -742,6 +742,7 @@ blake3_servil_chain32_trunc16_thumbv8m:
 blake3_servil_chain32_trunc16_thumbv8m_end:
 .size blake3_servil_chain32_trunc16_thumbv8m, . - blake3_servil_chain32_trunc16_thumbv8m
 
+.section .text.blake3_servil_chain36_trunc20_thumbv8m,"ax",%progbits
 .align 2
 .global blake3_servil_chain36_trunc20_thumbv8m
 .type blake3_servil_chain36_trunc20_thumbv8m, %function
@@ -1494,6 +1495,7 @@ blake3_servil_chain36_trunc20_thumbv8m:
 blake3_servil_chain36_trunc20_thumbv8m_end:
 .size blake3_servil_chain36_trunc20_thumbv8m, . - blake3_servil_chain36_trunc20_thumbv8m
 
+.section .text.blake3_servil_chain40_trunc24_thumbv8m,"ax",%progbits
 .align 2
 .global blake3_servil_chain40_trunc24_thumbv8m
 .type blake3_servil_chain40_trunc24_thumbv8m, %function

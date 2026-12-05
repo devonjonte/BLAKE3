@@ -1,12 +1,14 @@
 use crate::{BLOCK_LEN, CHUNK_LEN, CVWords, IncrementCounter};
 
 // The most chunks one call hashes: AVX-512's 32 on x86-64, SME2's 128 on
-// AArch64. Every platform hashes at least four, so the walk's arrays
-// (src/tree.rs) hold two values or more.
+// AArch64, 4 on Arm Cortex-M. Every platform hashes at least four, so the
+// walk's arrays (src/tree.rs) hold two values or more.
 #[cfg(target_arch = "aarch64")]
 // See sme2::DEGREE.
 pub(crate) const MAX_SIMD_DEGREE: usize = crate::sme2::DEGREE;
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(target_arch = "arm")]
+pub(crate) const MAX_SIMD_DEGREE: usize = 4;
+#[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
 pub(crate) const MAX_SIMD_DEGREE: usize = 32;
 
 const fn checked_degree(d: usize) -> usize {

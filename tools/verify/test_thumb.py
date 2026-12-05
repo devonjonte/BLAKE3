@@ -210,14 +210,14 @@ class ThumbVerifierTests(unittest.TestCase):
             "00000014 R_ARM_THM_MOVW_ABS_NC  some_sym\n"
         )
         with self.assertRaisesRegex(Unproved, "unlinked relocation"):
-            thumb.parse_relocations(reloc_txt, 0x0, 0x40)
+            thumb.parse_relocations(reloc_txt, 0x0, 0x40, ".text")
         # Patch straddling entry (at 0x14, touching [0x14, 0x18)) intersects [0x16, 0x40).
         with self.assertRaisesRegex(Unproved, "unlinked relocation"):
-            thumb.parse_relocations(reloc_txt, 0x16, 0x40)
+            thumb.parse_relocations(reloc_txt, 0x16, 0x40, ".text")
         # Relocations in `.debug_info` or strictly outside [entry, stop) in `.text` are ignored.
-        thumb.parse_relocations(reloc_txt, 0x40, 0x80)
+        thumb.parse_relocations(reloc_txt, 0x40, 0x80, ".text")
         debug_only = "RELOCATION RECORDS FOR [.debug_info]:\n00000014 R_ARM_ABS32  .text\n"
-        thumb.parse_relocations(debug_only, 0x0, 0x40)
+        thumb.parse_relocations(debug_only, 0x0, 0x40, ".text")
 
     def test_shifted_ror_add_eor_and_invalid_shift_rejected(self):
         a = BitVec("a", 32)
@@ -326,6 +326,40 @@ class ThumbVerifierTests(unittest.TestCase):
         m_unalign.r["r0"] = Ptr("src", 0)
         with self.assertRaises(Unproved):
             thumb.run(m_unalign, 0x0)
+
+    def test_per_function_section_disassemble_and_relocation_check(self):
+        import inspect
+        from pathlib import Path
+
+        sig = inspect.signature(thumb.disassemble)
+        self.assertIn("section", sig.parameters)
+        self.assertIs(sig.parameters["section"].default, inspect.Parameter.empty)
+        reloc_txt = (
+            "RELOCATION RECORDS FOR [.text.other]:\n"
+            "00000004 R_ARM_THM_MOVW_ABS_NC  foo\n"
+            "RELOCATION RECORDS FOR [.text.blake3_servil_chain32_trunc16_thumbv8m]:\n"
+            "00000008 R_ARM_THM_MOVW_ABS_NC  bar\n"
+        )
+        thumb.parse_relocations(reloc_txt, 0x0, 0x20, section=".text.unrelated")
+        with self.assertRaisesRegex(Unproved, "unlinked relocation"):
+            thumb.parse_relocations(
+                reloc_txt,
+                0x0,
+                0x20,
+                section=".text.blake3_servil_chain32_trunc16_thumbv8m",
+            )
+        repo_root = Path(__file__).resolve().parents[2]
+        obj = thumb.assemble(str(repo_root / "c" / "blake3_scalar_thumbv8m.S"))
+        with self.assertRaisesRegex(Unproved, "not found"):
+            thumb.disassemble(obj, 0, 4, section=".text.does_not_exist")
+        for s_file, syms in [
+            ("c/blake3_scalar_thumbv8m.S", ["blake3_servil_compress16a_thumbv8m", "blake3_servil_compress8_w36a_thumbv8m", "blake3_servil_unpack16_thumbv8m"]),
+            ("c/blake3_chain_thumbv8m.S", ["blake3_servil_chain32_trunc16_thumbv8m", "blake3_servil_chain36_trunc20_thumbv8m", "blake3_servil_chain40_trunc24_thumbv8m"]),
+            ("c/blake3_mve_thumbv8m.S", ["blake3_servil_compress4_mve", "blake3_servil_chain32_trunc16_mve", "blake3_servil_chain36_trunc20_mve", "blake3_servil_chain40_trunc24_mve"]),
+        ]:
+            text = (repo_root / s_file).read_text()
+            for sym in syms:
+                self.assertIn(f'.section .text.{sym},"ax",%progbits', text)
 
 
 if __name__ == "__main__":

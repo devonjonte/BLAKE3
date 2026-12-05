@@ -294,6 +294,11 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
         done += hash_packed_groups_x86::<OUT>(input, len, key, root_flags, outputs, platform, crate::platform::wide_avx512());
     }
 
+    #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+    if OUT <= crate::OUT_LEN {
+        done += crate::cortex_m::hash_packed_mve::<OUT>(input, len, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs);
+    }
+
     done
 }
 

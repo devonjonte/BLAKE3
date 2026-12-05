@@ -56,6 +56,7 @@ def emit_chain_kernel(out, name, active_words, out_words):
     loop_lbl = f".L{name}_loop"
 
     out.append("")
+    out.append(f'.section .text.{name},"ax",%progbits')
     out.append(".align 2")
     out.append(f".global {name}")
     out.append(f".type {name}, %function")
@@ -149,7 +150,6 @@ def main():
         ".syntax unified",
         ".arch armv8-m.main",
         ".thumb",
-        ".text",
     ]
     emit_chain_kernel(out, "blake3_servil_chain32_trunc16_thumbv8m", active_words=8, out_words=4)
     emit_chain_kernel(out, "blake3_servil_chain36_trunc20_thumbv8m", active_words=9, out_words=5)

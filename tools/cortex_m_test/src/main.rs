@@ -575,6 +575,161 @@ fn run_tests() {
     }
     check(mp_got24 == mp_cur24, b"merkle_path_24 mismatch\0");
 
+    // Compact Cortex-M Hasher size bound (`<= 4 KiB` scalar M33, `<= 7 KiB` M55 MVE,
+    // also compile-time asserted in `src/incremental.rs`) and MVE 4-lane / 3-padded /
+    // 1..=2-scalar tail edge-count sweep under CCR.UNALIGN_TRP=1.
+    check(core::mem::size_of::<Hasher>() <= 7_168, b"Hasher exceeds 7 KiB Cortex-M bound\0");
+    {
+        use blake3_servil_core::convenience::hash_with;
+        use blake3_servil_core::throughput::{Batch, Block};
+        #[repr(align(4))]
+        struct Align4<const N: usize>([u8; N]);
+        let mut raw_unaligned = Align4([0u8; 48 * 7 + 1]);
+        for (i, b) in raw_unaligned.0.iter_mut().enumerate() {
+            *b = ((i * 37 + 11) & 0xff) as u8;
+        }
+        let mut batch_blocks = [Block::ZERO; 9];
+        let mut b36_out = [[0u8; 20]; 9];
+        let mut b37_out = [[0u8; 32]; 7];
+        let mut cr32_out = [[0u8; 32]; 9];
+        let mut cr16_out = [[0u8; 16]; 9];
+        let keyed_key = [0xA5u8; 32];
+        let keyed_tree = TreeHasher::new(Mode::Keyed(&keyed_key)).on_this_core();
+        for &n in &[0usize, 1, 2, 3, 4, 5, 7, 8, 9] {
+            tree.hash_pairs_16_trunc16(&prefix, u32::MAX - 2, &children[..2 * n], &mut pair_out[..n]);
+            for i in 0..n {
+                let mut msg = [0u8; 48];
+                msg[..12].copy_from_slice(&prefix);
+                msg[12..16].copy_from_slice(&(u32::MAX - 2).wrapping_add(i as u32).to_le_bytes());
+                msg[16..32].copy_from_slice(&children[2 * i]);
+                msg[32..48].copy_from_slice(&children[2 * i + 1]);
+                check(&pair_out[i] == &hash(&msg).as_bytes()[..16], b"pairs16 sweep mismatch\0");
+            }
+            let batch = Batch::from_blocks_with(&mut batch_blocks[..n], 36, |i, dst| {
+                for (j, b) in dst.iter_mut().enumerate() {
+                    *b = ((i * 29 + j * 5 + 1) & 0xff) as u8;
+                }
+            });
+            tree.hash_many_trunc20(&batch, &mut b36_out[..n]);
+            for i in 0..n {
+                let mut exp_in = [0u8; 36];
+                for (j, b) in exp_in.iter_mut().enumerate() {
+                    *b = ((i * 29 + j * 5 + 1) & 0xff) as u8;
+                }
+                check(&b36_out[i] == &hash(&exp_in).as_bytes()[..20], b"batch36 sweep mismatch\0");
+            }
+            tree.hash_counter_range(&tmpl, 4, u32::MAX - 2, &mut cr32_out[..n]);
+            tree.hash_counter_range_trunc16(&tmpl, 4, u32::MAX - 2, &mut cr16_out[..n]);
+            for i in 0..n {
+                let mut t = tmpl;
+                t[16..20].copy_from_slice(&(u32::MAX - 2).wrapping_add(i as u32).to_le_bytes());
+                let exp = hash(&t);
+                check(&cr32_out[i] == exp.as_bytes(), b"counter32 sweep mismatch\0");
+                check(&cr16_out[i] == &exp.as_bytes()[..16], b"counter16 sweep mismatch\0");
+            }
+        }
+        // Non-word-aligned one-block Batch length (37 B) + Keyed mode + N=20 & N=24 (full 64 B) pairs.
+        let batch37 = Batch::from_blocks_with(&mut batch_blocks[..7], 37, |i, dst| {
+            for (j, b) in dst.iter_mut().enumerate() {
+                *b = ((i * 41 + j * 7 + 3) & 0xff) as u8;
+            }
+        });
+        keyed_tree.hash_many(&batch37, &mut b37_out);
+        for i in 0..7 {
+            let mut exp_in = [0u8; 37];
+            for (j, b) in exp_in.iter_mut().enumerate() {
+                *b = ((i * 41 + j * 7 + 3) & 0xff) as u8;
+            }
+            check(&b37_out[i] == hash_with(Mode::Keyed(&keyed_key), &exp_in).as_bytes(), b"keyed batch37 mismatch\0");
+        }
+        let mut ch20 = [[0u8; 20]; 14];
+        let mut p20 = [[0u8; 20]; 7];
+        for (i, c) in ch20.iter_mut().enumerate() {
+            for (j, b) in c.iter_mut().enumerate() {
+                *b = ((i * 19 + j * 3 + 5) & 0xff) as u8;
+            }
+        }
+        keyed_tree.hash_pairs_20_trunc20(&prefix, 77, &ch20, &mut p20);
+        for i in 0..7 {
+            let mut msg = [0u8; 56];
+            msg[..12].copy_from_slice(&prefix);
+            msg[12..16].copy_from_slice(&(77u32 + i as u32).to_le_bytes());
+            msg[16..36].copy_from_slice(&ch20[2 * i]);
+            msg[36..56].copy_from_slice(&ch20[2 * i + 1]);
+            check(&p20[i] == &hash_with(Mode::Keyed(&keyed_key), &msg).as_bytes()[..20], b"keyed pairs20 mismatch\0");
+        }
+        let mut ch24 = [[0u8; 24]; 14];
+        let mut p24 = [[0u8; 24]; 7];
+        for (i, c) in ch24.iter_mut().enumerate() {
+            for (j, b) in c.iter_mut().enumerate() {
+                *b = ((i * 23 + j * 11 + 9) & 0xff) as u8;
+            }
+        }
+        tree.hash_pairs_24_trunc24(&prefix, 99, &ch24, &mut p24);
+        for i in 0..7 {
+            let mut msg = [0u8; 64];
+            msg[..12].copy_from_slice(&prefix);
+            msg[12..16].copy_from_slice(&(99u32 + i as u32).to_le_bytes());
+            msg[16..40].copy_from_slice(&ch24[2 * i]);
+            msg[40..64].copy_from_slice(&ch24[2 * i + 1]);
+            check(&p24[i] == &hash(&msg).as_bytes()[..24], b"pairs24 mismatch\0");
+        }
+        // Misaligned (+1 byte, guaranteed addr % 4 == 1 via Align4) inputs AND outputs under active
+        // CCR.UNALIGN_TRP=1 across packed, pairs, one-block Batch, and counter-range MVE paths.
+        let (unaligned_slice, _) = raw_unaligned.0[1..].as_chunks::<48>();
+        let mut raw_out = Align4([0u8; 32 * 7 + 1]);
+        let (u_out, _) = raw_out.0[1..1 + 16 * 7].as_chunks_mut::<16>();
+        check((unaligned_slice.as_ptr() as usize) & 3 == 1 && (u_out.as_ptr() as usize) & 3 == 1, b"alignment check\0");
+        tree.hash_many_trunc16(unaligned_slice, u_out);
+        for i in 0..7 {
+            check(&u_out[i] == &hash(&unaligned_slice[i]).as_bytes()[..16], b"unaligned packed48 mismatch\0");
+        }
+        let (unaligned_ch16, _) = raw_unaligned.0[1..1 + 16 * 14].as_chunks::<16>();
+        let (up_out, _) = raw_out.0[1..1 + 16 * 7].as_chunks_mut::<16>();
+        tree.hash_pairs_16_trunc16(&prefix, 5, unaligned_ch16, up_out);
+        for i in 0..7 {
+            let mut msg = [0u8; 48];
+            msg[..12].copy_from_slice(&prefix);
+            msg[12..16].copy_from_slice(&(5u32 + i as u32).to_le_bytes());
+            msg[16..32].copy_from_slice(&unaligned_ch16[2 * i]);
+            msg[32..48].copy_from_slice(&unaligned_ch16[2 * i + 1]);
+            check(&up_out[i] == &hash(&msg).as_bytes()[..16], b"unaligned pairs16 mismatch\0");
+        }
+        let (ub_out, _) = raw_out.0[1..1 + 32 * 7].as_chunks_mut::<32>();
+        keyed_tree.hash_many(&batch37, ub_out);
+        for i in 0..7 {
+            let mut exp_in = [0u8; 37];
+            for (j, b) in exp_in.iter_mut().enumerate() {
+                *b = ((i * 41 + j * 7 + 3) & 0xff) as u8;
+            }
+            check(&ub_out[i] == hash_with(Mode::Keyed(&keyed_key), &exp_in).as_bytes(), b"unaligned batch37 out mismatch\0");
+        }
+        let (uc_out, _) = raw_out.0[1..1 + 32 * 7].as_chunks_mut::<32>();
+        tree.hash_counter_range(&tmpl, 4, 17, uc_out);
+        for i in 0..7 {
+            let mut t = tmpl;
+            t[16..20].copy_from_slice(&(17u32 + i as u32).to_le_bytes());
+            check(&uc_out[i] == hash(&t).as_bytes(), b"unaligned counter32 out mismatch\0");
+        }
+
+        // Incremental `each` (`update_each` / `finalize_each` -> `hash_held`) at exact
+        // `STAGE_LEN` boundaries (`1024`, `1025`, `2048`, `4096`, `4097`, `8192`) in plain & keyed modes.
+        use blake3_servil_core::throughput::{finalize_each, update_each};
+        let buf = unsafe { &*core::ptr::addr_of!(INPUT_BUF) };
+        for &mode in &[Mode::Plain, Mode::Keyed(&keyed_key)] {
+            for &total in &[1024usize, 1025, 2048, 4096, 4097, 8192] {
+                let mut hs = [Hasher::new(mode, None), Hasher::new(mode, None)];
+                let split = total / 2;
+                update_each(&mut hs, &[(0, &buf[..split]), (1, &buf[..total])]);
+                update_each(&mut hs, &[(0, &buf[split..total])]);
+                let mut outs = [[0u8; 32]; 2];
+                finalize_each(&mut hs, &[0, 1], &mut outs);
+                let exp = hash_with(mode, &buf[..total]);
+                check(&outs[0] == exp.as_bytes() && &outs[1] == exp.as_bytes(), b"update_each STAGE_LEN mismatch\0");
+            }
+        }
+    }
+
     puts(b"  [ok] TreeHasher batch, trunc16, pairs16, chains, merkle-path, counter-range, find\n\0");
 
     // 5. Constant-time Hash::eq (ct::eq_32)

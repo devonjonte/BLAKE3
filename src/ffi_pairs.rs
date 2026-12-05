@@ -288,6 +288,11 @@ fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
         done += hash_pairs_x86::<N>(&prefix_w, start_u, children, key, root_flags, out, platform, crate::platform::wide_avx512());
     }
 
+    #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+    {
+        done += crate::cortex_m::hash_pairs_mve::<N, MSG_LEN>(&prefix_w, start_u, children, key, flags | CHUNK_START | CHUNK_END | ROOT, out);
+    }
+
     let rem = out.len() - done;
     if rem == 0 {
         return;
@@ -298,7 +303,9 @@ fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
     let tail_platform = platform;
     #[cfg(target_arch = "x86_64")]
     let serial_limit = if matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) { 2 } else { 1 };
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "arm")]
+    let serial_limit = usize::MAX;
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "arm")))]
     let serial_limit = 1usize;
     if rem <= serial_limit {
         for idx in done..out.len() {

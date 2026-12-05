@@ -326,6 +326,238 @@ fn compress_in_place_asm(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u
 }
 
 #[cfg(blake3_cortex_m_mve)]
+#[inline]
+unsafe fn read_le_u32_unalign(ptr: *const u8) -> u32 {
+    if (ptr as usize) & 3 == 0 {
+        // Sound: caller guarantees `ptr` is valid for 4 readable bytes and
+        // we just verified 4-byte alignment (little-endian enforced above).
+        unsafe { ptr.cast::<u32>().read() }
+    } else {
+        // Sound: caller guarantees `ptr` is valid for 4 readable bytes; volatile
+        // byte loads prevent LLVM from coalescing into an unaligned `ldr` that
+        // faults under `CCR.UNALIGN_TRP = 1`.
+        let (b0, b1, b2, b3) = unsafe { (ptr.read_volatile(), ptr.add(1).read_volatile(), ptr.add(2).read_volatile(), ptr.add(3).read_volatile()) };
+        u32::from_le_bytes([b0, b1, b2, b3])
+    }
+}
+
+#[cfg(blake3_cortex_m_mve)]
+#[inline]
+unsafe fn write_le_u32_unalign(ptr: *mut u8, word: u32) {
+    if (ptr as usize) & 3 == 0 {
+        // Sound: caller guarantees `ptr` is valid for 4 writable bytes and
+        // we just verified 4-byte alignment (little-endian enforced above).
+        unsafe { ptr.cast::<u32>().write(word) };
+    } else {
+        let [b0, b1, b2, b3] = word.to_le_bytes();
+        // Sound: caller guarantees `ptr` is valid for 4 writable bytes; volatile
+        // byte stores prevent LLVM from coalescing into an unaligned `str` that
+        // faults under `CCR.UNALIGN_TRP = 1`.
+        unsafe {
+            ptr.write_volatile(b0);
+            ptr.add(1).write_volatile(b1);
+            ptr.add(2).write_volatile(b2);
+            ptr.add(3).write_volatile(b3);
+        }
+    }
+}
+
+/// Run the Z3-proved 4-lane Helium MVE kernel once on four pre-transposed
+/// single-block messages (`msg4[word][lane]`, trailing words zero) with shared
+/// `key`, `block_len`, counter 0, and `root_flags`, returning `cv4[word][lane]`.
+#[cfg(blake3_cortex_m_mve)]
+#[inline]
+fn compress4_short_mve(msg4: &[[u32; 4]; 16], block_len: u32, key: &CVWords, root_flags: u8) -> [[u32; 4]; 8] {
+    let mut cv4 = [[0u32; 4]; 8];
+    for w in 0..8 {
+        cv4[w] = [key[w]; 4];
+    }
+    let meta4 = [[0u32; 4], [0u32; 4], [block_len; 4], [u32::from(root_flags); 4]];
+    // Sound: `cv4` is 32 writable 4-byte-aligned u32 words (128 B), `msg4` is
+    // 64 readable 4-byte-aligned u32 words (256 B), and `meta4` is 16 readable
+    // 4-byte-aligned u32 words (64 B). `blake3_servil_compress4_mve` is Z3-proved
+    // against BLAKE3's Lean spec by `prove_thumb.py` and preserves r4..r11, q4..q7, sp.
+    unsafe {
+        asm::blake3_servil_compress4_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
+    }
+    cv4
+}
+
+/// Hash adjacent `N`-byte child pairs (`N` in `{16, 20, 24}`, `MSG_LEN` in
+/// `{48, 56, 64}`) in 4-lane Helium MVE quads (+ 3-pair padded tail) using the
+/// already-proved `blake3_servil_compress4_mve` kernel. Returns the number of
+/// completed pairs (`out.len() - done <= 2`).
+#[cfg(blake3_cortex_m_mve)]
+pub(crate) fn hash_pairs_mve<const N: usize, const MSG_LEN: usize>(
+    prefix_w: &[u32; 3],
+    start_u: u32,
+    children: &[[u8; N]],
+    key: &CVWords,
+    root_flags: u8,
+    out: &mut [[u8; N]],
+) -> usize {
+    const { assert!(N % 4 == 0 && N <= OUT_LEN && MSG_LEN == 16 + 2 * N && MSG_LEN <= BLOCK_LEN) };
+    let n_words = N / 4;
+    let mut msg4 = [[0u32; 4]; 16];
+    for w in 0..3 {
+        msg4[w] = [prefix_w[w]; 4];
+    }
+    let mut done = 0usize;
+    let msg_len_u32 = u32::try_from(MSG_LEN).expect("MSG_LEN fits in u32");
+    if out.len() >= 3 {
+        crate::ran_kernel(hash_pairs_mve::<N, MSG_LEN> as *const ());
+    }
+    while out.len() - done >= 3 {
+        let take = (out.len() - done).min(4);
+        let idxs = [done, done + 1, done + 2, if take == 4 { done + 3 } else { done + 2 }];
+        for lane in 0..4 {
+            let idx = idxs[lane];
+            msg4[3][lane] = start_u.wrapping_add(u32::try_from(idx).expect("idx fits in u32"));
+            let left = children[2 * idx].as_ptr();
+            let right = children[2 * idx + 1].as_ptr();
+            for w in 0..n_words {
+                // Sound: `w * 4 + 4 <= N`, so both pointers are in-bounds of `[u8; N]`.
+                msg4[4 + w][lane] = unsafe { read_le_u32_unalign(left.add(w * 4)) };
+                msg4[4 + n_words + w][lane] = unsafe { read_le_u32_unalign(right.add(w * 4)) };
+            }
+        }
+        let cv4 = compress4_short_mve(&msg4, msg_len_u32, key, root_flags);
+        for lane in 0..take {
+            let dst = out[done + lane].as_mut_ptr();
+            for w in 0..n_words {
+                // Sound: `w * 4 + 4 <= N`, so `dst.add(w * 4)` is in-bounds of `[u8; N]`.
+                unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
+            }
+        }
+        done += take;
+    }
+    done
+}
+
+/// Hash contiguous packed messages (`len` in `{16, 32, 48, 56}`, `OUT` in
+/// `{16, 20, 24, 32}`) in 4-lane Helium MVE quads (+ 3-message padded tail).
+#[cfg(blake3_cortex_m_mve)]
+pub(crate) fn hash_packed_mve<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT]]) -> usize {
+    if OUT > OUT_LEN || OUT % 4 != 0 || len == 0 || len % 4 != 0 || len > BLOCK_LEN {
+        return 0;
+    }
+    let in_words = len / 4;
+    let out_words = OUT / 4;
+    let len_u32 = u32::try_from(len).expect("packed len <= 64");
+    let mut msg4 = [[0u32; 4]; 16];
+    let mut done = 0usize;
+    if outputs.len() >= 3 {
+        crate::ran_kernel(hash_packed_mve::<OUT> as *const ());
+    }
+    while outputs.len() - done >= 3 {
+        let take = (outputs.len() - done).min(4);
+        let idxs = [done, done + 1, done + 2, if take == 4 { done + 3 } else { done + 2 }];
+        for lane in 0..4 {
+            let msg = &input[idxs[lane] * len..][..len];
+            let base = msg.as_ptr();
+            for w in 0..in_words {
+                // Sound: `msg` has verified length `len` and `w * 4 + 4 <= len`.
+                msg4[w][lane] = unsafe { read_le_u32_unalign(base.add(w * 4)) };
+            }
+        }
+        let cv4 = compress4_short_mve(&msg4, len_u32, key, root_flags);
+        for lane in 0..take {
+            let dst = outputs[done + lane].as_mut_ptr();
+            for w in 0..out_words {
+                // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
+                unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
+            }
+        }
+        done += take;
+    }
+    done
+}
+
+/// Hash single-block (`1..=64 B`) 64-byte slots (`Batch`) in 4-lane Helium MVE
+/// quads (+ 3-message padded tail), accelerating `36 B`/`40 B` `FORS_LEAF` and
+/// general short `hash_many` batches on Cortex-M55/M85.
+#[cfg(blake3_cortex_m_mve)]
+pub(crate) fn hash_one_block_mve(messages: &[u8], outputs: &mut [[u8; OUT_LEN]], last_len: usize, key: &CVWords, flags: u8) -> usize {
+    if last_len == 0 || last_len > BLOCK_LEN {
+        return 0;
+    }
+    let words = last_len.div_ceil(4);
+    let tail_rem = last_len % 4;
+    let tail_mask = if tail_rem == 0 { u32::MAX } else { (1u32 << (tail_rem * 8)) - 1 };
+    let last_len_u32 = u32::try_from(last_len).expect("one-block len <= 64");
+    let root_flags = flags | crate::CHUNK_START | crate::CHUNK_END | crate::ROOT;
+    let mut msg4 = [[0u32; 4]; 16];
+    let mut done = 0usize;
+    if outputs.len() >= 3 {
+        crate::ran_kernel(hash_one_block_mve as *const ());
+    }
+    while outputs.len() - done >= 3 {
+        let take = (outputs.len() - done).min(4);
+        let idxs = [done, done + 1, done + 2, if take == 4 { done + 3 } else { done + 2 }];
+        for lane in 0..4 {
+            let slot = &messages[idxs[lane] * BLOCK_LEN..][..BLOCK_LEN];
+            let base = slot.as_ptr();
+            for w in 0..words {
+                // Sound: `slot` has verified length `BLOCK_LEN` and `w * 4 + 4 <= BLOCK_LEN`.
+                msg4[w][lane] = unsafe { read_le_u32_unalign(base.add(w * 4)) };
+            }
+            msg4[words - 1][lane] &= tail_mask;
+        }
+        let cv4 = compress4_short_mve(&msg4, last_len_u32, key, root_flags);
+        for lane in 0..take {
+            let dst = outputs[done + lane].as_mut_ptr();
+            for w in 0..8 {
+                // Sound: `w * 4 + 4 <= OUT_LEN`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT_LEN]`.
+                unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
+            }
+        }
+        done += take;
+    }
+    done
+}
+
+/// Hash a single-block counter range (`4..=64 B` template, `OUT` in `{16, 32}`)
+/// in 4-lane Helium MVE quads (+ 3-counter padded tail), broadcasting the
+/// template once outside the loop.
+#[cfg(blake3_cortex_m_mve)]
+pub(crate) fn hash_counter_groups_mve<const OUT: usize>(
+    tmpl_words: &[u32; 16],
+    blen_u8: u8,
+    counter_word: usize,
+    start: u32,
+    key: &CVWords,
+    root_flags: u8,
+    out: &mut [[u8; OUT]],
+) -> usize {
+    const { assert!(OUT <= OUT_LEN && OUT % 4 == 0) };
+    assert!(counter_word < 16 && 4 * counter_word + 4 <= usize::from(blen_u8), "counter_word out of range");
+    let out_words = OUT / 4;
+    let mut msg4 = [[0u32; 4]; 16];
+    for w in 0..16 {
+        msg4[w] = [tmpl_words[w]; 4];
+    }
+    let mut done = 0usize;
+    if out.len() >= 3 {
+        crate::ran_kernel(hash_counter_groups_mve::<OUT> as *const ());
+    }
+    while out.len() - done >= 3 {
+        let take = (out.len() - done).min(4);
+        let base_u = start.wrapping_add(u32::try_from(done).expect("done fits in u32"));
+        msg4[counter_word] = [base_u, base_u.wrapping_add(1), base_u.wrapping_add(2), base_u.wrapping_add(if take == 4 { 3 } else { 2 })];
+        let cv4 = compress4_short_mve(&msg4, u32::from(blen_u8), key, root_flags);
+        for lane in 0..take {
+            let dst = out[done + lane].as_mut_ptr();
+            for w in 0..out_words {
+                // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
+                unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
+            }
+        }
+        done += take;
+    }
+    done
+}
+
+#[cfg(blake3_cortex_m_mve)]
 fn hash4_mve<const N: usize>(
     inputs: [&[u8; N]; 4],
     key: &CVWords,
@@ -357,12 +589,15 @@ fn hash4_mve<const N: usize>(
         let base = j * BLOCK_LEN;
         for w in 0..16 {
             let off = base + w * 4;
-            msg4[w] = [
-                u32::from_le_bytes([inputs[0][off], inputs[0][off + 1], inputs[0][off + 2], inputs[0][off + 3]]),
-                u32::from_le_bytes([inputs[1][off], inputs[1][off + 1], inputs[1][off + 2], inputs[1][off + 3]]),
-                u32::from_le_bytes([inputs[2][off], inputs[2][off + 1], inputs[2][off + 2], inputs[2][off + 3]]),
-                u32::from_le_bytes([inputs[3][off], inputs[3][off + 1], inputs[3][off + 2], inputs[3][off + 3]]),
-            ];
+            // Sound: `off + 4 <= N` for every block `j < N / BLOCK_LEN` and word `w < 16`.
+            msg4[w] = unsafe {
+                [
+                    read_le_u32_unalign(inputs[0].as_ptr().add(off)),
+                    read_le_u32_unalign(inputs[1].as_ptr().add(off)),
+                    read_le_u32_unalign(inputs[2].as_ptr().add(off)),
+                    read_le_u32_unalign(inputs[3].as_ptr().add(off)),
+                ]
+            };
         }
         let mut block_flags = flags;
         if j == 0 {
@@ -384,8 +619,10 @@ fn hash4_mve<const N: usize>(
 
     for lane in 0..4 {
         let dest = &mut out[lane * OUT_LEN..(lane + 1) * OUT_LEN];
+        let ptr = dest.as_mut_ptr();
         for w in 0..8 {
-            dest[w * 4..w * 4 + 4].copy_from_slice(&cv4[w][lane].to_le_bytes());
+            // Sound: `dest` has verified length `OUT_LEN` and `w * 4 + 4 <= OUT_LEN`.
+            unsafe { write_le_u32_unalign(ptr.add(w * 4), cv4[w][lane]) };
         }
     }
 }

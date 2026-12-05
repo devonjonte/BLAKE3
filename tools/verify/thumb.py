@@ -635,15 +635,20 @@ def assemble(src_path, mcpu="cortex-m33"):
     return obj
 
 
-def symbols(obj):
+def symbols_with_sections(obj):
     out = subprocess.check_output([_objdump(), "-t", obj], text=True)
     syms = {}
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 5 and re.fullmatch(r"[0-9a-fA-F]+", parts[0]):
             # Clear Thumb bit 0 when present so addresses match disassembly offsets.
-            syms[parts[-1]] = int(parts[0], 16) & ~1
+            # llvm-objdump -t prints: <addr> <flags...> <section> <size> <name>
+            syms[parts[-1]] = (int(parts[0], 16) & ~1, parts[-3])
     return syms
+
+
+def symbols(obj):
+    return {name: addr for name, (addr, _sec) in symbols_with_sections(obj).items()}
 
 
 def parse_disassembly(text, entry, stop):
@@ -680,9 +685,9 @@ def parse_disassembly(text, entry, stop):
     return code
 
 
-def parse_relocations(text, entry, stop, section=".text"):
-    """Reject any relocation record in `section` (e.g. `.text`) whose 4-byte
-    patch site `[addr, addr + 4)` intersects `[entry, stop)`."""
+def parse_relocations(text, entry, stop, section):
+    """Reject any relocation record in `section` whose 4-byte patch site
+    `[addr, addr + 4)` intersects `[entry, stop)`."""
     cur_sec = None
     for line in text.splitlines():
         sec_m = re.match(r"^\s*RELOCATION RECORDS FOR \[([^\]]+)\]:", line)
@@ -699,8 +704,19 @@ def parse_relocations(text, entry, stop, section=".text"):
             raise Unproved(f"unlinked relocation {m.group(2)} in {section} at {addr:#x} intersecting [{entry:#x}, {stop:#x})")
 
 
-def disassemble(obj, entry, stop, mcpu="cortex-m33"):
+def _has_section(obj, section):
+    headers = subprocess.check_output([_objdump(), "--section-headers", obj], text=True)
+    for line in headers.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == section:
+            return True
+    return False
+
+
+def disassemble(obj, entry, stop, *, section, mcpu="cortex-m33"):
+    if not _has_section(obj, section):
+        raise Unproved(f"section {section!r} not found in {obj}")
     reloc_out = subprocess.check_output([_objdump(), "-r", obj], text=True)
-    parse_relocations(reloc_out, entry, stop)
-    out = subprocess.check_output([_objdump(), "-d", f"--mcpu={mcpu}", obj], text=True)
+    parse_relocations(reloc_out, entry, stop, section=section)
+    out = subprocess.check_output([_objdump(), "-d", f"--section={section}", f"--mcpu={mcpu}", obj], text=True)
     return parse_disassembly(out, entry, stop)

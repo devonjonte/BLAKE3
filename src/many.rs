@@ -187,19 +187,24 @@ fn hash_packed_expand_trunc<const OUT: usize>(input: &[u8], len: usize, key: &CV
 }
 
 #[inline]
-fn packed_rem_serial(platform: Platform) -> bool {
+fn packed_rem_serial_limit(platform: Platform) -> usize {
     #[cfg(target_arch = "x86_64")]
     {
-        matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. })
+        if matches!(platform, Platform::AVX512 { .. } | Platform::AVX2 { .. }) { 2 } else { 0 }
     }
     #[cfg(target_arch = "aarch64")]
     {
-        matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. })
+        if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) { 2 } else { 0 }
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
     {
         let _ = platform;
-        false
+        usize::MAX
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
+    {
+        let _ = platform;
+        0
     }
 }
 
@@ -229,7 +234,7 @@ pub(crate) fn hash_many_trunc_on<const OUT: usize>(
         let done = crate::ffi_packed::hash_packed_groups::<OUT>(input, len, key, flags, outputs, platform);
         let rem = outputs.len() - done;
         if rem > 0 {
-            if rem <= 2 && packed_rem_serial(platform) {
+            if rem <= packed_rem_serial_limit(platform) {
                 for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
                     let h = crate::hash_serial_on(msg, key, flags, platform);
                     dst.copy_from_slice(&h.as_bytes()[..OUT]);
@@ -247,9 +252,10 @@ pub(crate) fn hash_many_trunc_on<const OUT: usize>(
         outputs.fill(trunc);
         return;
     }
-    let mut full = [[0u8; OUT_LEN]; TABLE];
+    const TRUNC_TILE: usize = if cfg!(target_arch = "arm") { 16 } else { TABLE };
+    let mut full = [[0u8; OUT_LEN]; TRUNC_TILE];
     let mut offset = 0usize;
-    for digests in outputs.chunks_mut(TABLE) {
+    for digests in outputs.chunks_mut(TRUNC_TILE) {
         let n = digests.len();
         let bytes = n * slot;
         hash_many_on(&input[offset..offset + bytes], len, slot, key, flags, &mut full[..n], platform);
@@ -348,7 +354,7 @@ fn hash_packed(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut
     if rem == 0 {
         return;
     }
-    if rem <= 2 && packed_rem_serial(platform) {
+    if rem <= packed_rem_serial_limit(platform) {
         for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
             *dst = *crate::hash_serial_on(msg, key, flags, platform).as_bytes();
         }
@@ -843,7 +849,9 @@ fn hash_run_short(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8;
     // trailing 1..=3 messages, and every other platform, run as before.
     #[cfg(target_arch = "x86_64")]
     let done = crate::ffi_output::one_block_groups(messages, outputs, last_len, key, flags, platform);
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
+    let done = crate::cortex_m::hash_one_block_mve(messages, outputs, last_len, key, flags);
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "arm", blake3_cortex_m_mve))))]
     let done = 0;
     let (messages, outputs) = (&messages[done * BLOCK_LEN..], &mut outputs[done..]);
     #[cfg(target_arch = "aarch64")]
