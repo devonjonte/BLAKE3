@@ -161,17 +161,21 @@ fn x86_packed_tail<const N: usize, const OUT: usize, const W: usize>(
     const { assert!(W == 8 || W == 16, "x86 packed tail width is 8 or 16") };
     assert!((X86_PACKED_PAD_MIN..W).contains(&outputs.len()), "x86 packed tail count must be in {X86_PACKED_PAD_MIN}..{W}");
     assert_eq!(input.len(), outputs.len() * N, "x86 packed tail input size mismatch");
-    let mut pad_in = [[0u8; N]; W];
-    pad_in.as_flattened_mut()[..input.len()].copy_from_slice(input);
-    let mut pad_out = [[0u8; OUT]; W];
+    let mut pad_in = core::mem::MaybeUninit::<[[u8; N]; W]>::uninit();
+    let pad_in_ptr = pad_in.as_mut_ptr().cast::<u8>();
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; OUT]; W]>::uninit();
     crate::ran_kernel(kernel as *const ());
-    // Sound: caller verified AVX-512 (W == 16) or AVX2 (W == 8), `kernel`
-    // matches `(N, W)`, `pad_in` holds `W * N` initialized readable bytes, and
-    // `pad_out` holds `W` writable `OUT`-byte slots (matching mode bits in `root_flags`).
+    // Sound: caller verified AVX-512 (W == 16) or AVX2 (W == 8) and `kernel` matches `(N, W)`.
+    // `input.len() == outputs.len() * N < W * N`, so copying `input` and zeroing the remaining
+    // `(W - outputs.len()) * N` bytes initializes all `W * N` readable bytes of `pad_in`;
+    // `kernel` writes all `W` `OUT`-byte digests to `pad_out`, of which the first `outputs.len()`
+    // are copied to `outputs`.
     unsafe {
-        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast());
+        core::ptr::copy_nonoverlapping(input.as_ptr(), pad_in_ptr, input.len());
+        core::ptr::write_bytes(pad_in_ptr.add(input.len()), 0, W * N - input.len());
+        kernel(pad_in_ptr, 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast());
+        core::ptr::copy_nonoverlapping(pad_out.as_ptr().cast::<[u8; OUT]>(), outputs.as_mut_ptr(), outputs.len());
     }
-    outputs.copy_from_slice(&pad_out[..outputs.len()]);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -182,16 +186,18 @@ fn neon_packed_tail<const N: usize, const OUT: usize>(input: &[u8], key: &CVWord
     assert!((NEON_PACKED_PAD_MIN..11).contains(&outputs.len()), "NEON packed tail count must be in {NEON_PACKED_PAD_MIN}..11");
     assert_eq!(input.len(), outputs.len() * N, "NEON packed tail input size mismatch");
     let kernel = neon_packed_kernel(N);
-    let mut pad_in = [[0u8; N]; 11];
-    pad_in.as_flattened_mut()[..input.len()].copy_from_slice(input);
-    let mut pad_out = [[0u8; OUT]; 11];
-    // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `kernel`
-    // matches `N`, so `pad_in` holds `11 * N` initialized readable bytes and
-    // `pad_out` holds 11 writable `OUT`-byte slots (matching mode bits in `root_flags`).
+    let mut pad_in = core::mem::MaybeUninit::<[[u8; N]; 11]>::uninit();
+    let pad_in_ptr = pad_in.as_mut_ptr().cast::<u8>();
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; OUT]; 11]>::uninit();
+    // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `kernel` matches `N`.
+    // Copying `input` and zeroing the remaining `(11 - outputs.len()) * N` bytes initializes all
+    // `11 * N` bytes of `pad_in`; `kernel` writes all 11 `OUT`-byte digests to `pad_out`.
     unsafe {
-        call_neon_packed(kernel, pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast());
+        core::ptr::copy_nonoverlapping(input.as_ptr(), pad_in_ptr, input.len());
+        core::ptr::write_bytes(pad_in_ptr.add(input.len()), 0, 11 * N - input.len());
+        call_neon_packed(kernel, pad_in_ptr, 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast());
+        core::ptr::copy_nonoverlapping(pad_out.as_ptr().cast::<[u8; OUT]>(), outputs.as_mut_ptr(), outputs.len());
     }
-    outputs.copy_from_slice(&pad_out[..outputs.len()]);
 }
 
 /// Hash full SIMD groups (and padded or overlapping small-batch remainders on

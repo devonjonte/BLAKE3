@@ -80,17 +80,19 @@ fn x86_pairs_tail<const N: usize, const W: usize>(
     const { assert!(W == 8 || W == 16, "x86 pairs tail width is 8 or 16") };
     assert!((X86_PAIRS_PAD_MIN_WIDE..W).contains(&out.len()), "x86 pairs tail count must be in {X86_PAIRS_PAD_MIN_WIDE}..{W}");
     assert_eq!(children.len(), out.len() * 2, "x86 pairs tail children count mismatch");
-    let mut pad_in = [[0u8; N]; 32];
-    pad_in[..children.len()].copy_from_slice(children);
-    let mut pad_out = [[0u8; N]; W];
+    let mut pad_in = core::mem::MaybeUninit::<[[u8; N]; 32]>::uninit();
+    let pad_in_ptr = pad_in.as_mut_ptr().cast::<[u8; N]>();
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; N]; W]>::uninit();
     crate::ran_kernel(kernel as *const ());
-    // Sound: caller verified AVX-512 (W == 16) or AVX2 (W == 8); `pad_in`
-    // holds at least `2 * W` initialized `N`-byte items and `pad_out` holds
-    // `W` writable `N`-byte slots matching `kernel`.
+    // Sound: caller verified AVX-512 (W == 16) or AVX2 (W == 8); `children.len() == 2 * out.len() < 2 * W <= 32`,
+    // so copying `children` and zeroing the remaining `2 * W - children.len()` slots initializes all `2 * W`
+    // `N`-byte items read by `kernel`, and `kernel` writes all `W` `N`-byte digests to `pad_out`.
     unsafe {
-        kernel(pad_in.as_ptr().cast(), 1, prefix_w.as_ptr(), start_and_flags_u64(start_u, root_flags), key.as_ptr(), pad_out.as_mut_ptr().cast());
+        core::ptr::copy_nonoverlapping(children.as_ptr(), pad_in_ptr, children.len());
+        core::ptr::write_bytes(pad_in_ptr.add(children.len()), 0, 2 * W - children.len());
+        kernel(pad_in_ptr.cast(), 1, prefix_w.as_ptr(), start_and_flags_u64(start_u, root_flags), key.as_ptr(), pad_out.as_mut_ptr().cast());
+        core::ptr::copy_nonoverlapping(pad_out.as_ptr().cast::<[u8; N]>(), out.as_mut_ptr(), out.len());
     }
-    out.copy_from_slice(&pad_out[..out.len()]);
 }
 
 #[inline]
@@ -122,17 +124,19 @@ fn neon_pairs_tail<const N: usize>(prefix_w: &[u32; 3], start_u: u32, children: 
     assert!((NEON_PAIRS_PAD_MIN..11).contains(&out.len()), "NEON pairs tail count must be in {NEON_PAIRS_PAD_MIN}..11");
     assert_eq!(children.len(), out.len() * 2, "NEON pairs tail children count mismatch");
     let kernel = neon_pairs_kernel::<N>();
-    let mut pad_in = [[0u8; N]; 22];
-    pad_in[..children.len()].copy_from_slice(children);
-    let mut pad_out = [[0u8; N]; 11];
-    // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `pad_in`
-    // holds 22 initialized `N`-byte items and `pad_out` holds 11 writable
-    // `N`-byte slots matching `kernel`.
+    let mut pad_in = core::mem::MaybeUninit::<[[u8; N]; 22]>::uninit();
+    let pad_in_ptr = pad_in.as_mut_ptr().cast::<[u8; N]>();
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; N]; 11]>::uninit();
+    // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; copying `children`
+    // (`2 * out.len() < 22`) and zeroing the remaining `22 - children.len()` slots initializes
+    // all 22 `N`-byte items read by `kernel`, and `kernel` writes all 11 `N`-byte digests.
     unsafe {
-        kernel(pad_in.as_ptr().cast(), 1, prefix_w.as_ptr(), start_and_flags_u64(start_u, root_flags), key.as_ptr(), pad_out.as_mut_ptr().cast());
+        core::ptr::copy_nonoverlapping(children.as_ptr(), pad_in_ptr, children.len());
+        core::ptr::write_bytes(pad_in_ptr.add(children.len()), 0, 22 - children.len());
+        kernel(pad_in_ptr.cast(), 1, prefix_w.as_ptr(), start_and_flags_u64(start_u, root_flags), key.as_ptr(), pad_out.as_mut_ptr().cast());
+        core::ptr::copy_nonoverlapping(pad_out.as_ptr().cast::<[u8; N]>(), out.as_mut_ptr(), out.len());
     }
     crate::ran_kernel(kernel as *const ());
-    out.copy_from_slice(&pad_out[..out.len()]);
 }
 
 /// Hash `out.len()` adjacent 16-byte child pairs on `platform` with prefix
