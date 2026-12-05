@@ -1100,16 +1100,22 @@ mod tests {
                 }
             }
         }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let entry = |tbl: &[(&str, *const ())], name: &str| -> usize {
+            tbl.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("missing kernel entry {name}")).1 as usize
+        };
         #[cfg(target_arch = "x86_64")]
         {
             let init = make_init_n::<40>(32);
             let mut out = [[0u8; 24]; 32];
-            let avx2 = entries_avx2()[4].1 as usize;
-            let avx2_varlen = entries_avx2()[5].1 as usize;
-            let avx512_x32 = entries_avx512()[8].1 as usize;
-            let avx512 = entries_avx512()[9].1 as usize;
-            let avx512_varlen = entries_avx512()[10].1 as usize;
-            let avx512_x32_varlen = entries_avx512()[11].1 as usize;
+            let avx2_tbl = entries_avx2();
+            let avx512_tbl = entries_avx512();
+            let avx2 = entry(&avx2_tbl, "avx2_chain40_trunc24");
+            let avx2_varlen = entry(&avx2_tbl, "avx2_chain40_varlen_trunc24");
+            let avx512_x32 = entry(&avx512_tbl, "avx512_chain40_x32_trunc24");
+            let avx512 = entry(&avx512_tbl, "avx512_chain40_trunc24");
+            let avx512_varlen = entry(&avx512_tbl, "avx512_chain40_varlen_trunc24");
+            let avx512_x32_varlen = entry(&avx512_tbl, "avx512_chain40_x32_varlen_trunc24");
             if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
                 let want_varlen = if matches!(platform, Platform::AVX512 { .. }) { avx512_varlen } else { avx2_varlen };
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
@@ -1145,10 +1151,12 @@ mod tests {
         {
             let init = make_init_n::<40>(24);
             let mut out = [[0u8; 24]; 24];
-            let neon = entries_neon()[4].1 as usize;
-            let neon_varlen = entries_neon()[5].1 as usize;
-            let sme2 = entries_sme2()[4].1 as usize;
-            let sme2_varlen = entries_sme2()[5].1 as usize;
+            let neon_tbl = entries_neon();
+            let sme2_tbl = entries_sme2();
+            let neon = entry(&neon_tbl, "neon_p11_chain40_trunc24");
+            let neon_varlen = entry(&neon_tbl, "neon_p11_chain40_varlen_trunc24");
+            let sme2 = entry(&sme2_tbl, "sme2_chain40_trunc24");
+            let sme2_varlen = entry(&sme2_tbl, "sme2_chain40_varlen_trunc24");
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             hash_chains_40_trunc24_on(&init[..11], 2, &crate::IV, 0, &mut out[..11], platform);
             assert!(crate::RAN_ENTRIES.with(|r| r.borrow().contains(&neon)), "11 chain40 must run NEON p11");

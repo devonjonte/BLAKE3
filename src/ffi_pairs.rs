@@ -569,16 +569,25 @@ mod ffi_x86 {
 
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) unsafe fn call_sme2_pairs(children: *const u8, prefix: *const u32, key: *const u32, start_and_flags: u64, out: *mut u8, groups: u64) -> u64 {
+    // Sound: caller verified SME2 support and provided valid buffers covering
+    // `16 * groups` 32-byte child pairs, 4 `u32` prefix words, 8 `u32` key words,
+    // and `16 * groups` 16-byte outputs.
     unsafe { ffi_sme2::blake3_servil_sme2_pairs16_trunc16(children, prefix, key, start_and_flags, out, groups) }
 }
 
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) unsafe fn call_sme2_pairs20(children: *const u8, prefix: *const u32, key: *const u32, start_and_flags: u64, out: *mut u8, groups: u64) -> u64 {
+    // Sound: caller verified SME2 support and provided valid buffers covering
+    // `16 * groups` 40-byte child pairs, 4 `u32` prefix words, 8 `u32` key words,
+    // and `16 * groups` 20-byte outputs.
     unsafe { ffi_sme2::blake3_servil_sme2_pairs20_trunc20(children, prefix, key, start_and_flags, out, groups) }
 }
 
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) unsafe fn call_sme2_pairs24(children: *const u8, prefix: *const u32, key: *const u32, start_and_flags: u64, out: *mut u8, groups: u64) -> u64 {
+    // Sound: caller verified SME2 support and provided valid buffers covering
+    // `16 * groups` 48-byte child pairs, 4 `u32` prefix words, 8 `u32` key words,
+    // and `16 * groups` 24-byte outputs.
     unsafe { ffi_sme2::blake3_servil_sme2_pairs24_trunc24(children, prefix, key, start_and_flags, out, groups) }
 }
 

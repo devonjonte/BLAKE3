@@ -165,15 +165,15 @@ The throughput API, for power users.
 - `fn hash_chains_32_trunc16(mode: Mode<'_>, init: &[[u8; 32]], steps: u32, out: &mut [[u8; 16]])`  
   Evaluate `init.len()` independent 32-byte iterated hash chains in `mode`, advancing each chain by `steps` iterations and writing its final 16-byte state to `out[i]` (#584).
 - `fn hash_chains_varlen_32_trunc16(mode: Mode<'_>, init: &[[u8; 32]], steps: &[u32], out: &mut [[u8; 16]])`  
-  Variable-step counterpart to `hash_chains_32_trunc16` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 16-byte state to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero heap allocation; #584).
+  Variable-step counterpart to `hash_chains_32_trunc16` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 16-byte state to `out[i]` (uses bounded stack waves of at most 128 nonzero chains — 64 on Cortex-M MVE — with zero heap allocation; #584).
 - `fn hash_chains_36_trunc20(mode: Mode<'_>, init: &[[u8; 36]], steps: u32, out: &mut [[u8; 20]])`  
   Evaluate `init.len()` independent 36-byte iterated hash chains in `mode`, advancing each chain by `steps` iterations and writing its final 20-byte state to `out[i]`.
 - `fn hash_chains_varlen_36_trunc20(mode: Mode<'_>, init: &[[u8; 36]], steps: &[u32], out: &mut [[u8; 20]])`  
-  Variable-step counterpart to `hash_chains_36_trunc20` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 20-byte state to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero heap allocation).
+  Variable-step counterpart to `hash_chains_36_trunc20` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 20-byte state to `out[i]` (uses bounded stack waves of at most 128 nonzero chains — 64 on Cortex-M MVE — with zero heap allocation).
 - `fn hash_chains_40_trunc24(mode: Mode<'_>, init: &[[u8; 40]], steps: u32, out: &mut [[u8; 24]])`  
   Evaluate `init.len()` independent 40-byte iterated hash chains in `mode`, advancing each chain by `steps` iterations and writing its final 24-byte state to `out[i]`.
 - `fn hash_chains_varlen_40_trunc24(mode: Mode<'_>, init: &[[u8; 40]], steps: &[u32], out: &mut [[u8; 24]])`  
-  Variable-step counterpart to `hash_chains_40_trunc24` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 24-byte state to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero heap allocation).
+  Variable-step counterpart to `hash_chains_40_trunc24` that advances chain `i` by `steps[i]` iterations in `mode` and writes its final 24-byte state to `out[i]` (uses bounded stack waves of at most 128 nonzero chains — 64 on Cortex-M MVE — with zero heap allocation).
 - `fn context_key(context: &str) -> ContextKey`  
   Hash a key-derivation context string and return a `ContextKey`.
 - `const fn level_of(len: u64) -> u32`  

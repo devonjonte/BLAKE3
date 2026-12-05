@@ -575,14 +575,14 @@ fn hash_chains_32_trunc16_checked(init: &[[u8; 32]], steps: u32, key: &crate::CV
 
 /// Variable-step counterpart to [`hash_chains_32_trunc16`] that advances chain
 /// `i` by `steps[i]` iterations in `mode` and writes its final 16-byte state
-/// to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero
-/// heap allocation; #584).
+/// to `out[i]` (uses bounded stack waves of at most 128 nonzero chains — 64 on
+/// Cortex-M MVE — with zero heap allocation; #584).
 ///
 /// Internally schedules a longest-processing-time-first (LPT) continuous
 /// lane-refilling work queue over fused multi-step SIMD bursts at the
 /// platform's native width, keeping SIMD lanes busy across heterogeneous
 /// verification chains without exposing ISA lane widths to callers. Processes
-/// nonzero chains in stack waves of up to 128 chains with zero heap allocation.
+/// nonzero chains in bounded stack waves with zero heap allocation.
 /// Work depends only on `init.len()` and `steps`, never on keys or chain values.
 ///
 /// Panics if `init.len() != steps.len()` or `init.len() != out.len()`.
@@ -643,8 +643,8 @@ fn hash_chains_36_trunc20_checked(init: &[[u8; 36]], steps: u32, key: &crate::CV
 
 /// Variable-step counterpart to [`hash_chains_36_trunc20`] that advances chain
 /// `i` by `steps[i]` iterations in `mode` and writes its final 20-byte state
-/// to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero
-/// heap allocation).
+/// to `out[i]` (uses bounded stack waves of at most 128 nonzero chains — 64 on
+/// Cortex-M MVE — with zero heap allocation).
 ///
 /// Panics if `init.len() != steps.len()` or `init.len() != out.len()`.
 #[inline(always)]
@@ -704,8 +704,8 @@ fn hash_chains_40_trunc24_checked(init: &[[u8; 40]], steps: u32, key: &crate::CV
 
 /// Variable-step counterpart to [`hash_chains_40_trunc24`] that advances chain
 /// `i` by `steps[i]` iterations in `mode` and writes its final 24-byte state
-/// to `out[i]` (uses bounded stack waves of up to 128 nonzero chains with zero
-/// heap allocation).
+/// to `out[i]` (uses bounded stack waves of at most 128 nonzero chains — 64 on
+/// Cortex-M MVE — with zero heap allocation).
 ///
 /// Panics if `init.len() != steps.len()` or `init.len() != out.len()`.
 #[inline(always)]
@@ -1470,8 +1470,8 @@ impl TreeHasher {
     /// chain `i` by `steps[i]` iterations in this `TreeHasher`'s mode and
     /// writes its final 20-byte state to `out[i]`.
     ///
-    /// Respects [`Self::on_this_core`]. Panics if `init.len() != steps.len()`
-    /// or `init.len() != out.len()`.
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `init.len() != steps.len()` or `init.len() != out.len()` (checked in every build).
     pub fn hash_chains_varlen_36_trunc20(&self, init: &[[u8; 36]], steps: &[u32], out: &mut [[u8; 20]]) {
         assert_eq!(init.len(), steps.len(), "one step count per chain");
         assert_eq!(init.len(), out.len(), "one 20-byte output per chain");
@@ -1502,8 +1502,8 @@ impl TreeHasher {
     /// chain `i` by `steps[i]` iterations in this `TreeHasher`'s mode and
     /// writes its final 24-byte state to `out[i]`.
     ///
-    /// Respects [`Self::on_this_core`]. Panics if `init.len() != steps.len()`
-    /// or `init.len() != out.len()`.
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `init.len() != steps.len()` or `init.len() != out.len()` (checked in every build).
     pub fn hash_chains_varlen_40_trunc24(&self, init: &[[u8; 40]], steps: &[u32], out: &mut [[u8; 24]]) {
         assert_eq!(init.len(), steps.len(), "one step count per chain");
         assert_eq!(init.len(), out.len(), "one 24-byte output per chain");

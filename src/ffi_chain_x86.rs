@@ -21,6 +21,8 @@ pub(super) const PAD_SIMD_MIN: usize = 2;
 ///   `n = 44, work = 219 <= 22 * 13 = 286`) stay on 16-lane (`1,137 ns` / `1,442 ns`),
 ///   avoiding latency-bound slowdowns.
 const X32_VARLEN_MIN_NZ: usize = 24;
+/// Minimum `total_work / max_step` ratio for 32-lane double-pumped AVX-512 varlen
+/// dispatch (see [`X32_VARLEN_MIN_NZ`] above).
 const X32_VARLEN_WORK_RATIO: u64 = 22;
 
 type FixedKernel = unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, u32);
