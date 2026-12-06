@@ -562,4 +562,23 @@ fn packed_trunc16_and_pairs_16_trunc16_wrappers_match_core() {
     let mp24_free = throughput::hash_merkle_path_24(Mode::Plain, &prefix, 4, 2, &[0x13u8; 24], &mp_sibs24);
     let mp24_tree = tree.hash_merkle_path_24(&prefix, 4, 2, &[0x13u8; 24], &mp_sibs24);
     assert_eq!(mp24_free, mp24_tree);
+
+    let mut cr_tmpl = [0x44u8; 16];
+    let mut cr40_free = [[0u8; 40]; 35];
+    let mut cr40_tree = [[0u8; 40]; 35];
+    let mut cr48_free = [[0u8; 48]; 35];
+    let mut cr48_tree = [[0u8; 48]; 35];
+    throughput::hash_counter_range_xof40(Mode::Keyed(&mp_key), &cr_tmpl, 3, u32::MAX - 5, &mut cr40_free);
+    mp_keyed.hash_counter_range_xof40(&cr_tmpl, 3, u32::MAX - 5, &mut cr40_tree);
+    throughput::hash_counter_range_xof48(Mode::Keyed(&mp_key), &cr_tmpl, 3, u32::MAX - 5, &mut cr48_free);
+    mp_keyed.hash_counter_range_xof48(&cr_tmpl, 3, u32::MAX - 5, &mut cr48_tree);
+    assert_eq!(cr40_free, cr40_tree);
+    assert_eq!(cr48_free, cr48_tree);
+    for i in 0..35usize {
+        cr_tmpl[12..16].copy_from_slice(&(u32::MAX - 5).wrapping_add(i as u32).to_le_bytes());
+        let mut want48 = [0u8; 48];
+        crate::convenience::hash_xof(Mode::Keyed(&mp_key), &cr_tmpl).fill(&mut want48);
+        assert_eq!(cr40_free[i], want48[..40]);
+        assert_eq!(cr48_free[i], want48);
+    }
 }

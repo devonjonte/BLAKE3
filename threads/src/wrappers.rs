@@ -316,6 +316,18 @@ impl TreeHasher {
         self.0.hash_counter_range_trunc16(template, counter_word, start, out);
     }
 
+    /// Hash `out.len()` single-block counter-range messages, writing 40-byte XOF digests.
+    #[inline]
+    pub fn hash_counter_range_xof40(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 40]]) {
+        self.0.hash_counter_range_xof40(template, counter_word, start, out);
+    }
+
+    /// Hash `out.len()` single-block counter-range messages, writing 48-byte XOF digests.
+    #[inline]
+    pub fn hash_counter_range_xof48(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 48]]) {
+        self.0.hash_counter_range_xof48(template, counter_word, start, out);
+    }
+
     /// Search `count` consecutive single-block counter messages matching `(word0 & mask) == target`.
     #[inline]
     pub fn find_counter_range(

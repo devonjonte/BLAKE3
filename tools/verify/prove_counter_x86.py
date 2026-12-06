@@ -31,9 +31,12 @@ def assemble_so():
     return x86.link(obj)
 
 
-def prove_counter_kernel(so, name, lanes_per_group, n_words, counter_word, groups, trunc16=False):
+OUT_MODES = {0: (32, 8), 1: (16, 4), 2: (40, 10), 3: (48, 12)}
+
+
+def prove_counter_kernel(so, name, lanes_per_group, n_words, counter_word, groups, out_mode=0):
     n = lanes_per_group * groups
-    out_stride = 16 if trunc16 else 32
+    out_stride, out_words = OUT_MODES[out_mode]
     raw_tmpl = [byte_symbols(f"t_{w}_", 4) if w < n_words else [BitVecVal(0, 8)] * 4 for w in range(16)]
     flat_tmpl = [b for word in raw_tmpl for b in word]
     key = byte_symbols("key", 32)
@@ -46,7 +49,7 @@ def prove_counter_kernel(so, name, lanes_per_group, n_words, counter_word, group
     flags = BitVec("flags", 8)
     block_len = BitVec("blen", 8)
     base_and_word = ZeroExt(32, base) | BitVecVal(counter_word << 32, 64)
-    flags_and_len = ZeroExt(56, flags) | (ZeroExt(56, block_len) << 8) | BitVecVal((1 << 16) if trunc16 else 0, 64)
+    flags_and_len = ZeroExt(56, flags) | (ZeroExt(56, block_len) << 8) | BitVecVal(out_mode << 16, 64)
     args = [
         Ptr("tmpl", 0),
         BitVecVal(groups, 64),
@@ -72,7 +75,6 @@ def prove_counter_kernel(so, name, lanes_per_group, n_words, counter_word, group
     ctr0 = BitVecVal(0, 64)
     bl = ZeroExt(24, block_len)
     f32 = ZeroExt(24, flags)
-    out_words = 4 if trunc16 else 8
 
     for lane in range(n):
         msg = list(tmpl_words)
@@ -81,7 +83,7 @@ def prove_counter_kernel(so, name, lanes_per_group, n_words, counter_word, group
         got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
-                raise Unproved(f"{name} w={n_words} cw={counter_word} g={groups} t16={trunc16}: lane {lane} word {wi} differs!")
+                raise Unproved(f"{name} w={n_words} cw={counter_word} g={groups} mode={out_mode}: lane {lane} word {wi} differs!")
     return m.steps
 
 
@@ -195,31 +197,30 @@ def main():
         kname = f"blake3_servil_avx512_counter_w{nw}_x32"
         for cw in range(nw):
             tk = time.monotonic()
-            steps = prove_counter_kernel(so, kname, 32, nw, cw, 1, trunc16=False)
+            steps = prove_counter_kernel(so, kname, 32, nw, cw, 1, out_mode=0)
             cases += 1
             if cw in (0, nw - 1):
                 print(f"PROVED {kname:<36} cw={cw:2d} g=1 t16=0 (32 symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
-        for cw, groups, t16 in [(0, 0, False), (nw - 1, 2, False), (0, 1, True), (nw - 1, 2, True)]:
+        for cw, groups, mode in [(0, 0, 0), (nw - 1, 2, 0), (0, 1, 1), (0, 1, 2), (0, 1, 3), (nw - 1, 2, 1), (nw - 1, 2, 2), (nw - 1, 2, 3)]:
             tk = time.monotonic()
-            steps = prove_counter_kernel(so, kname, 32, nw, cw, groups, trunc16=t16)
+            steps = prove_counter_kernel(so, kname, 32, nw, cw, groups, out_mode=mode)
             cases += 1
-            print(f"PROVED {kname:<36} cw={cw:2d} g={groups} t16={int(t16)} ({32 * groups:2d} symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+            print(f"PROVED {kname:<36} cw={cw:2d} g={groups} m={mode} ({32 * groups:2d} symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
 
-    # 1. AVX-512 zero-word-pruned counter kernels (32 B & 16 B, every cw branch in 0..n_words).
+    # 1. AVX-512 zero-word-pruned counter kernels (32 B, 16 B, 40 B XOF, 48 B XOF).
     for nw in (4, 9, 13, 16):
         kname = f"blake3_servil_avx512_counter_w{nw}"
-        # Test groups=0, EVERY cw in 0..nw (groups=2, 32 B) for 100% branch coverage, + trunc16=True (groups=2).
         for cw in range(nw):
             tk = time.monotonic()
-            steps = prove_counter_kernel(so, kname, 16, nw, cw, 2, trunc16=False)
+            steps = prove_counter_kernel(so, kname, 16, nw, cw, 2, out_mode=0)
             cases += 1
             if cw in (0, nw - 1):
-                print(f"PROVED {kname:<32} cw={cw:2d} g=2 t16=0 (32 symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
-        for groups, t16 in [(0, False), (1, True), (2, True)]:
+                print(f"PROVED {kname:<32} cw={cw:2d} g=2 m=0 (32 symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+        for cw, groups, mode in [(nw - 1, 0, 0), (nw - 1, 1, 1), (0, 1, 2), (0, 1, 3), (nw - 1, 2, 1), (nw - 1, 2, 2), (nw - 1, 2, 3)]:
             tk = time.monotonic()
-            steps = prove_counter_kernel(so, kname, 16, nw, nw - 1, groups, trunc16=t16)
+            steps = prove_counter_kernel(so, kname, 16, nw, cw, groups, out_mode=mode)
             cases += 1
-            print(f"PROVED {kname:<32} cw={nw - 1:2d} g={groups} t16={int(t16)} ({16 * groups:2d} symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+            print(f"PROVED {kname:<32} cw={cw:2d} g={groups} m={mode} ({16 * groups:2d} symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
 
     # 2. AVX-512 early-exit find kernels.
     for nw in (4, 9, 13, 16):
@@ -230,14 +231,14 @@ def main():
             cases += 1
             print(f"PROVED {kname:<32} cw={nw - 1:2d} {label:<6} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
 
-    # 3. AVX2 zero-word-pruned counter kernels (32 B & 16 B).
+    # 3. AVX2 zero-word-pruned counter kernels (32 B, 16 B, 40 B XOF, 48 B XOF).
     for nw in (4, 9, 16):
         kname = f"blake3_servil_avx2_counter_w{nw}"
-        for cw, groups, t16 in [(0, 0, False), (0, 1, False), (nw - 1, 1, True), (nw - 1, 2, False), (nw - 1, 2, True)]:
+        for cw, groups, mode in [(0, 0, 0), (0, 1, 0), (0, 1, 2), (0, 1, 3), (nw - 1, 1, 1), (nw - 1, 2, 0), (nw - 1, 2, 1), (nw - 1, 2, 2), (nw - 1, 2, 3)]:
             tk = time.monotonic()
-            steps = prove_counter_kernel(so, kname, 8, nw, cw, groups, trunc16=t16)
+            steps = prove_counter_kernel(so, kname, 8, nw, cw, groups, out_mode=mode)
             cases += 1
-            print(f"PROVED {kname:<32} cw={cw:2d} g={groups} t16={int(t16)} ({8 * groups:2d} symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+            print(f"PROVED {kname:<32} cw={cw:2d} g={groups} m={mode} ({8 * groups:2d} symbolic lanes, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
 
     # 4. AVX2 early-exit find kernels.
     for nw in (4, 9, 16):

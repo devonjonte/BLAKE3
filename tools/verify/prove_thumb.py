@@ -138,16 +138,17 @@ def prove_compress16(obj):
     return len(code)
 
 
-def prove_compress4_mve(obj):
-    entry, code = _load_kernel(obj, "blake3_servil_compress4_mve", mcpu="cortex-m55")
+def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16, out_words=8):
+    entry, code = _load_kernel(obj, name, mcpu="cortex-m55")
 
-    # 4 independent symbolic lanes: each lane has its own CV, 64-byte block,
-    # 64-bit counter, 8-bit block_len, and 8-bit flags.
-    cv_lanes = [[BitVec(f"cv_l{l}_w{w}", 32) for w in range(8)] for l in range(4)]
-    msg_lanes = [[BitVec(f"msg_l{l}_w{w}", 32) for w in range(16)] for l in range(4)]
-    counters = [BitVec(f"cnt_l{l}", 64) for l in range(4)]
-    block_lens = [BitVec(f"blen_l{l}", 8) for l in range(4)]
-    flags_list = [BitVec(f"flags_l{l}", 8) for l in range(4)]
+    # 4 independent symbolic lanes: each lane has its own CV, active_words block
+    # (trailing words == 0), 64-bit counter, 8-bit block_len, and 8-bit flags.
+    tag = f"{name}_w{active_words}_o{out_words}"
+    cv_lanes = [[BitVec(f"{tag}_cv_l{l}_w{w}", 32) for w in range(8)] for l in range(4)]
+    msg_lanes = [[BitVec(f"{tag}_msg_l{l}_w{w}", 32) for w in range(active_words)] for l in range(4)]
+    counters = [BitVec(f"{tag}_cnt_l{l}", 64) for l in range(4)]
+    block_lens = [BitVec(f"{tag}_blen_l{l}", 8) for l in range(4)]
+    flags_list = [BitVec(f"{tag}_flags_l{l}", 8) for l in range(4)]
 
     def pack_transposed(rows):
         out_bytes = []
@@ -157,8 +158,9 @@ def prove_compress4_mve(obj):
                     out_bytes.append(Extract(8 * b + 7, 8 * b, w))
         return out_bytes
 
-    cv4_bytes = pack_transposed([[cv_lanes[l][w] for l in range(4)] for w in range(8)])
-    msg4_bytes = pack_transposed([[msg_lanes[l][w] for l in range(4)] for w in range(16)])
+    cv4_init_bytes = pack_transposed([[cv_lanes[l][w] for l in range(4)] for w in range(8)])
+    cv4_bytes = cv4_init_bytes + [BitVecVal(0, 8)] * (16 * (out_words - 8))
+    msg4_bytes = pack_transposed([[msg_lanes[l][w] for l in range(4)] for w in range(active_words)])
     meta4_bytes = pack_transposed([
         [Extract(31, 0, counters[l]) for l in range(4)],
         [Extract(63, 32, counters[l]) for l in range(4)],
@@ -167,22 +169,20 @@ def prove_compress4_mve(obj):
     ])
 
     regions = {
-        "cv4": Region("cv4", 128, True, lambda o: cv4_bytes[o], align=4),
-        "msg4": Region("msg4", 256, False, lambda o: msg4_bytes[o], align=4),
+        "cv4": Region("cv4", 16 * out_words, True, lambda o: cv4_bytes[o] if o < len(cv4_init_bytes) else None, align=4),
+        "msg4": Region("msg4", 16 * active_words, False, lambda o: msg4_bytes[o], align=4),
         "meta4": Region("meta4", 64, False, lambda o: meta4_bytes[o], align=4),
         "stack": Region("stack", STACK, True, None, align=8),
         "return": Region("return", 0, False, None, align=4),
     }
     m = Machine(code, regions)
-    sp0, saved_r = _seed_abi(m, "mve")
-    # Seed unconstrained caller-saved registers symbolically too so any read
-    # of an uninitialized scratch register (e.g. q0..q3, r3) fails the proof.
-    m.r["r3"] = BitVec("r3_in", 32)
+    sp0, saved_r = _seed_abi(m, tag)
+    m.r["r3"] = BitVec(f"{tag}_r3_in", 32)
     for q in range(4):
-        m.set_q(f"q{q}", [BitVec(f"q{q}_l{l}_in", 32) for l in range(4)])
+        m.set_q(f"q{q}", [BitVec(f"{tag}_q{q}_l{l}_in", 32) for l in range(4)])
     saved_q = {}
     for q in range(4, 8):
-        lanes = [BitVec(f"q{q}_l{l}_in", 32) for l in range(4)]
+        lanes = [BitVec(f"{tag}_q{q}_l{l}_in", 32) for l in range(4)]
         m.set_q(f"q{q}", lanes)
         saved_q[f"q{q}"] = lanes
 
@@ -192,39 +192,40 @@ def prove_compress4_mve(obj):
 
     thumb.run(m, entry)
 
-    # AAPCS-VFP / MVE ABI preservation: sp, r4..r11, and q4..q7 (d8..d15).
-    _check_abi(m, sp0, saved_r, "MVE kernel")
+    _check_abi(m, sp0, saved_r, tag)
     for qname, lanes in saved_q.items():
         for l, (g, w) in enumerate(zip(m.qreg(qname), lanes)):
             if not same(g, w):
-                raise Unproved(f"callee-saved {qname}[{l}] changed in MVE kernel")
+                raise Unproved(f"callee-saved {qname}[{l}] changed in {tag}")
 
-    # All 4 lanes' 8 output CV words must equal BLAKE3's Lean specification.
+    zero_tail = [BitVecVal(0, 32)] * (16 - active_words)
     for l in range(4):
         want = spec.compress(
             cv_lanes[l],
-            msg_lanes[l],
+            msg_lanes[l] + zero_tail,
             counters[l],
             ZeroExt(24, block_lens[l]),
             ZeroExt(24, flags_list[l]),
-        )[:8]
-        for w in range(8):
+        )[:out_words]
+        for w in range(out_words):
             off = 16 * w + 4 * l
             got_w = Concat(*reversed([regions["cv4"].read_byte(off + b) for b in range(4)]))
             if not same(got_w, want[w]):
-                raise Unproved(f"MVE lane {l} output word {w} differs from BLAKE3 Lean specification")
+                raise Unproved(f"{tag} lane {l} output word {w} differs from BLAKE3 Lean specification")
     return len(code)
 
 
-def prove_compress8_w36(obj):
-    entry, code = _load_kernel(obj, "blake3_servil_compress8_w36a_thumbv8m")
+def prove_compress8(obj, name, active_words):
+    entry, code = _load_kernel(obj, name)
+    nbytes = 4 * active_words
+    tag = f"w{nbytes}"
 
-    cv_bytes = [BitVec(f"cv36_{i}", 8) for i in range(32)]
-    msg_bytes = [BitVec(f"m36_{i}", 8) for i in range(36)]
-    full_block = msg_bytes + [BitVecVal(0, 8)] * 28
-    counter = BitVec("counter36", 64)
-    block_len = BitVec("block_len36", 8)
-    flags = BitVec("flags36", 8)
+    cv_bytes = [BitVec(f"cv_{tag}_{i}", 8) for i in range(32)]
+    msg_bytes = [BitVec(f"m_{tag}_{i}", 8) for i in range(nbytes)]
+    full_block = msg_bytes + [BitVecVal(0, 8)] * (64 - nbytes)
+    counter = BitVec(f"counter_{tag}", 64)
+    block_len = BitVec(f"block_len_{tag}", 8)
+    flags = BitVec(f"flags_{tag}", 8)
 
     meta_words = [
         Extract(31, 0, counter),
@@ -239,20 +240,20 @@ def prove_compress8_w36(obj):
 
     regions = {
         "cv": Region("cv", 32, True, lambda o: cv_bytes[o], align=4),
-        "msg9": Region("msg9", 36, False, lambda o: msg_bytes[o], align=4),
+        "msg": Region("msg", nbytes, False, lambda o: msg_bytes[o], align=4),
         "meta": Region("meta", 16, False, lambda o: meta_bytes[o], align=4),
         "stack": Region("stack", STACK, True, None, align=8),
         "return": Region("return", 0, False, None, align=4),
     }
     m = Machine(code, regions, allow_mve=False)
-    sp0, saved = _seed_abi(m, "w36")
+    sp0, saved = _seed_abi(m, tag)
 
     m.r["r0"] = Ptr("cv", 0)
-    m.r["r1"] = Ptr("msg9", 0)
+    m.r["r1"] = Ptr("msg", 0)
     m.r["r2"] = Ptr("meta", 0)
 
     thumb.run(m, entry)
-    _check_abi(m, sp0, saved, "w36")
+    _check_abi(m, sp0, saved, tag)
 
     got = spec.words([regions["cv"].read_byte(i) for i in range(32)])
     want = spec.compress(
@@ -408,9 +409,16 @@ def main():
     t1 = time.time()
     print(f"prove_thumb: compress16a proved ({n_scalar} instructions, {t1 - t0:.1f}s)")
 
-    n_w36 = prove_compress8_w36(obj_scalar)
+    for name, nw in (
+        ("blake3_servil_compress8_w16a_thumbv8m", 4),
+        ("blake3_servil_compress8_w36a_thumbv8m", 9),
+        ("blake3_servil_compress8_w48a_thumbv8m", 12),
+        ("blake3_servil_compress8_w64a_thumbv8m", 16),
+    ):
+        ts = time.time()
+        n_w = prove_compress8(obj_scalar, name, active_words=nw)
+        print(f"prove_thumb: {name} proved ({n_w} instructions, {time.time() - ts:.1f}s)")
     t2 = time.time()
-    print(f"prove_thumb: compress8_w36a proved ({n_w36} instructions, {t2 - t1:.1f}s)")
 
     n_unpack = prove_unpack16(obj_scalar)
     t3 = time.time()
@@ -430,9 +438,18 @@ def main():
     print(f"prove_thumb: chain40_trunc24 proved ({n_c40} instructions, steps=1..3, {t5b - t5:.1f}s)")
 
     obj_mve = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_mve_thumbv8m.S"), mcpu="cortex-m55")
-    n_mve = prove_compress4_mve(obj_mve)
+    for name, nw, ow in (
+        ("blake3_servil_compress4_mve", 16, 8),
+        ("blake3_servil_compress4_w4_mve", 4, 8),
+        ("blake3_servil_compress4_w8_mve", 8, 8),
+        ("blake3_servil_compress4_w12_mve", 12, 8),
+        ("blake3_servil_compress4_w4_xof12_mve", 4, 12),
+        ("blake3_servil_compress4_xof12_mve", 16, 12),
+    ):
+        ts = time.time()
+        n_m = prove_compress4_mve(obj_mve, name, active_words=nw, out_words=ow)
+        print(f"prove_thumb: {name} proved ({n_m} instructions, 4 lanes, out={ow}, {time.time() - ts:.1f}s)")
     t6 = time.time()
-    print(f"prove_thumb: compress4_mve proved ({n_mve} instructions, 4 lanes, {t6 - t5b:.1f}s)")
 
     n_mve32 = prove_chain_mve(obj_mve, "blake3_servil_chain32_trunc16_mve", active_words=8, out_words=4)
     t7 = time.time()

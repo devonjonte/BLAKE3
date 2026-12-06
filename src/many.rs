@@ -351,14 +351,14 @@ fn hash_many_xof_on<const OUT: usize>(input: &[u8], len: usize, slot: usize, key
 
 /// `outputs[i] = xof(input[i * slot..][..len])[..40]` for every message,
 /// writing 40-byte single-block XOF digests directly from the packed SIMD
-/// kernels when `packed(len, slot)` holds (`16`, `32`, `48`, or `56` B).
+/// kernels when `packed_trunc_or_xof(len, slot)` holds (`16`, `32`, `48`, `56`, or `64` B).
 pub fn hash_many_xof40_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 40]], platform: Platform) {
     hash_many_xof_on::<40>(input, len, slot, key, flags, outputs, platform);
 }
 
 /// `outputs[i] = xof(input[i * slot..][..len])[..48]` for every message,
 /// writing 48-byte single-block XOF digests directly from the packed SIMD
-/// kernels when `packed(len, slot)` holds (`16`, `32`, `48`, or `56` B).
+/// kernels when `packed_trunc_or_xof(len, slot)` holds (`16`, `32`, `48`, `56`, or `64` B).
 pub fn hash_many_xof48_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 48]], platform: Platform) {
     hash_many_xof_on::<48>(input, len, slot, key, flags, outputs, platform);
 }

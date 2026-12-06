@@ -1,9 +1,11 @@
 //! Single-template zero-word-pruned SIMD kernels for
 //! [`crate::throughput::hash_counter_range`],
 //! [`crate::throughput::hash_counter_range_trunc16`],
+//! [`crate::throughput::hash_counter_range_xof40`],
+//! [`crate::throughput::hash_counter_range_xof48`],
 //! [`crate::throughput::find_counter_range`], and their [`crate::throughput::TreeHasher`]
 //! methods across AVX-512, AVX2, Apple/AArch64 SME2 + 2-integer hybrid (18 lanes),
-//! and AArch64 NEON `8+3` (11 lanes) (#511, #585).
+//! AArch64 NEON `8+3` (11 lanes), and Arm Cortex-M55/M85 Helium MVE (#511, #585).
 //!
 //! Each backend broadcasts the single-block (`4..=64` byte) template once
 //! before the group loop, selects a zero-word-pruned variant for the template's
@@ -74,6 +76,14 @@ pub(crate) use arch::{call_sme2_counter, call_sme2_find};
 /// Output length in bytes of [`crate::throughput::hash_counter_range_trunc16`].
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
 pub(crate) const TRUNC16_LEN: usize = 16;
+
+/// Output length in bytes of [`crate::throughput::hash_counter_range_xof40`].
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+pub(crate) const XOF40_LEN: usize = 40;
+
+/// Output length in bytes of [`crate::throughput::hash_counter_range_xof48`].
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+pub(crate) const XOF48_LEN: usize = 48;
 
 /// Cap per FFI `find` call so `groups_done << 18` stays well below `u64::MAX`
 /// (SME2's declined sentinel) while running up to `18 * 2^40` compressions per
@@ -157,8 +167,20 @@ fn mask_and_target_u64(mask: u32, target: u32) -> u64 {
 
 #[inline]
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
-pub(super) fn pack_flags_and_len(root_flags: u8, blen_u8: u8, trunc16: bool) -> u64 {
-    u64::from_le_bytes([root_flags, blen_u8, u8::from(trunc16), 0, 0, 0, 0, 0])
+pub(super) const fn counter_out_mode<const OUT: usize>() -> u8 {
+    match OUT {
+        OUT_LEN => 0,
+        TRUNC16_LEN => 1,
+        XOF40_LEN => 2,
+        XOF48_LEN => 3,
+        _ => panic!("unsupported counter_range output length"),
+    }
+}
+
+#[inline]
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
+pub(super) fn pack_flags_and_len(root_flags: u8, blen_u8: u8, out_mode: u8) -> u64 {
+    u64::from_le_bytes([root_flags, blen_u8, out_mode, 0, 0, 0, 0, 0])
 }
 
 #[inline]
@@ -210,7 +232,7 @@ pub(super) fn run_find_loop<const LANES: u64>(
 /// Hash `out.len()` single-block messages derived from a validated template on
 /// `platform`, replacing the 4-byte little-endian word at `counter_word * 4`
 /// with `start.wrapping_add(i)` (modulo 2^32) for `i in 0..out.len()`, writing
-/// `OUT`-byte digests (`32` or `16`).
+/// `OUT`-byte digests (`16`, `32`, `40`, or `48`).
 pub(crate) fn hash_counter_range_on<const OUT: usize>(
     template: ValidatedTemplate<'_>,
     start: u32,
@@ -230,15 +252,20 @@ pub(crate) fn hash_counter_range_on<const OUT: usize>(
     let blen_u8 = template.len_u8();
     let done = arch::hash_counter_groups(&tmpl_words, blen_u8, counter_word, start, key, root_flags, out, platform);
 
-    // Serial tail (< 18 / < 11 / < 16 / < 8, or SSE4.1).
+    // Serial tail (< 18 / < 11 / < 16 / < 8 / < 4, or SSE4.1).
     let cw_off = counter_word * 4;
     let mut cur = wrapping_add_usize(start, done);
     for slot in &mut out[done..] {
         block[cw_off..cw_off + 4].copy_from_slice(&cur.to_le_bytes());
-        let mut cv = *key;
-        platform.compress_in_place(&mut cv, &block, blen_u8, 0, root_flags);
-        let full = crate::hasher::le_bytes(&cv);
-        slot.copy_from_slice(&full[..OUT]);
+        if OUT <= OUT_LEN {
+            let mut cv = *key;
+            platform.compress_in_place(&mut cv, &block, blen_u8, 0, root_flags);
+            let full = crate::hasher::le_bytes(&cv);
+            slot.copy_from_slice(&full[..OUT]);
+        } else {
+            let full = platform.compress_xof(key, &block, blen_u8, 0, root_flags);
+            slot.copy_from_slice(&full[..OUT]);
+        }
         cur = cur.wrapping_add(1);
     }
 }
@@ -350,7 +377,9 @@ pub(crate) fn find_counter_range_on(
 mod tests {
     use super::*;
     use crate::Mode;
-    use crate::throughput::{TreeHasher, find_counter_range, hash_counter_range, hash_counter_range_trunc16};
+    use crate::throughput::{
+        TreeHasher, find_counter_range, hash_counter_range, hash_counter_range_trunc16, hash_counter_range_xof40, hash_counter_range_xof48,
+    };
 
     fn official_counter_range(mode: Mode, template: &[u8], counter_word: usize, start: u32, count: usize) -> std::vec::Vec<[u8; OUT_LEN]> {
         let mut msg = template.to_vec();
@@ -361,6 +390,20 @@ mod tests {
                 let c = start.wrapping_add(u32::try_from(i % (1usize << 32)).unwrap());
                 msg[off..off + 4].copy_from_slice(&c.to_le_bytes());
                 crate::test::official::hash(mode, &msg)
+            })
+            .collect()
+    }
+
+    fn official_counter_range_xof<const OUT: usize>(mode: Mode, template: &[u8], counter_word: usize, start: u32, count: usize) -> std::vec::Vec<[u8; OUT]> {
+        let mut msg = template.to_vec();
+        let off = counter_word * 4;
+        (0..count)
+            .map(|i| {
+                let c = start.wrapping_add(u32::try_from(i % (1usize << 32)).unwrap());
+                msg[off..off + 4].copy_from_slice(&c.to_le_bytes());
+                let mut out = [0u8; OUT];
+                crate::convenience::hash_xof(mode, &msg).fill(&mut out);
+                out
             })
             .collect()
     }
@@ -445,6 +488,25 @@ mod tests {
 
                             let mut got16_fn = std::vec![[0u8; TRUNC16_LEN]; count];
                             hash_counter_range_trunc16(mode, &tmpl, cw, start, &mut got16_fn);
+                            assert_eq!(got16_fn, want16, "trunc16 fn mode={m_idx} len={len} cw={cw} count={count}");
+
+                            let want48 = official_counter_range_xof::<XOF48_LEN>(mode, &tmpl, cw, start, count);
+                            let want40: std::vec::Vec<[u8; XOF40_LEN]> = want48.iter().map(|d| d[..XOF40_LEN].try_into().unwrap()).collect();
+
+                            let mut got40 = std::vec![[0u8; XOF40_LEN]; count];
+                            tree.hash_counter_range_xof40(&tmpl, cw, start, &mut got40);
+                            assert_eq!(got40, want40, "xof40 tree mode={m_idx} len={len} cw={cw} count={count}");
+                            let mut got40_fn = std::vec![[0u8; XOF40_LEN]; count];
+                            hash_counter_range_xof40(mode, &tmpl, cw, start, &mut got40_fn);
+                            assert_eq!(got40_fn, want40, "xof40 fn mode={m_idx} len={len} cw={cw} count={count}");
+
+                            let mut got48 = std::vec![[0u8; XOF48_LEN]; count];
+                            tree.hash_counter_range_xof48(&tmpl, cw, start, &mut got48);
+                            assert_eq!(got48, want48, "xof48 tree mode={m_idx} len={len} cw={cw} count={count}");
+                            let mut got48_fn = std::vec![[0u8; XOF48_LEN]; count];
+                            hash_counter_range_xof48(mode, &tmpl, cw, start, &mut got48_fn);
+                            assert_eq!(got48_fn, want48, "xof48 fn mode={m_idx} len={len} cw={cw} count={count}");
+
                             if count == 24 || count == 47 {
                                 let vt = ValidatedTemplate::new(&tmpl, cw);
                                 for &p in &platforms {
@@ -454,9 +516,14 @@ mod tests {
                                     let mut got16_p = std::vec![[0u8; TRUNC16_LEN]; count];
                                     hash_counter_range_on(vt, start, &kw, fl, &mut got16_p, p);
                                     assert_eq!(got16_p, want16, "trunc16 platform={} len={len} cw={cw} count={count}", p.name());
+                                    let mut got40_p = std::vec![[0u8; XOF40_LEN]; count];
+                                    hash_counter_range_on(vt, start, &kw, fl, &mut got40_p, p);
+                                    assert_eq!(got40_p, want40, "xof40 platform={} len={len} cw={cw} count={count}", p.name());
+                                    let mut got48_p = std::vec![[0u8; XOF48_LEN]; count];
+                                    hash_counter_range_on(vt, start, &kw, fl, &mut got48_p, p);
+                                    assert_eq!(got48_p, want48, "xof48 platform={} len={len} cw={cw} count={count}", p.name());
                                 }
                             }
-                            assert_eq!(got16_fn, want16, "trunc16 fn mode={m_idx} len={len} cw={cw} count={count}");
                         }
                     }
                 }
@@ -877,6 +944,19 @@ mod tests {
                     for (got, w) in out16_slice.iter().zip(want.iter()) {
                         assert_eq!(got, &w[..TRUNC16_LEN], "16B len={len} count={count} at_end={at_end}");
                     }
+
+                    let want48 = official_counter_range_xof::<XOF48_LEN>(Mode::Plain, tmpl.bytes(), cw, u32::MAX - 3, count);
+                    let mut out40 = Guarded::new(count * XOF40_LEN, at_end);
+                    let out40_slice = out40.bytes().as_chunks_mut::<XOF40_LEN>().0;
+                    hash_counter_range_on(ValidatedTemplate::new(tmpl.bytes(), cw), u32::MAX - 3, &crate::IV, 0, out40_slice, platform);
+                    for (got, w) in out40_slice.iter().zip(want48.iter()) {
+                        assert_eq!(got, &w[..XOF40_LEN], "40B len={len} count={count} at_end={at_end}");
+                    }
+
+                    let mut out48 = Guarded::new(count * XOF48_LEN, at_end);
+                    let out48_slice = out48.bytes().as_chunks_mut::<XOF48_LEN>().0;
+                    hash_counter_range_on(ValidatedTemplate::new(tmpl.bytes(), cw), u32::MAX - 3, &crate::IV, 0, out48_slice, platform);
+                    assert_eq!(out48_slice, &want48[..], "48B len={len} count={count} at_end={at_end}");
                 }
             }
         }
@@ -894,6 +974,20 @@ mod tests {
     fn counter_range_trunc16_rejects_template_over_block_even_when_empty() {
         crate::initialize();
         hash_counter_range_trunc16(Mode::Plain, &[0u8; 65], 0, 0, &mut []);
+    }
+
+    #[test]
+    #[should_panic(expected = "fit in one block")]
+    fn counter_range_xof40_rejects_template_over_block_even_when_empty() {
+        crate::initialize();
+        hash_counter_range_xof40(Mode::Plain, &[0u8; 65], 0, 0, &mut []);
+    }
+
+    #[test]
+    #[should_panic(expected = "fit in one block")]
+    fn counter_range_xof48_rejects_template_over_block_even_when_empty() {
+        crate::initialize();
+        hash_counter_range_xof48(Mode::Plain, &[0u8; 65], 0, 0, &mut []);
     }
 
     #[test]

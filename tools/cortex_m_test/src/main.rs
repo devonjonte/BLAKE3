@@ -593,6 +593,20 @@ fn run_tests() {
         let mut b37_out = [[0u8; 32]; 7];
         let mut cr32_out = [[0u8; 32]; 9];
         let mut cr16_out = [[0u8; 16]; 9];
+        let mut cr40_out = [[0u8; 40]; 9];
+        let mut cr48_out = [[0u8; 48]; 9];
+        let mut tmpl16 = [0u8; 16];
+        for (j, b) in tmpl16.iter_mut().enumerate() {
+            *b = ((j * 17 + 9) & 0xff) as u8;
+        }
+        let mut tmpl48 = [0u8; 48];
+        for (j, b) in tmpl48.iter_mut().enumerate() {
+            *b = ((j * 23 + 3) & 0xff) as u8;
+        }
+        let mut tmpl64 = [0u8; 64];
+        for (j, b) in tmpl64.iter_mut().enumerate() {
+            *b = ((j * 31 + 7) & 0xff) as u8;
+        }
         let keyed_key = [0xA5u8; 32];
         let keyed_tree = TreeHasher::new(Mode::Keyed(&keyed_key)).on_this_core();
         for &n in &[0usize, 1, 2, 3, 4, 5, 7, 8, 9] {
@@ -627,6 +641,58 @@ fn run_tests() {
                 check(&cr32_out[i] == exp.as_bytes(), b"counter32 sweep mismatch\0");
                 check(&cr16_out[i] == &exp.as_bytes()[..16], b"counter16 sweep mismatch\0");
             }
+            // Exercise zero-word-pruned w4 (16 B), w12 (48 B), and full w16 (64 B) paths
+            // across counter-range XOF40, XOF48, and 32 B digests on both Thumb-2 & MVE.
+            tree.hash_counter_range_xof40(&tmpl16, 3, u32::MAX - 2, &mut cr40_out[..n]);
+            tree.hash_counter_range_xof48(&tmpl16, 3, u32::MAX - 2, &mut cr48_out[..n]);
+            for i in 0..n {
+                let mut t = tmpl16;
+                t[12..16].copy_from_slice(&(u32::MAX - 2).wrapping_add(i as u32).to_le_bytes());
+                let mut exp = [0u8; 48];
+                blake3_servil_core::convenience::hash_xof(Mode::Plain, &t).fill(&mut exp);
+                check(&cr40_out[i] == &exp[..40], b"counter_xof40 w4 mismatch\0");
+                check(&cr48_out[i] == &exp, b"counter_xof48 w4 mismatch\0");
+            }
+            keyed_tree.hash_counter_range(&tmpl48, 11, 50, &mut cr32_out[..n]);
+            keyed_tree.hash_counter_range_xof40(&tmpl64, 15, 50, &mut cr40_out[..n]);
+            keyed_tree.hash_counter_range_xof48(&tmpl64, 15, 50, &mut cr48_out[..n]);
+            for i in 0..n {
+                let mut t48 = tmpl48;
+                t48[44..48].copy_from_slice(&(50u32 + i as u32).to_le_bytes());
+                check(&cr32_out[i] == hash_with(Mode::Keyed(&keyed_key), &t48).as_bytes(), b"counter32 w12 mismatch\0");
+                let mut t64 = tmpl64;
+                t64[60..64].copy_from_slice(&(50u32 + i as u32).to_le_bytes());
+                let mut exp = [0u8; 48];
+                blake3_servil_core::convenience::hash_xof(Mode::Keyed(&keyed_key), &t64).fill(&mut exp);
+                check(&cr40_out[i] == &exp[..40], b"counter_xof40 w16 mismatch\0");
+                check(&cr48_out[i] == &exp, b"counter_xof48 w16 mismatch\0");
+            }
+        }
+        // Packed XOF40 (16 B w4) & 64 B Batch XOF48 across MVE groups + scalar tail.
+        let mut p16_in = [[0u8; 16]; 9];
+        for (i, slot) in p16_in.iter_mut().enumerate() {
+            for (j, b) in slot.iter_mut().enumerate() {
+                *b = ((i * 19 + j * 5 + 3) & 0xff) as u8;
+            }
+        }
+        tree.hash_many_xof40(&p16_in[..], &mut cr40_out);
+        let batch64 = Batch::from_blocks_with(&mut batch_blocks[..9], 64, |i, dst| {
+            for (j, b) in dst.iter_mut().enumerate() {
+                *b = ((i * 37 + j * 11 + 1) & 0xff) as u8;
+            }
+        });
+        tree.hash_many_xof48(&batch64, &mut cr48_out);
+        for i in 0..9 {
+            let mut exp40 = [0u8; 40];
+            blake3_servil_core::convenience::hash_xof(Mode::Plain, &p16_in[i]).fill(&mut exp40);
+            check(&cr40_out[i] == &exp40, b"packed16 xof40 mismatch\0");
+            let mut exp64 = [0u8; 64];
+            for (j, b) in exp64.iter_mut().enumerate() {
+                *b = ((i * 37 + j * 11 + 1) & 0xff) as u8;
+            }
+            let mut exp48 = [0u8; 48];
+            blake3_servil_core::convenience::hash_xof(Mode::Plain, &exp64).fill(&mut exp48);
+            check(&cr48_out[i] == &exp48, b"batch64 xof48 mismatch\0");
         }
         // Non-word-aligned one-block Batch length (37 B) + Keyed mode + N=20 & N=24 (full 64 B) pairs.
         let batch37 = Batch::from_blocks_with(&mut batch_blocks[..7], 37, |i, dst| {

@@ -114,10 +114,11 @@ pub fn hash_many<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; OU
 /// The first 16 bytes of each digest in a batch, in `mode`.
 ///
 /// `out[i]` becomes the first 16 bytes of `hash(message i)`. For packed 16-,
-/// 32-, and 48-byte batches (`&[[u8; 16]]`, `&[[u8; 32]]`, `&[[u8; 48]]`, or
-/// `Packed` in `blake3-servil`), the AVX-512, AVX2, Apple/AArch64 SME2, and
-/// AArch64 NEON packed kernels write 16-byte digests directly without a
-/// caller-side 32-to-16 byte scratch buffer or copy.
+/// 32-, 48-, and 56-byte batches (`&[[u8; N]]`, or `Packed<N>` in
+/// `blake3-servil`) and 64-byte [`Batch`] inputs, the AVX-512, AVX2 (up to
+/// 56 bytes), Apple/AArch64 SME2, AArch64 NEON, and Arm Cortex-M55/M85 MVE
+/// packed kernels write 16-byte digests directly without a caller-side
+/// 32-to-16 byte scratch buffer or copy.
 ///
 /// Requires one output a message (`out.len() == batch.count()`).
 ///
@@ -145,7 +146,8 @@ pub fn hash_many_trunc16<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut 
 ///
 /// `out[i]` becomes the first 20 bytes of `hash(message i)`. For packed 16-,
 /// 32-, 48-, and 56-byte batches (`&[[u8; N]]`, or `Packed<N>` in
-/// `blake3-servil`), the AVX-512, AVX2, Apple/AArch64 SME2, and AArch64 NEON
+/// `blake3-servil`) and 64-byte [`Batch`] inputs, the AVX-512, AVX2 (up to
+/// 56 bytes), Apple/AArch64 SME2, AArch64 NEON, and Arm Cortex-M55/M85 MVE
 /// packed kernels write 20-byte digests directly without a caller-side
 /// 32-to-20 byte scratch buffer or copy.
 ///
@@ -175,8 +177,9 @@ pub fn hash_many_trunc20<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut 
 ///
 /// `out[i]` becomes bytes `0..40` of `hash_xof(mode, message i)`. For packed
 /// 16-, 32-, 48-, and 56-byte batches (`&[[u8; N]]`, or `Packed<N>` in
-/// `blake3-servil`), the AVX-512, AVX2, Apple/AArch64 SME2, and AArch64 NEON
-/// packed kernels emit all 40 bytes from a single root compression per lane.
+/// `blake3-servil`) and 64-byte [`Batch`] inputs, the AVX-512, AVX2,
+/// Apple/AArch64 SME2, AArch64 NEON, and Arm Cortex-M55/M85 MVE packed
+/// kernels emit all 40 bytes from a single root compression per lane.
 ///
 /// Requires one output a message (`out.len() == batch.count()`).
 ///
@@ -206,7 +209,8 @@ pub fn hash_many_xof40<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[
 ///
 /// `out[i]` becomes bytes `0..24` of `hash(mode, message i)`. For packed
 /// 16-, 32-, 48-, and 56-byte batches (`&[[u8; N]]`, or `Packed<N>` in
-/// `blake3-servil`), the AVX-512, AVX2, Apple/AArch64 SME2, and AArch64 NEON
+/// `blake3-servil`) and 64-byte [`Batch`] inputs, the AVX-512, AVX2 (up to
+/// 56 bytes), Apple/AArch64 SME2, AArch64 NEON, and Arm Cortex-M55/M85 MVE
 /// packed kernels write 24-byte outputs directly.
 ///
 /// Requires one output a message (`out.len() == batch.count()`).
@@ -235,8 +239,9 @@ pub fn hash_many_trunc24<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut 
 ///
 /// `out[i]` becomes bytes `0..48` of `hash_xof(mode, message i)`. For packed
 /// 16-, 32-, 48-, and 56-byte batches (`&[[u8; N]]`, or `Packed<N>` in
-/// `blake3-servil`), the AVX-512, AVX2, Apple/AArch64 SME2, and AArch64 NEON
-/// packed kernels emit all 48 bytes from a single root compression per lane.
+/// `blake3-servil`) and 64-byte [`Batch`] inputs, the AVX-512, AVX2,
+/// Apple/AArch64 SME2, AArch64 NEON, and Arm Cortex-M55/M85 MVE packed
+/// kernels emit all 48 bytes from a single root compression per lane.
 ///
 /// Requires one output a message (`out.len() == batch.count()`).
 ///
@@ -578,6 +583,86 @@ pub fn hash_counter_range(mode: Mode, template: &[u8], counter_word: usize, star
 /// ```
 #[inline(always)]
 pub fn hash_counter_range_trunc16(mode: Mode, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]]) {
+    let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+    let platform = crate::Platform::detect();
+    if out.is_empty() {
+        return;
+    }
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    crate::ffi_counter::hash_counter_range_on(validated, start, key, flags, out, platform);
+}
+
+/// Hash `out.len()` single-block messages derived from `template` (`4..=64`
+/// bytes) in `mode`, replacing the 4-byte little-endian word at byte offset
+/// `counter_word * 4` with `start.wrapping_add(i)` (modulo 2^32) for
+/// `i in 0..out.len()`, writing bytes `0..40` of each BLAKE3 extended output
+/// (`XOF`).
+///
+/// Emits all 40 bytes from a single root compression per lane without caller-side
+/// per-message input buffers (useful for deriving 20-byte paired keys/leaves
+/// such as `BLINCS-144` `PRF_PAIR`).
+///
+/// Panics if `template.len() > BLOCK_LEN`, `counter_word >= 16`, or
+/// `counter_word * 4 + 4 > template.len()` (checked in every build, even
+/// when `out` is empty).
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let mut template = [0u8; 16];
+/// template[..12].fill(0x5c);
+/// let mut out = [[0u8; 40]; 18];
+/// throughput::hash_counter_range_xof40(Mode::Plain, &template, 3, 50, &mut out);
+/// template[12..16].copy_from_slice(&53u32.to_le_bytes());
+/// let mut want = [0u8; 40];
+/// convenience::hash_xof(Mode::Plain, &template).fill(&mut want);
+/// assert_eq!(out[3], want);
+/// ```
+#[inline(always)]
+pub fn hash_counter_range_xof40(mode: Mode, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 40]]) {
+    let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+    let platform = crate::Platform::detect();
+    if out.is_empty() {
+        return;
+    }
+    let mut derived = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut derived);
+    crate::ffi_counter::hash_counter_range_on(validated, start, key, flags, out, platform);
+}
+
+/// Hash `out.len()` single-block messages derived from `template` (`4..=64`
+/// bytes) in `mode`, replacing the 4-byte little-endian word at byte offset
+/// `counter_word * 4` with `start.wrapping_add(i)` (modulo 2^32) for
+/// `i in 0..out.len()`, writing bytes `0..48` of each BLAKE3 extended output
+/// (`XOF`).
+///
+/// Emits all 48 bytes from a single root compression per lane without caller-side
+/// per-message input buffers (useful for deriving 24-byte paired keys/leaves
+/// such as `BLINCS-160` `PRF_PAIR`).
+///
+/// Panics if `template.len() > BLOCK_LEN`, `counter_word >= 16`, or
+/// `counter_word * 4 + 4 > template.len()` (checked in every build, even
+/// when `out` is empty).
+///
+/// # Example
+///
+/// ```
+/// # blake3_servil_core::initialize();
+/// use blake3_servil_core::{Mode, convenience, throughput};
+/// let mut template = [0u8; 16];
+/// template[..12].fill(0x5d);
+/// let mut out = [[0u8; 48]; 18];
+/// throughput::hash_counter_range_xof48(Mode::Plain, &template, 3, 50, &mut out);
+/// template[12..16].copy_from_slice(&53u32.to_le_bytes());
+/// let mut want = [0u8; 48];
+/// convenience::hash_xof(Mode::Plain, &template).fill(&mut want);
+/// assert_eq!(out[3], want);
+/// ```
+#[inline(always)]
+pub fn hash_counter_range_xof48(mode: Mode, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 48]]) {
     let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
     let platform = crate::Platform::detect();
     if out.is_empty() {
@@ -1533,6 +1618,34 @@ impl TreeHasher {
         crate::ffi_counter::hash_counter_range_on(validated, start, self.domain.key(), self.domain.flags(), out, platform);
     }
 
+    /// Hash `out.len()` single-block messages derived from `template`
+    /// (`4..=64` bytes) in this `TreeHasher`'s mode, writing bytes `0..40` of
+    /// each BLAKE3 extended output (`XOF`). See [`hash_counter_range_xof40`].
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts.
+    pub fn hash_counter_range_xof40(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 40]]) {
+        let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+        let platform = self.platform();
+        if out.is_empty() {
+            return;
+        }
+        crate::ffi_counter::hash_counter_range_on(validated, start, self.domain.key(), self.domain.flags(), out, platform);
+    }
+
+    /// Hash `out.len()` single-block messages derived from `template`
+    /// (`4..=64` bytes) in this `TreeHasher`'s mode, writing bytes `0..48` of
+    /// each BLAKE3 extended output (`XOF`). See [`hash_counter_range_xof48`].
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts.
+    pub fn hash_counter_range_xof48(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 48]]) {
+        let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+        let platform = self.platform();
+        if out.is_empty() {
+            return;
+        }
+        crate::ffi_counter::hash_counter_range_on(validated, start, self.domain.key(), self.domain.flags(), out, platform);
+    }
+
     /// Search `count` consecutive single-block messages derived from `template`
     /// (`4..=64` bytes) in this `TreeHasher`'s mode for digests whose first
     /// little-endian 32-bit word satisfies `(word0 & mask) == target`, writing
@@ -2334,6 +2447,8 @@ mod tree_test {
         let mut got_each = std::vec![[0u8; OUT_LEN]; 16];
         let mut got_counter = std::vec![[0u8; OUT_LEN]; 18];
         let mut got_counter16 = std::vec![[0u8; 16]; 18];
+        let mut got_counter40 = std::vec![[0u8; 40]; 18];
+        let mut got_counter48 = std::vec![[0u8; 48]; 18];
         let mut got_find = [(0u32, [0u8; OUT_LEN]); 1];
         crate::RAN.with(|r| r.set(0));
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
@@ -2359,6 +2474,14 @@ mod tree_test {
         assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 TreeHasher trunc16 counters must not try to take the SME2 turn");
         hash_counter_range_trunc16(Mode::Plain, &tmpl, 12, 7, &mut got_counter16[..17]);
         assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 free trunc16 counters must not try to take the SME2 turn");
+        tree.hash_counter_range_xof40(&tmpl, 12, 7, &mut got_counter40[..17]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 TreeHasher xof40 counters must not try to take the SME2 turn");
+        hash_counter_range_xof40(Mode::Plain, &tmpl, 12, 7, &mut got_counter40[..17]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 free xof40 counters must not try to take the SME2 turn");
+        tree.hash_counter_range_xof48(&tmpl, 12, 7, &mut got_counter48[..17]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 TreeHasher xof48 counters must not try to take the SME2 turn");
+        hash_counter_range_xof48(Mode::Plain, &tmpl, 12, 7, &mut got_counter48[..17]);
+        assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 free xof48 counters must not try to take the SME2 turn");
         let _ = tree.find_counter_range(&tmpl, 12, 7, 17, u32::MAX, 0, &mut got_find);
         assert_eq!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "17 TreeHasher find counters must not try to take the SME2 turn");
         let _ = find_counter_range(Mode::Plain, &tmpl, 12, 7, 17, u32::MAX, 0, &mut got_find);
@@ -2423,6 +2546,18 @@ mod tree_test {
         crate::RAN.with(|r| r.set(0));
         hash_counter_range_trunc16(Mode::Plain, &tmpl, 12, 7, &mut got_counter16);
         assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 free trunc16 counters must consult the SME2 turn");
+        crate::RAN.with(|r| r.set(0));
+        tree.hash_counter_range_xof40(&tmpl, 12, 7, &mut got_counter40);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 TreeHasher xof40 counters must consult the SME2 turn");
+        crate::RAN.with(|r| r.set(0));
+        hash_counter_range_xof40(Mode::Plain, &tmpl, 12, 7, &mut got_counter40);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 free xof40 counters must consult the SME2 turn");
+        crate::RAN.with(|r| r.set(0));
+        tree.hash_counter_range_xof48(&tmpl, 12, 7, &mut got_counter48);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 TreeHasher xof48 counters must consult the SME2 turn");
+        crate::RAN.with(|r| r.set(0));
+        hash_counter_range_xof48(Mode::Plain, &tmpl, 12, 7, &mut got_counter48);
+        assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 free xof48 counters must consult the SME2 turn");
         crate::RAN.with(|r| r.set(0));
         let _ = tree.find_counter_range(&tmpl, 12, 7, 18, u32::MAX, 0, &mut got_find);
         assert_ne!(crate::RAN.with(|r| r.get()) & crate::Ran::TurnTaken as u32, 0, "18 TreeHasher find counters must consult the SME2 turn");

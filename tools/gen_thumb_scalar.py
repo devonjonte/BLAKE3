@@ -15,12 +15,11 @@ CCR.UNALIGN_TRP = 1):
          uint32_t out[16]           // r3: 16 u32 output words
      );
 
-2. Short-block (`block_len <= 36`, `m[9..15] == 0`) in-place compression (8 output words):
-     void blake3_servil_compress8_w36a_thumbv8m(
-         uint32_t cv[8],            // r0: 8 u32 chaining value words (read & overwritten in place)
-         const uint32_t msg9[9],    // r1: 9 u32 little-endian message words (4-byte aligned; m[9..15] == 0)
-         const uint32_t meta[4]     // r2: [counter_lo, counter_hi, block_len, flags]
-     );
+2. Short-block / 8-word in-place compressions (8 output words, zero-word pruned):
+     void blake3_servil_compress8_w16a_thumbv8m(uint32_t cv[8], const uint32_t msg4[4],   const uint32_t meta[4]);
+     void blake3_servil_compress8_w36a_thumbv8m(uint32_t cv[8], const uint32_t msg9[9],   const uint32_t meta[4]);
+     void blake3_servil_compress8_w48a_thumbv8m(uint32_t cv[8], const uint32_t msg12[12], const uint32_t meta[4]);
+     void blake3_servil_compress8_w64a_thumbv8m(uint32_t cv[8], const uint32_t msg16[16], const uint32_t meta[4]);
 
 3. Byte-only unaligned 64-byte unpacker (never folded to unaligned `ldr` by LLVM):
      void blake3_servil_unpack16_thumbv8m(
@@ -201,24 +200,25 @@ def emit_compress16(out):
     out.append(".size blake3_servil_compress16a_thumbv8m, . - blake3_servil_compress16a_thumbv8m")
 
 
-def emit_compress8_w36(out):
-    # Frame: push {r4-r11, lr} = 36 B + local 60 B = 96 B (8-byte AAPCS aligned).
-    # [sp, #0..#32]  : 9 message words (36 B; m[9..15] are statically 0)
-    # [sp, #36..#48] : v12..v15 (16 B)
-    # [sp, #52]      : saved cv pointer (in-place destination)
-    # [sp, #56]      : 4 B padding -> 60 + 36 = 96 B (8-byte aligned)
-    v12_off = 36
-    cv_off = 52
-    local_bytes = 60
+def emit_compress8(out, name, active_words):
+    # Frame: push {r4-r11, lr} = 36 B + local_bytes == 0 (mod 8) AAPCS aligned.
+    # [sp, #0..#4*(active_words-1)] : active_words message words (trailing words == 0)
+    # [sp, #v12_off..#v12_off+12]   : v12..v15 (16 B)
+    # [sp, #cv_off]                 : saved cv pointer (in-place destination)
+    v12_off = 4 * active_words
+    cv_off = v12_off + 16
+    raw = cv_off + 4
+    local_bytes = raw + ((4 - raw) % 8)
+    assert (36 + local_bytes) % 8 == 0
 
     out.append("")
-    out.append('.section .text.blake3_servil_compress8_w36a_thumbv8m,"ax",%progbits')
+    out.append(f'.section .text.{name},"ax",%progbits')
     out.append(".align 2")
-    out.append(".global blake3_servil_compress8_w36a_thumbv8m")
-    out.append(".type blake3_servil_compress8_w36a_thumbv8m, %function")
+    out.append(f".global {name}")
+    out.append(f".type {name}, %function")
     out.append(".thumb_func")
-    out.append(".global blake3_servil_compress8_w36a_thumbv8m_end")
-    out.append("blake3_servil_compress8_w36a_thumbv8m:")
+    out.append(f".global {name}_end")
+    out.append(f"{name}:")
     out.append("        push.w {r4-r11, lr}")
     out.append(f"        sub.w sp, sp, #{local_bytes}")
     out.append(f"        str.w r0, [sp, #{cv_off}]")
@@ -229,8 +229,8 @@ def emit_compress8_w36(out):
     for i in range(4):
         out.append(f"        str.w r{4 + i}, [sp, #{v12_off + 4 * i}]")
 
-    # Copy only 9 active message words (m[9..15] == 0 statically pruned).
-    emit_word_copy(out, 9)
+    # Copy only active_words message words (words >= active_words statically pruned).
+    emit_word_copy(out, active_words)
 
     # Load cv[0..7] into r0..r7 (r0 last).
     for i in range(4, 8):
@@ -244,7 +244,7 @@ def emit_compress8_w36(out):
         out.append(f"        movw r{8 + i}, #0x{val & 0xFFFF:04x}")
         out.append(f"        movt r{8 + i}, #0x{(val >> 16) & 0xFFFF:04x}")
 
-    emit_rounds(out, v12_off, active_words=9)
+    emit_rounds(out, v12_off, active_words=active_words)
 
     # In-place output cv[i] = v[i] ^ v[i + 8] for i = 0..7 (pending ror #7 on v4..v7, ror #8 on v12..v15).
     out.append(f"        ldr.w lr, [sp, #{cv_off}]")
@@ -259,8 +259,8 @@ def emit_compress8_w36(out):
 
     out.append(f"        add.w sp, sp, #{local_bytes}")
     out.append("        pop.w {r4-r11, pc}")
-    out.append("blake3_servil_compress8_w36a_thumbv8m_end:")
-    out.append(".size blake3_servil_compress8_w36a_thumbv8m, . - blake3_servil_compress8_w36a_thumbv8m")
+    out.append(f"{name}_end:")
+    out.append(f".size {name}, . - {name}")
 
 
 def emit_unpack16(out):
@@ -309,7 +309,10 @@ def main():
         ".thumb",
     ]
     emit_compress16(out)
-    emit_compress8_w36(out)
+    emit_compress8(out, "blake3_servil_compress8_w16a_thumbv8m", active_words=4)
+    emit_compress8(out, "blake3_servil_compress8_w36a_thumbv8m", active_words=9)
+    emit_compress8(out, "blake3_servil_compress8_w48a_thumbv8m", active_words=12)
+    emit_compress8(out, "blake3_servil_compress8_w64a_thumbv8m", active_words=16)
     emit_unpack16(out)
     print("\n".join(out) + "\n")
 
