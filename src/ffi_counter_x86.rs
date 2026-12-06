@@ -2,7 +2,7 @@
 //! (8-lane, `w4/w9/w16`) zero-word-pruned counter-range and early-exit `find`
 //! FFI wrappers (#511, #585).
 
-use super::{FindHitCtx, base_and_word, counter_out_mode, mask_and_target_u64, pack_flags_and_len, run_find_loop, wrapping_add_usize};
+use super::{FindHitCtx, TRUNC16_LEN, base_and_word, mask_and_target_u64, pack_flags_and_len, run_find_loop, wrapping_add_usize};
 use crate::{BLOCK_LEN, CVWords, OUT_LEN, platform::Platform};
 
 pub(super) use ffi_x86::{avx2_counter_kernel, avx2_find_kernel, avx512_counter_kernel, avx512_counter_x32_kernel, avx512_find_kernel};
@@ -17,8 +17,10 @@ pub(super) fn hash_counter_groups<const OUT: usize>(
     out: &mut [[u8; OUT]],
     platform: Platform,
 ) -> usize {
-    let out_mode = const { counter_out_mode::<OUT>() };
-    let flags_and_len = pack_flags_and_len(root_flags, blen_u8, out_mode);
+    const {
+        assert!(OUT == OUT_LEN || OUT == TRUNC16_LEN);
+    }
+    let flags_and_len = pack_flags_and_len(root_flags, blen_u8, OUT == TRUNC16_LEN);
     let mut done = 0usize;
 
     if matches!(platform, Platform::AVX512 { .. }) {
@@ -85,7 +87,7 @@ pub(super) fn find_counter_groups(
     matches: &mut [(u32, [u8; OUT_LEN])],
     found: &mut usize,
 ) -> u64 {
-    let flags_and_len = pack_flags_and_len(ctx.root_flags, ctx.blen_u8, 0);
+    let flags_and_len = pack_flags_and_len(ctx.root_flags, ctx.blen_u8, false);
     let mt = mask_and_target_u64(ctx.mask, ctx.target);
     let mut off = 0u64;
 

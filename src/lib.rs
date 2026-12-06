@@ -138,13 +138,7 @@
 //!   [`throughput::update_each`], [`throughput::finalize_each`],
 //!   [`throughput::hash_counter_range`], [`throughput::hash_chains_32_trunc16`],
 //!   [`throughput::hash_chains_varlen_32_trunc16`],
-//!   [`throughput::hash_chains_36_trunc20`],
-//!   [`throughput::hash_chains_varlen_36_trunc20`],
-//!   [`throughput::hash_chains_40_trunc24`],
-//!   [`throughput::hash_chains_varlen_40_trunc24`],
 //!   [`throughput::hash_merkle_path_16`],
-//!   [`throughput::hash_merkle_path_20`],
-//!   [`throughput::hash_merkle_path_24`],
 //!   [`Hasher::update`](convenience::Hasher::update),
 //!   [`Hasher::finalize`](convenience::Hasher::finalize), and [`OutputReader`].
 //!   On AArch64 Linux/macOS hosts with 512-bit SME2, the first post-init whole
@@ -1279,11 +1273,6 @@ pub(crate) mod domain {
         }
 
         #[inline(always)]
-        pub(crate) const fn from_raw(key: CVWords, flags: u8) -> Self {
-            Self { key, flags }
-        }
-
-        #[inline(always)]
         pub(crate) const fn key(&self) -> &CVWords {
             &self.key
         }
@@ -1510,34 +1499,6 @@ pub(crate) fn hash_many_trunc16_serial(input: &[u8], message_len: usize, slot: u
     let platform = Platform::detect();
     let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
     many::hash_many_trunc16_on(input, message_len, slot, key, flags, out, turn.platform());
-}
-
-#[inline]
-pub(crate) fn hash_many_trunc20_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; 20]]) {
-    let platform = Platform::detect();
-    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
-    many::hash_many_trunc20_on(input, message_len, slot, key, flags, out, turn.platform());
-}
-
-#[inline]
-pub(crate) fn hash_many_xof40_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; 40]]) {
-    let platform = Platform::detect();
-    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
-    many::hash_many_xof40_on(input, message_len, slot, key, flags, out, turn.platform());
-}
-
-#[inline]
-pub(crate) fn hash_many_trunc24_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; 24]]) {
-    let platform = Platform::detect();
-    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
-    many::hash_many_trunc24_on(input, message_len, slot, key, flags, out, turn.platform());
-}
-
-#[inline]
-pub(crate) fn hash_many_xof48_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; 48]]) {
-    let platform = Platform::detect();
-    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
-    many::hash_many_xof48_on(input, message_len, slot, key, flags, out, turn.platform());
 }
 
 mod hasher;

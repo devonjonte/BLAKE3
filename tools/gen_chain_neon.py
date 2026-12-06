@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """Generate c/blake3_chain_neon_aarch64.S: 11-lane AArch64 NEON dual-quad +
 3 sequential scalar (8+3) fused multi-step hash-chain kernels for 32-byte
-(`chain32_trunc16`, #584/#607), 36-byte (`chain36_trunc20`, N=20), and
-40-byte (`chain40_trunc24`, N=24) slots:
+(`chain32_trunc16`, #584/#607) slots:
 
 - `blake3_servil_neon_p11_chain32_trunc16`: fixed-step groups of 11 chains (32 B -> 16 B).
 - `blake3_servil_neon_p11_chain32_varlen_trunc16`: single-entry continuous-refill varlen (32 B -> 16 B).
-- `blake3_servil_neon_p11_chain36_trunc20`: fixed-step groups of 11 chains (36 B -> 20 B).
-- `blake3_servil_neon_p11_chain36_varlen_trunc20`: single-entry continuous-refill varlen (36 B -> 20 B).
-- `blake3_servil_neon_p11_chain40_trunc24`: fixed-step groups of 11 chains (40 B -> 24 B).
-- `blake3_servil_neon_p11_chain40_varlen_trunc24`: single-entry continuous-refill varlen (40 B -> 24 B).
 
 x18 untouched; d8-d15 and x19-x30 preserved.
 
@@ -1042,10 +1037,6 @@ def main():
         ".text",
         emit_kernel("blake3_servil_neon_p11_chain32_trunc16", 8),
         emit_varlen_kernel("blake3_servil_neon_p11_chain32_varlen_trunc16", 8),
-        emit_kernel("blake3_servil_neon_p11_chain36_trunc20", 9),
-        emit_varlen_kernel("blake3_servil_neon_p11_chain36_varlen_trunc20", 9),
-        emit_kernel("blake3_servil_neon_p11_chain40_trunc24", 10),
-        emit_varlen_kernel("blake3_servil_neon_p11_chain40_varlen_trunc24", 10),
         '#if defined(__ELF__) && defined(__linux__)\n.section .note.GNU-stack,"",@progbits\n#endif',
     ]
     print("\n\n".join(parts))

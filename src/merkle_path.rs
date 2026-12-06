@@ -1,22 +1,19 @@
 //! Zero-copy, zero-`unsafe`, zero-word-pruned Merkle authentication-path climb
-//! for [`crate::throughput::hash_merkle_path_16`],
-//! [`crate::throughput::hash_merkle_path_20`],
-//! [`crate::throughput::hash_merkle_path_24`], and their
-//! [`crate::throughput::TreeHasher`] counterparts.
+//! for [`crate::throughput::hash_merkle_path_16`] and its
+//! [`crate::throughput::TreeHasher`] counterpart.
 //!
 //! Starting from `cur = *leaf`, each level `h in 0..siblings.len()` hashes the
-//! `(16 + 2 * N)`-byte single-block message (`N in {16, 20, 24}`):
+//! 48-byte single-block message:
 //!
 //! ```text
-//! [prefix[0..3] || start_h.wrapping_add(h) || prefix[4..12] || LE32(u_h) || left(N) || right(N)]
+//! [prefix[0..3] || start_h.wrapping_add(h) || prefix[4..12] || LE32(u_h) || left(16) || right(16)]
 //! ```
 //!
 //! where `u_h` is the low 32 bits of `leaf_index >> (h + 1)` (`0` once
 //! `h + 1 >= 64`), and `(left, right)` is `(cur, siblings[h])` if bit `h` of
 //! `leaf_index` is `0` (`(siblings[h], cur)` otherwise), keeping the key words,
-//! prefix words, and running `N`-byte node in registers across all levels and
-//! omitting constant-zero message words (`m[12..16]` for `N = 16`, `m[14..16]`
-//! for `N = 20`) at compile time.
+//! prefix words, and running 16-byte node in registers across all levels and
+//! omitting constant-zero message words (`m[12..16]`) at compile time.
 
 use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, CVWords, IV, Platform, ROOT};
 
@@ -65,14 +62,9 @@ fn compress_block_trunc<const NWORDS: usize, const OUT_WORDS: usize>(
     m: &[u32; NWORDS],
 ) -> [u32; OUT_WORDS] {
     const {
-        assert!((NWORDS == 12 && OUT_WORDS == 4) || (NWORDS == 14 && OUT_WORDS == 5) || (NWORDS == 16 && OUT_WORDS == 6));
+        assert!(NWORDS == 12 && OUT_WORDS == 4);
     }
-    let block_len: u32 = match NWORDS {
-        12 => 48,
-        14 => 56,
-        16 => 64,
-        _ => unreachable!(),
-    };
+    let block_len: u32 = 48;
     let mut s = [k04, r0_a1, k26, k37, key[4], r0_b1, key[6], key[7], IV[0], r0_c1, IV[2], IV[3], 0, r0_d1, block_len, flags];
     macro_rules! mw {
         ($idx:expr) => {
@@ -174,18 +166,13 @@ fn climb_path_inplace<const N: usize>(
     platform: Platform,
 ) -> [u8; N] {
     const {
-        assert!(N == 16 || N == 20 || N == 24);
+        assert!(N == 16);
     }
     if siblings.is_empty() {
         return *leaf;
     }
     let root_flags = flags | ROOT_BLOCK_FLAGS;
-    let block_len: u8 = match N {
-        16 => 48,
-        20 => 56,
-        24 => 64,
-        _ => unreachable!(),
-    };
+    let block_len: u8 = 48;
     let mut block = [0u8; BLOCK_LEN];
     block[..12].copy_from_slice(prefix);
     let mut cur = *leaf;
@@ -306,61 +293,19 @@ pub(crate) fn hash_merkle_path_16_on(
     }
 }
 
-/// Climb `siblings.len()` Merkle levels of 20-byte nodes (`56 B -> 20 B` per level).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn hash_merkle_path_20_on(
-    prefix: &[u8; 12],
-    start_h: u8,
-    leaf_index: u64,
-    leaf: &[u8; 20],
-    siblings: &[[u8; 20]],
-    key: &CVWords,
-    flags: u8,
-    platform: Platform,
-) -> [u8; 20] {
-    if use_inplace_climb() {
-        climb_path_inplace::<20>(prefix, start_h, leaf_index, leaf, siblings, key, flags, platform)
-    } else {
-        climb_path_scalar::<20, 14, 5>(prefix, start_h, leaf_index, leaf, siblings, key, flags)
-    }
-}
-
-/// Climb `siblings.len()` Merkle levels of 24-byte nodes (`64 B -> 24 B` per level).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn hash_merkle_path_24_on(
-    prefix: &[u8; 12],
-    start_h: u8,
-    leaf_index: u64,
-    leaf: &[u8; 24],
-    siblings: &[[u8; 24]],
-    key: &CVWords,
-    flags: u8,
-    platform: Platform,
-) -> [u8; 24] {
-    if use_inplace_climb() {
-        climb_path_inplace::<24>(prefix, start_h, leaf_index, leaf, siblings, key, flags, platform)
-    } else {
-        climb_path_scalar::<24, 16, 6>(prefix, start_h, leaf_index, leaf, siblings, key, flags)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{DERIVE_KEY_MATERIAL, KEYED_HASH};
 
     #[test]
-    fn scalar_and_inplace_climbs_agree_across_all_widths_modes_and_boundaries() {
+    fn scalar_and_inplace_climbs_agree_across_modes_and_boundaries() {
         crate::initialize();
         let platform = Platform::detect();
         let key: CVWords = [0x1111_2222, 0x3333_4444, 0x5555_6666, 0x7777_8888, 0x9999_aaaa, 0xbbbb_cccc, 0xdddd_eeee, 0xffff_0001];
-        let prefix = *b"BLINCS-node0";
+        let prefix = *b"merkle-node0";
         let l16 = [0x13u8; 16];
         let s16: [[u8; 16]; 14] = core::array::from_fn(|i| [u8::try_from(0x20 + i).unwrap(); 16]);
-        let l20 = [0x27u8; 20];
-        let s20: [[u8; 20]; 14] = core::array::from_fn(|i| [u8::try_from(0x40 + i).unwrap(); 20]);
-        let l24 = [0x3bu8; 24];
-        let s24: [[u8; 24]; 14] = core::array::from_fn(|i| [u8::try_from(0x60 + i).unwrap(); 24]);
 
         for flags in [0u8, KEYED_HASH, DERIVE_KEY_MATERIAL] {
             for start_h in [0u8, 7, 254, 255] {
@@ -369,14 +314,6 @@ mod tests {
                         assert_eq!(
                             climb_path_scalar::<16, 12, 4>(&prefix, start_h, leaf_index, &l16, &s16[..h], &key, flags),
                             climb_path_inplace::<16>(&prefix, start_h, leaf_index, &l16, &s16[..h], &key, flags, platform)
-                        );
-                        assert_eq!(
-                            climb_path_scalar::<20, 14, 5>(&prefix, start_h, leaf_index, &l20, &s20[..h], &key, flags),
-                            climb_path_inplace::<20>(&prefix, start_h, leaf_index, &l20, &s20[..h], &key, flags, platform)
-                        );
-                        assert_eq!(
-                            climb_path_scalar::<24, 16, 6>(&prefix, start_h, leaf_index, &l24, &s24[..h], &key, flags),
-                            climb_path_inplace::<24>(&prefix, start_h, leaf_index, &l24, &s24[..h], &key, flags, platform)
                         );
                     }
                 }

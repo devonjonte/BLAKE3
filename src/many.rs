@@ -61,12 +61,12 @@ pub fn assert_slots(input: &[u8], len: usize, slot: usize, count: usize) {
 }
 
 /// Whether messages of `len` bytes at a stride of `slot` are packed: the
-/// stride is the message, one of the four supported packed widths (16, 32,
-/// 48, or 56 bytes), so the block's remaining bytes are not in memory (`Packed`
+/// stride is the message, one of the three supported packed widths (16, 32,
+/// or 48 bytes), so the block's remaining bytes are not in memory (`Packed`
 /// or `&[[u8; N]]`).
 #[inline]
 pub(crate) fn packed(len: usize, slot: usize) -> bool {
-    matches!(len, 16 | 32 | 48 | 56) && slot == len
+    matches!(len, 16 | 32 | 48) && slot == len
 }
 
 /// `outputs[i] = hash(input[i * slot..][..len])` for every message, with
@@ -208,33 +208,9 @@ fn packed_rem_serial_limit(platform: Platform) -> usize {
     }
 }
 
-/// Contiguous fixed-length single-block messages routed directly through
-/// `ffi_packed` truncated/XOF kernels (`16`, `32`, `48`, `56`, or `64` B).
-#[inline]
-pub(crate) fn packed_trunc_or_xof(len: usize, slot: usize) -> bool {
-    matches!(len, 16 | 32 | 48 | 56 | 64) && slot == len
-}
-
-/// On x86-64 below AVX-512 (`AVX2` / `SSE41`), `output8`/`sse41` + `TRUNC_TILE`
-/// beats `packed64` for 64-byte truncated digests (`13.02` vs `13.50 ns/comp`
-/// on Zen 3); on AVX-512 (`-36.9%`), NEON (`-14.1%`), SME2, and MVE (`hash_packed_mve`
-/// in `ffi_cortex_m`) — and for XOF outputs everywhere — `packed64` wins cleanly.
-#[inline]
-fn use_packed_for_trunc(len: usize, slot: usize, platform: Platform) -> bool {
-    if !packed_trunc_or_xof(len, slot) {
-        return false;
-    }
-    #[cfg(target_arch = "x86_64")]
-    if len == BLOCK_LEN && !matches!(platform, Platform::AVX512 { .. }) {
-        return false;
-    }
-    let _ = platform;
-    true
-}
-
-/// `outputs[i] = hash(input[i * slot..][..len])[..OUT]` (`OUT` in `{16, 20, 24}`)
+/// `outputs[i] = hash(input[i * slot..][..len])[..OUT]` (`OUT == 16`)
 /// for every message, writing truncated digests directly from the packed SIMD
-/// kernels when `use_packed_for_trunc(len, slot, platform)` holds.
+/// kernels when `packed(len, slot)` holds (`16`, `32`, or `48` B).
 pub(crate) fn hash_many_trunc_on<const OUT: usize>(
     input: &[u8],
     len: usize,
@@ -244,7 +220,7 @@ pub(crate) fn hash_many_trunc_on<const OUT: usize>(
     outputs: &mut [[u8; OUT]],
     platform: Platform,
 ) {
-    const { assert!(OUT == 16 || OUT == 20 || OUT == 24, "truncated hash_many output is 16, 20, or 24 bytes") };
+    const { assert!(OUT == 16, "truncated hash_many output is 16 bytes") };
     assert_slots(input, len, slot, outputs.len());
     if outputs.len() <= 1 {
         if let Some(first) = outputs.first_mut() {
@@ -254,7 +230,7 @@ pub(crate) fn hash_many_trunc_on<const OUT: usize>(
         }
         return;
     }
-    if use_packed_for_trunc(len, slot, platform) {
+    if packed(len, slot) {
         let done = crate::ffi_packed::hash_packed_groups::<OUT>(input, len, key, flags, outputs, platform);
         let rem = outputs.len() - done;
         if rem > 0 {
@@ -295,74 +271,6 @@ pub fn hash_many_trunc16_on(input: &[u8], len: usize, slot: usize, key: &CVWords
     hash_many_trunc_on::<16>(input, len, slot, key, flags, outputs, platform);
 }
 
-/// `outputs[i] = hash(input[i * slot..][..len])[..20]` for every message.
-pub fn hash_many_trunc20_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 20]], platform: Platform) {
-    hash_many_trunc_on::<20>(input, len, slot, key, flags, outputs, platform);
-}
-
-/// `outputs[i] = hash(input[i * slot..][..len])[..24]` for every message.
-pub fn hash_many_trunc24_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 24]], platform: Platform) {
-    hash_many_trunc_on::<24>(input, len, slot, key, flags, outputs, platform);
-}
-
-#[inline]
-fn hash_serial_xof_on<const OUT: usize>(msg: &[u8], key: &CVWords, flags: u8, platform: Platform) -> [u8; OUT] {
-    const { assert!(OUT == 40 || OUT == 48, "single-block XOF hash_many output is 40 or 48 bytes") };
-    let mut out = [0u8; OUT];
-    if msg.len() <= BLOCK_LEN {
-        let mut block = [0u8; BLOCK_LEN];
-        block[..msg.len()].copy_from_slice(msg);
-        let block_len = u8::try_from(msg.len()).expect("single-block message length fits in u8");
-        let full = platform.compress_xof(key, &block, block_len, 0, flags | CHUNK_START | CHUNK_END | ROOT);
-        out.copy_from_slice(&full[..OUT]);
-    } else {
-        let mut h = crate::incremental::Hasher::from_core(crate::incremental::HasherCore::new_from(crate::Domain::from_raw(*key, flags), platform));
-        h.update(msg);
-        h.finalize_xof().fill(&mut out);
-    }
-    out
-}
-
-fn hash_many_xof_on<const OUT: usize>(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) {
-    const { assert!(OUT == 40 || OUT == 48, "single-block XOF hash_many output is 40 or 48 bytes") };
-    assert_slots(input, len, slot, outputs.len());
-    if outputs.len() <= 1 {
-        if let Some(first) = outputs.first_mut() {
-            crate::ran(crate::Ran::MessageAlone);
-            *first = hash_serial_xof_on::<OUT>(&input[..len], key, flags, platform);
-        }
-        return;
-    }
-    if packed_trunc_or_xof(len, slot) {
-        let done = crate::ffi_packed::hash_packed_groups::<OUT>(input, len, key, flags, outputs, platform);
-        for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
-            *dst = hash_serial_xof_on::<OUT>(msg, key, flags, platform);
-        }
-        return;
-    }
-    if len == 0 {
-        outputs.fill(hash_serial_xof_on::<OUT>(&[], key, flags, platform));
-        return;
-    }
-    for (i, dst) in outputs.iter_mut().enumerate() {
-        *dst = hash_serial_xof_on::<OUT>(&input[i * slot..][..len], key, flags, platform);
-    }
-}
-
-/// `outputs[i] = xof(input[i * slot..][..len])[..40]` for every message,
-/// writing 40-byte single-block XOF digests directly from the packed SIMD
-/// kernels when `packed_trunc_or_xof(len, slot)` holds (`16`, `32`, `48`, `56`, or `64` B).
-pub fn hash_many_xof40_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 40]], platform: Platform) {
-    hash_many_xof_on::<40>(input, len, slot, key, flags, outputs, platform);
-}
-
-/// `outputs[i] = xof(input[i * slot..][..len])[..48]` for every message,
-/// writing 48-byte single-block XOF digests directly from the packed SIMD
-/// kernels when `packed_trunc_or_xof(len, slot)` holds (`16`, `32`, `48`, `56`, or `64` B).
-pub fn hash_many_xof48_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 48]], platform: Platform) {
-    hash_many_xof_on::<48>(input, len, slot, key, flags, outputs, platform);
-}
-
 /// Packed messages (`len` bytes each, at a stride of `len`): full SIMD
 /// groups (and on AArch64 NEON, in-place overlapping or size-matched padded
 /// `8..=10`-message remainders; #583) run on the packed kernels in `ffi_packed`
@@ -370,9 +278,9 @@ pub fn hash_many_xof48_on(input: &[u8], len: usize, slot: usize, key: &CVWords, 
 /// (or SSE4.1 fallback) calls `hash_packed_expand` out of line.
 #[inline(never)]
 fn hash_packed(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
-    // Packed's four lengths, in every build: a block-length message sent
+    // Packed's three lengths, in every build: a block-length message sent
     // here would hash right and slow (a mutant of `packed` did).
-    assert!(matches!(len, 16 | 32 | 48 | 56), "packed messages are 16, 32, 48, or 56 bytes, not {len}");
+    assert!(matches!(len, 16 | 32 | 48), "packed messages are 16, 32, or 48 bytes, not {len}");
     let done = crate::ffi_packed::hash_packed_groups(input, len, key, flags, outputs, platform);
     let rem = outputs.len() - done;
     if rem == 0 {

@@ -402,11 +402,7 @@ def generate():
     _emit_compress4_mve(out, "blake3_servil_compress4_w4_mve", nwords=4, out_words=8)
     _emit_compress4_mve(out, "blake3_servil_compress4_w8_mve", nwords=8, out_words=8)
     _emit_compress4_mve(out, "blake3_servil_compress4_w12_mve", nwords=12, out_words=8)
-    _emit_compress4_mve(out, "blake3_servil_compress4_w4_xof12_mve", nwords=4, out_words=12)
-    _emit_compress4_mve(out, "blake3_servil_compress4_xof12_mve", nwords=16, out_words=12)
     _emit_chain_mve(out, "blake3_servil_chain32_trunc16_mve", nwords=8, out_words=4)
-    _emit_chain_mve(out, "blake3_servil_chain36_trunc20_mve", nwords=9, out_words=5)
-    _emit_chain_mve(out, "blake3_servil_chain40_trunc24_mve", nwords=10, out_words=6)
     return "\n".join(out)
 
 

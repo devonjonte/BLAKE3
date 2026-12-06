@@ -37,12 +37,9 @@ def assemble(src_name, march=None):
     return obj
 
 
-OUT_MODES = {0: (32, 8), 1: (16, 4), 2: (40, 10), 3: (48, 12)}
-
-
-def prove_counter_kernel(obj, name, lanes_per_group, n_words, counter_word, groups, is_sme2, out_mode=0):
+def prove_counter_kernel(obj, name, lanes_per_group, n_words, counter_word, groups, is_sme2, trunc16=False):
     n = lanes_per_group * groups
-    out_stride, out_words = OUT_MODES[out_mode]
+    out_stride = 16 if trunc16 else 32
     raw_tmpl = [byte_symbols(f"t_{w}_", 4) if w < n_words else [BitVecVal(0, 8)] * 4 for w in range(16)]
     flat_tmpl = [b for word in raw_tmpl for b in word]
     key = byte_symbols("key", 32)
@@ -62,7 +59,7 @@ def prove_counter_kernel(obj, name, lanes_per_group, n_words, counter_word, grou
     flags = BitVec("flags", 8)
     block_len = BitVec("blen", 8)
     base_and_word = ZeroExt(32, base) | BitVecVal(counter_word << 32, 64)
-    flags_and_len = ZeroExt(56, flags) | (ZeroExt(56, block_len) << 8) | BitVecVal(out_mode << 16, 64)
+    flags_and_len = ZeroExt(56, flags) | (ZeroExt(56, block_len) << 8) | BitVecVal((1 << 16) if trunc16 else 0, 64)
 
     m = s.m
     m.x[0] = Ptr("tmpl", 0)
@@ -93,6 +90,7 @@ def prove_counter_kernel(obj, name, lanes_per_group, n_words, counter_word, grou
     ctr0 = BitVecVal(0, 64)
     bl = ZeroExt(24, block_len)
     f32 = ZeroExt(24, flags)
+    out_words = 4 if trunc16 else 8
 
     for lane in range(n):
         msg = list(tmpl_words)
@@ -101,7 +99,7 @@ def prove_counter_kernel(obj, name, lanes_per_group, n_words, counter_word, grou
         got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
-                raise Unproved(f"{name} w={n_words} cw={counter_word} groups={groups} mode={out_mode}: lane {lane} word {wi} differs!")
+                raise Unproved(f"{name} w={n_words} cw={counter_word} groups={groups} t16={trunc16}: lane {lane} word {wi} differs!")
     return m.steps
 
 
@@ -347,18 +345,18 @@ def main():
     neon_obj = assemble("blake3_counter_neon_aarch64.S")
     cases = 0
 
-    # 1. Prove all 4 zero-word-pruned 18-lane SME2+int hybrid counter kernels (32 B, 16 B, 40 B XOF, 48 B XOF).
+    # 1. Prove all 4 zero-word-pruned 18-lane SME2+int hybrid counter kernels (32 B & 16 B outputs).
     for nw, cws in [(4, [0, 3]), (9, [0, 8]), (13, [0, 12]), (16, [0, 12, 15])]:
         kname = f"blake3_servil_sme2_counter_w{nw}"
         for cw in cws:
-            for groups, mode in [(0, 0), (1, 0), (1, 1), (1, 2), (1, 3), (2, 0), (2, 1), (2, 2), (2, 3)]:
-                if cw != cws[-1] and (groups != 1 or mode not in (0, 2, 3)):
+            for groups, trunc16 in [(0, False), (1, False), (1, True), (2, False), (2, True)]:
+                if cw != cws[-1] and (groups != 1 or trunc16):
                     continue
                 tk = time.monotonic()
-                steps = prove_counter_kernel(sme2_obj, kname, 18, nw, cw, groups, True, out_mode=mode)
+                steps = prove_counter_kernel(sme2_obj, kname, 18, nw, cw, groups, True, trunc16=trunc16)
                 cases += 1
                 print(
-                    f"PROVED {kname:<32} cw={cw:2d} g={groups} m={mode} "
+                    f"PROVED {kname:<32} cw={cw:2d} g={groups} t16={int(trunc16)} "
                     f"({18 * groups:2d} symbolic lanes, {steps:5d} steps) in {time.monotonic() - tk:.2f}s"
                 )
 
@@ -383,15 +381,15 @@ def main():
                 f"({steps:5d} steps) in {time.monotonic() - tk:.2f}s"
             )
 
-    # 3. Prove all 3 zero-word-pruned 11-lane NEON 8+3 counter kernels (32 B, 16 B, 40 B XOF, 48 B XOF).
+    # 3. Prove all 3 zero-word-pruned 11-lane NEON 8+3 counter kernels (32 B & 16 B).
     for nw in (4, 9, 16):
         kname = f"blake3_servil_neon_p11_counter_w{nw}"
-        for cw, groups, mode in [(0, 0, 0), (0, 1, 0), (0, 1, 2), (0, 1, 3), (nw - 1, 1, 1), (nw - 1, 2, 0), (nw - 1, 2, 1), (nw - 1, 2, 2), (nw - 1, 2, 3)]:
+        for cw, groups, t16 in [(0, 0, False), (0, 1, False), (nw - 1, 1, True), (nw - 1, 2, False), (nw - 1, 2, True)]:
             tk = time.monotonic()
-            steps = prove_counter_kernel(neon_obj, kname, 11, nw, cw, groups, False, out_mode=mode)
+            steps = prove_counter_kernel(neon_obj, kname, 11, nw, cw, groups, False, trunc16=t16)
             cases += 1
             print(
-                f"PROVED {kname:<32} cw={cw:2d} g={groups} m={mode} "
+                f"PROVED {kname:<32} cw={cw:2d} g={groups} t16={int(t16)} "
                 f"({11 * groups:2d} symbolic lanes, {steps:5d} steps) in {time.monotonic() - tk:.2f}s"
             )
 

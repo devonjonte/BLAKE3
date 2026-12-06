@@ -21,8 +21,6 @@ mod asm {
         pub fn blake3_servil_compress8_w64a_thumbv8m(cv: *mut u32, msg16: *const u32, meta: *const u32);
         pub fn blake3_servil_unpack16_thumbv8m(src: *const u8, dst: *mut u32);
         pub fn blake3_servil_chain32_trunc16_thumbv8m(key: *const u32, msg8: *mut u32, root_flags: u32, steps: u32);
-        pub fn blake3_servil_chain36_trunc20_thumbv8m(key: *const u32, msg9: *mut u32, root_flags: u32, steps: u32);
-        pub fn blake3_servil_chain40_trunc24_thumbv8m(key: *const u32, msg10: *mut u32, root_flags: u32, steps: u32);
         #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
         #[cfg(blake3_cortex_m_mve)]
@@ -32,15 +30,7 @@ mod asm {
         #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_compress4_w12_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
         #[cfg(blake3_cortex_m_mve)]
-        pub fn blake3_servil_compress4_w4_xof12_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
-        #[cfg(blake3_cortex_m_mve)]
-        pub fn blake3_servil_compress4_xof12_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
-        #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_chain32_trunc16_mve(key: *const u32, msg4: *mut u32, root_flags: u32, steps: u32);
-        #[cfg(blake3_cortex_m_mve)]
-        pub fn blake3_servil_chain36_trunc20_mve(key: *const u32, msg4: *mut u32, root_flags: u32, steps: u32);
-        #[cfg(blake3_cortex_m_mve)]
-        pub fn blake3_servil_chain40_trunc24_mve(key: *const u32, msg4: *mut u32, root_flags: u32, steps: u32);
     }
 }
 
@@ -79,8 +69,6 @@ type CortexMChainKernel = unsafe extern "C" fn(*const u32, *mut u32, u32, u32);
 const fn thumb_chain_kernel<const IN: usize, const OUT: usize>() -> CortexMChainKernel {
     match (IN, OUT) {
         (32, 16) => asm::blake3_servil_chain32_trunc16_thumbv8m,
-        (36, 20) => asm::blake3_servil_chain36_trunc20_thumbv8m,
-        (40, 24) => asm::blake3_servil_chain40_trunc24_thumbv8m,
         _ => panic!("unsupported chain shape"),
     }
 }
@@ -90,16 +78,13 @@ const fn thumb_chain_kernel<const IN: usize, const OUT: usize>() -> CortexMChain
 const fn mve_chain_kernel<const IN: usize, const OUT: usize>() -> CortexMChainKernel {
     match (IN, OUT) {
         (32, 16) => asm::blake3_servil_chain32_trunc16_mve,
-        (36, 20) => asm::blake3_servil_chain36_trunc20_mve,
-        (40, 24) => asm::blake3_servil_chain40_trunc24_mve,
         _ => panic!("unsupported chain shape"),
     }
 }
 
-/// Advance a single 32-byte (`IN == 32, OUT == 16`), 36-byte (`IN == 36, OUT == 20`),
-/// or 40-byte (`IN == 40, OUT == 24`) BLINCS WOTS chain for `steps >= 1` iterations
-/// inside a single Thumb-2 loop (`c/blake3_chain_thumbv8m.S`), preserving
-/// `CCR.UNALIGN_TRP = 1` safety on arbitrarily aligned `init` slices.
+/// Advance a single 32-byte (`IN == 32, OUT == 16`) hash chain for
+/// `steps >= 1` iterations inside a single Thumb-2 loop (`c/blake3_chain_thumbv8m.S`),
+/// preserving `CCR.UNALIGN_TRP = 1` safety on arbitrarily aligned `init` slices.
 ///
 /// Verification & stack boundary: `prove_thumb.py` Z3-proves the assembly
 /// kernels against BLAKE3's Lean spec for `steps in {1, 2, 3}` (generalization
@@ -403,32 +388,9 @@ fn compress4_short_mve(msg4: &[[u32; 4]; 16], block_len: u32, key: &CVWords, roo
     cv4
 }
 
-/// Run the Z3-proved 4-lane Helium MVE 12-word XOF kernel (`w4_xof12` or
-/// `xof12`) for 40- or 48-byte single-block XOF outputs.
-#[cfg(blake3_cortex_m_mve)]
-#[inline]
-fn compress4_xof12_short_mve(msg4: &[[u32; 4]; 16], block_len: u32, key: &CVWords, root_flags: u8) -> [[u32; 4]; 12] {
-    let mut cv4 = [[0u32; 4]; 12];
-    for w in 0..8 {
-        cv4[w] = [key[w]; 4];
-    }
-    let meta4 = [[0u32; 4], [0u32; 4], [block_len; 4], [u32::from(root_flags); 4]];
-    let kernel: unsafe extern "C" fn(*mut u32, *const u32, *const u32) =
-        if block_len <= 16 { asm::blake3_servil_compress4_w4_xof12_mve } else { asm::blake3_servil_compress4_xof12_mve };
-    // Sound: `cv4` holds 48 writable 4-byte-aligned u32 words (192 B) with
-    // `cv4[0..8]` initialized to `key`, `msg4` holds 64 readable words with
-    // trailing words past `block_len` zeroed, and `meta4` holds 16 readable
-    // words; both kernels are Z3-proved by `prove_thumb.py`.
-    unsafe {
-        kernel(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
-    }
-    cv4
-}
-
-/// Hash adjacent `N`-byte child pairs (`N` in `{16, 20, 24}`, `MSG_LEN` in
-/// `{48, 56, 64}`) in 4-lane Helium MVE quads (+ 3-pair padded tail) using the
-/// already-proved `blake3_servil_compress4_mve` kernel. Returns the number of
-/// completed pairs (`out.len() - done <= 2`).
+/// Hash adjacent 16-byte child pairs (`MSG_LEN == 48`) in 4-lane Helium MVE
+/// quads (+ 3-pair padded tail) using the proved `blake3_servil_compress4_*_mve`
+/// kernel. Returns the number of completed pairs (`out.len() - done <= 2`).
 #[cfg(blake3_cortex_m_mve)]
 pub(crate) fn hash_pairs_mve<const N: usize, const MSG_LEN: usize>(
     prefix_w: &[u32; 3],
@@ -476,11 +438,11 @@ pub(crate) fn hash_pairs_mve<const N: usize, const MSG_LEN: usize>(
     done
 }
 
-/// Hash contiguous packed messages (`len` in `{16, 32, 48, 56, 64}`, `OUT` in
-/// `{16, 20, 24, 32, 40, 48}`) in 4-lane Helium MVE quads (+ 3-message padded tail).
+/// Hash contiguous packed messages (`len` in `{16, 32, 48}`, `OUT` in
+/// `{16, 32}`) in 4-lane Helium MVE quads (+ 3-message padded tail).
 #[cfg(blake3_cortex_m_mve)]
 pub(crate) fn hash_packed_mve<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT]]) -> usize {
-    if OUT > 48 || OUT % 4 != 0 || len == 0 || len % 4 != 0 || len > BLOCK_LEN {
+    if OUT > OUT_LEN || OUT % 4 != 0 || len == 0 || len % 4 != 0 || len > BLOCK_LEN {
         return 0;
     }
     let in_words = len / 4;
@@ -502,23 +464,12 @@ pub(crate) fn hash_packed_mve<const OUT: usize>(input: &[u8], len: usize, key: &
                 msg4[w][lane] = unsafe { read_le_u32_unalign(base.add(w * 4)) };
             }
         }
-        if OUT <= OUT_LEN {
-            let cv4 = compress4_short_mve(&msg4, len_u32, key, root_flags);
-            for lane in 0..take {
-                let dst = outputs[done + lane].as_mut_ptr();
-                for w in 0..out_words {
-                    // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
-                    unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
-                }
-            }
-        } else {
-            let cv4 = compress4_xof12_short_mve(&msg4, len_u32, key, root_flags);
-            for lane in 0..take {
-                let dst = outputs[done + lane].as_mut_ptr();
-                for w in 0..out_words {
-                    // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
-                    unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
-                }
+        let cv4 = compress4_short_mve(&msg4, len_u32, key, root_flags);
+        for lane in 0..take {
+            let dst = outputs[done + lane].as_mut_ptr();
+            for w in 0..out_words {
+                // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
+                unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
             }
         }
         done += take;
@@ -570,7 +521,7 @@ pub(crate) fn hash_one_block_mve(messages: &[u8], outputs: &mut [[u8; OUT_LEN]],
 }
 
 /// Hash a single-block counter range (`4..=64 B` template, `OUT` in
-/// `{16, 32, 40, 48}`) in 4-lane Helium MVE quads (+ 3-counter padded tail),
+/// `{16, 32}`) in 4-lane Helium MVE quads (+ 3-counter padded tail),
 /// broadcasting the template once outside the loop.
 #[cfg(blake3_cortex_m_mve)]
 pub(crate) fn hash_counter_groups_mve<const OUT: usize>(
@@ -582,7 +533,7 @@ pub(crate) fn hash_counter_groups_mve<const OUT: usize>(
     root_flags: u8,
     out: &mut [[u8; OUT]],
 ) -> usize {
-    const { assert!(OUT <= 48 && OUT % 4 == 0) };
+    const { assert!(OUT <= OUT_LEN && OUT % 4 == 0) };
     assert!(counter_word < 16 && 4 * counter_word + 4 <= usize::from(blen_u8), "counter_word out of range");
     let out_words = OUT / 4;
     let mut msg4 = [[0u32; 4]; 16];
@@ -597,23 +548,12 @@ pub(crate) fn hash_counter_groups_mve<const OUT: usize>(
         let take = (out.len() - done).min(4);
         let base_u = start.wrapping_add(u32::try_from(done).expect("done fits in u32"));
         msg4[counter_word] = [base_u, base_u.wrapping_add(1), base_u.wrapping_add(2), base_u.wrapping_add(if take == 4 { 3 } else { 2 })];
-        if OUT <= OUT_LEN {
-            let cv4 = compress4_short_mve(&msg4, u32::from(blen_u8), key, root_flags);
-            for lane in 0..take {
-                let dst = out[done + lane].as_mut_ptr();
-                for w in 0..out_words {
-                    // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
-                    unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
-                }
-            }
-        } else {
-            let cv4 = compress4_xof12_short_mve(&msg4, u32::from(blen_u8), key, root_flags);
-            for lane in 0..take {
-                let dst = out[done + lane].as_mut_ptr();
-                for w in 0..out_words {
-                    // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
-                    unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
-                }
+        let cv4 = compress4_short_mve(&msg4, u32::from(blen_u8), key, root_flags);
+        for lane in 0..take {
+            let dst = out[done + lane].as_mut_ptr();
+            for w in 0..out_words {
+                // Sound: `w * 4 + 4 <= OUT`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT]`.
+                unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
             }
         }
         done += take;

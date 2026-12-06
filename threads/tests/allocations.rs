@@ -600,34 +600,16 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
         Counts::default(),
         "200 variable-length chains allocate nothing"
     );
-    let chain36_in = vec![[0x5bu8; 36]; 200];
-    let mut chain36_out = vec![[0u8; 20]; 200];
-    assert_eq!(
-        counts(|| throughput::hash_chains_varlen_36_trunc20(Mode::Plain, &chain36_in, &chain_steps, &mut chain36_out)),
-        Counts::default(),
-        "200 variable-length 36-byte chains allocate nothing"
-    );
-    let chain40_in = vec![[0x6cu8; 40]; 200];
-    let mut chain40_out = vec![[0u8; 24]; 200];
-    assert_eq!(
-        counts(|| throughput::hash_chains_varlen_40_trunc24(Mode::Plain, &chain40_in, &chain_steps, &mut chain40_out)),
-        Counts::default(),
-        "200 variable-length 40-byte chains allocate nothing"
-    );
     let mp_pfx = [0x5bu8; 12];
     let mp_key = [0x7eu8; 32];
     let mp_tree = throughput::TreeHasher::new(Mode::Keyed(&mp_key)).on_this_core();
     let mp_sibs16 = [[0x22u8; 16]; 14];
-    let mp_sibs20 = [[0x33u8; 20]; 14];
-    let mp_sibs24 = [[0x44u8; 24]; 14];
     assert_eq!(
         counts(|| {
             std::hint::black_box(throughput::hash_merkle_path_16(Mode::Plain, &mp_pfx, 0, 42, &[0x11u8; 16], &mp_sibs16));
-            std::hint::black_box(throughput::hash_merkle_path_20(Mode::Keyed(&mp_key), &mp_pfx, 0, 42, &[0x11u8; 20], &mp_sibs20));
-            std::hint::black_box(throughput::hash_merkle_path_24(Mode::DeriveKey("alloc merkle"), &mp_pfx, 0, 42, &[0x11u8; 24], &mp_sibs24));
+            std::hint::black_box(throughput::hash_merkle_path_16(Mode::Keyed(&mp_key), &mp_pfx, 0, 42, &[0x11u8; 16], &mp_sibs16));
+            std::hint::black_box(throughput::hash_merkle_path_16(Mode::DeriveKey("alloc merkle"), &mp_pfx, 0, 42, &[0x11u8; 16], &mp_sibs16));
             std::hint::black_box(mp_tree.hash_merkle_path_16(&mp_pfx, 0, 42, &[0x11u8; 16], &mp_sibs16));
-            std::hint::black_box(mp_tree.hash_merkle_path_20(&mp_pfx, 0, 42, &[0x11u8; 20], &mp_sibs20));
-            std::hint::black_box(mp_tree.hash_merkle_path_24(&mp_pfx, 0, 42, &[0x11u8; 24], &mp_sibs24));
         }),
         Counts::default(),
         "Merkle path climbs allocate nothing across Plain, Keyed, DeriveKey, and TreeHasher"

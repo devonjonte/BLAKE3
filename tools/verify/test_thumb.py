@@ -364,7 +364,7 @@ class ThumbVerifierTests(unittest.TestCase):
                     "blake3_servil_unpack16_thumbv8m",
                 ],
             ),
-            ("c/blake3_chain_thumbv8m.S", ["blake3_servil_chain32_trunc16_thumbv8m", "blake3_servil_chain36_trunc20_thumbv8m", "blake3_servil_chain40_trunc24_thumbv8m"]),
+            ("c/blake3_chain_thumbv8m.S", ["blake3_servil_chain32_trunc16_thumbv8m"]),
             (
                 "c/blake3_mve_thumbv8m.S",
                 [
@@ -372,11 +372,7 @@ class ThumbVerifierTests(unittest.TestCase):
                     "blake3_servil_compress4_w4_mve",
                     "blake3_servil_compress4_w8_mve",
                     "blake3_servil_compress4_w12_mve",
-                    "blake3_servil_compress4_w4_xof12_mve",
-                    "blake3_servil_compress4_xof12_mve",
                     "blake3_servil_chain32_trunc16_mve",
-                    "blake3_servil_chain36_trunc20_mve",
-                    "blake3_servil_chain40_trunc24_mve",
                 ],
             ),
         ]:

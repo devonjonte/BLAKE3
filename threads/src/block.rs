@@ -176,8 +176,8 @@ struct Line([u8; 128]);
 /// `count` messages of `N` bytes each, packed end to end with nothing
 /// between them, on a 128-byte boundary: a compact layout for many
 /// short messages of one length (a Merkle layer's leaves or digests)
-/// without per-message block padding in caller memory (`N` is 16, 32, 48, or
-/// 56; backing storage is `N` bytes per message rounded up once to a
+/// without per-message block padding in caller memory (`N` is 16, 32, or
+/// 48; backing storage is `N` bytes per message rounded up once to a
 /// 128-byte line). It reads and writes as a `[[u8; N]]`
 /// (`leaves[i] = digest`), and the batch calls take it as they take a
 /// [`Batch`]. For `Packed<32>` with an even count, the digests can also
@@ -190,7 +190,7 @@ struct Line([u8; 128]);
 ///   allocation's trailing padding.
 /// - `DerefMut` lets the caller replace message bytes without changing the
 ///   count or accessing trailing padding.
-/// - `Prepared` lends the contiguous 16-, 32-, 48-, or 56-byte messages
+/// - `Prepared` lends the contiguous 16-, 32-, or 48-byte messages
 ///   directly to batch calls.
 pub struct Packed<const N: usize> {
     lines: Vec<Line>,
@@ -198,7 +198,7 @@ pub struct Packed<const N: usize> {
 }
 
 impl<const N: usize> Packed<N> {
-    const FITS: () = assert!(N == 16 || N == 32 || N == 48 || N == 56, "Packed holds messages of 16, 32, 48, or 56 bytes");
+    const FITS: () = assert!(N == 16 || N == 32 || N == 48, "Packed holds messages of 16, 32, or 48 bytes");
 
     /// `count` messages of zeros, resident from the making.
     pub fn new(count: usize) -> Self {
@@ -248,7 +248,7 @@ impl<const N: usize> core::ops::DerefMut for Packed<N> {
 /// The batch calls' input: messages of one length, prepared so that a
 /// call reads them as they are. [`Batch`] holds them in blocks, any
 /// length; [`Packed`], owned `Vec<[u8; N]>` / `Box<[[u8; N]]>`
-/// and borrowed `&[[u8; N]]` slices (`N` = 16, 32, 48, or 56)
+/// and borrowed `&[[u8; N]]` slices (`N` = 16, 32, or 48)
 /// hold fixed-width messages end to end. Sealed: the crate's types and
 /// fixed-width byte-array collections/slices alone.
 pub trait Prepared: sealed::Sealed {
@@ -384,7 +384,7 @@ macro_rules! impl_prepared_slice {
     };
 }
 
-impl_prepared_slice!(16, 32, 48, 56);
+impl_prepared_slice!(16, 32, 48);
 
 #[cfg(test)]
 mod test {

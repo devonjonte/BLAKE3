@@ -5,77 +5,75 @@ figure names its machine.
 
 ## Added
 
-- **Zero-`unsafe` Merkle authentication-path climb APIs (`#627` `b2981f5c`):**
+- **Zero-`unsafe` Merkle authentication-path climb API (`#627` `b2981f5c`):**
   - Added portable, `#![no_std]`, zero-`unsafe`, zero-allocation
-    `throughput::hash_merkle_path_16`, `hash_merkle_path_20`, and
-    `hash_merkle_path_24` (plus matching `TreeHasher` and `blake3-servil`
-    wrappers) with `CPUID` leaf-0 `AuthenticAMD` detection selecting the
-    zero-word-pruned scalar path on AMD x86-64 / AArch64 / RISC-V and
-    in-place platform compression on Intel x86-64 and Cortex-M.
+    `throughput::hash_merkle_path_16` (plus matching `TreeHasher` and
+    `blake3-servil` wrappers) with `CPUID` leaf-0 `AuthenticAMD` detection
+    selecting the zero-word-pruned scalar path on AMD x86-64 / AArch64 /
+    RISC-V and in-place platform compression on Intel x86-64 and Cortex-M.
   - Measured 42-level climb speedups vs sequential `TreeHasher::hash`:
-    - AMD Ryzen 7 9700X (Zen 5): `N=16 -50.9%`, `N=20 -50.1%`, `N=24 -46.1%`.
-    - AmpereOne VM (AArch64): `N=16 -28.5%`, `N=20 -28.7%`, `N=24 -24.7%`.
-    - AMD EPYC 7443 (Zen 3): `N=16 -16.0%`, `N=20 -12.2%`, `N=24 -7.7%`.
-    - Intel Xeon Gold 6330 (Ice Lake): `N=16 -6.8%`, `N=20 -6.9%`, `N=24 -4.7%`.
-- **24-byte (`N = 24`) BLINCS-160 SIMD + Cortex-M batch, XOF, Merkle-pair, and chain suite (`#624` `f41c5d01`, `#625` `8408eee9`):**
-  - Added `throughput::hash_many_trunc24` (`&mut [[u8; 24]]`),
-    `throughput::hash_many_xof48` (`&mut [[u8; 48]]`, single-compression 48-byte
-    XOF), `throughput::hash_pairs_24_trunc24` (`12 B prefix + u32 counter + two
-    24 B children = 64 B -> 24 B`), `throughput::hash_chains_40_trunc24`, and
-    `throughput::hash_chains_varlen_40_trunc24` (and matching `TreeHasher` and
-    `blake3-servil` wrappers) across x86-64 AVX-512 (`x32`/`x16`), x86-64 AVX2
-    (`x8`), AArch64 SME2 (`19`/`18`/`16`-lane), AArch64 NEON (`11`-lane), and
-    Arm Cortex-M Thumb-2 scalar (`764` insns) + 4-lane Helium MVE (`1,507` insns).
-  - Full Z3 symbolic Lean-spec proofs across every added kernel (360 packed cases,
-    60 pair cases, 237 x86 chain cases, 165 AArch64 chain cases, and 10 Cortex-M
-    Thumb-2/MVE cases), plus `cross_check_x86.py` (`670/670` forms), QEMU
-    Cortex-M33/M55 cross-checks, guard-page, SME2 `TPIDR2`, and zero-allocation
-    tests.
+    - AMD Ryzen 7 9700X (Zen 5): `-50.9%`.
+    - AmpereOne VM (AArch64): `-28.5%`.
+    - AMD EPYC 7443 (Zen 3): `-16.0%`.
+    - Intel Xeon Gold 6330 (Ice Lake): `-6.8%`.
 
 ## Faster
 
-- **Round-0 key/zero fusion and hoisting across AVX2, AVX-512, SME2, and NEON chains, plus AArch64 short-batch tuning (`#626` `3aaa069a`, `#628` `a19b5523`):**
-  - Pre-broadcast and hoisted Round-0 loop-invariant state across AVX2 fixed
-    chains (`-2.3%` cycles on Zen 3 KeyGen, `-1.5%` on Sign) and SME2 `za0h`
-    fixed chains (`-20` SME2 vector instructions/step, zero stack spills).
-  - Precomputed `[k0+k4..k3+k7, k4..k7]` and fused Round-0 column half-steps
-    across all 6 AArch64 NEON 11-lane chain kernels (`-1.1%..-1.5%` on
-    AmpereOne) and all 9 AVX-512 16/32-lane chain kernels (`-0.8%..-2.3%` on
-    Xeon Gold 6330 Ice Lake; `-0.5%..-0.8%` on Ryzen 7 9700X Zen 5), verified
-    with `402/402` Z3 proofs (`237` x86 + `165` AArch64) and `674/674`
-    `cross_check_x86.py` forms.
-  - Unified `packed_rem_serial` for AArch64 `rem <= 2` (`-5.3%` on AmpereOne
-    `12x12` FORS batches) and `NEON_PAIRS_PAD_MIN = 7` (`-6.8%` at `n = 7` on
-    AmpereOne, removing `NEON_PAIRS_OVERLAP_MIN`).
-- **AVX-512 32-lane double-pumped varlen chains and Round-0 constant-prefix hoisting (`#623` `a7caed75`):**
-  - Added Z3-proved 32-lane double-pumped AVX-512 variable-length chain kernels
-    with latency-aware dispatch on wide AVX-512 (Zen 5) and Round-0 constant-prefix
-    hoisting in `emit_avx512_x32`.
-  - Measured on AMD EPYC 9255 (Zen 5 AVX-512) vs `73f8ce2f`:
-    - `chain32_varlen` 180 (`BLINCS-128` 5-layer sign): `10,338 -> 7,251 ns` (`-29.9%`).
-    - `chain36_varlen` 220 (`BLINCS-144` 5-layer sign): `12,222 -> 8,663 ns` (`-29.1%`).
-    - `chain32_fixed` `4608x15`: `231.2 -> 228.1 us` (`-1.3%`); `chain36_fixed`
-      `5632x15`: `286.0 -> 281.8 us` (`-1.5%`); latency-bound verify waves flat.
-- **Arm Cortex-M33/M4 Thumb-2 and Cortex-M55/M85 Helium MVE chain & compression speedups (`#620` `f7dd5ee9`, `#622` `057a0b29`):**
+- **Bare-metal Arm Cortex-M33/M4 Thumb-2 and Cortex-M55/M85 Helium MVE footprint, batch, and compression overhaul (`#620` `f7dd5ee9`, `#622` `057a0b29`, `#629` `a4ed04b6`):**
+  - Cut Cortex-M `initialize()` peak stack usage by `-87%` (`51.7 KiB -> 6.7 KiB`),
+    shrunk `core::mem::size_of::<Hasher>()` by `-87%` on scalar Cortex-M33
+    (`27 KiB -> 3.5 KiB`) and `-76%` on Cortex-M55 Helium MVE (`27 KiB -> 6.5 KiB`),
+    cut `probe_hasher` stack by `-83%` on M33 (`38.3 -> 6.5 KiB`), and reduced
+    `.text` Flash size by `-21.9%` on Cortex-M33 (`36.3 -> 28.4 KiB`) and
+    `-24.6%` on Cortex-M55 MVE (`74.4 -> 56.1 KiB`).
+  - Added zero-word-pruned 4-lane Armv8.1-M Helium MVE kernels
+    (`compress4_w4/w8/w12_mve` and `chain32_trunc16_mve`) and wired 4-lane MVE
+    dispatch across `hash_many`, `hash_many_trunc16`, `hash_pairs_16_trunc16`,
+    `hash_counter_range`, `hash_counter_range_trunc16`, and fixed/varlen
+    32-byte hash chains (`chain32_trunc16_mve` at `348` insns/step/lane,
+    `1.97x` fewer insns/step than scalar Thumb-2, with zero-allocation
+    64-chain LPT-quad varlen stack waves).
   - Deferred-rotation barrel-shifter fusion (`-220 ror.w`) and `r12`
     column/diagonal handoff shrunk `compress16a_thumbv8m` from `1,216` to `874`
-    instructions (`-28.1%`) and added zero-word-pruned `compress8_w36a_thumbv8m`
-    (`732` insns, `-39.8%`) plus in-loop Thumb-2 chain kernels (`chain32_trunc16`
-    at `684` insns/step, `chain36_trunc20` at `702` insns/step) with strict
-    `CCR.UNALIGN_TRP = 1` safety and untouched `CONTROL.FPCA`.
-  - Added 4-lane Armv8.1-M Helium MVE in-loop chain kernels with zero-word
-    pruning and Round-0 constant-prefix hoisting (`chain32_trunc16_mve` `348`
-    insns/step/lane, `1.97x` fewer insns/step than scalar Thumb-2;
-    `chain36_trunc20_mve` `353` insns/step/lane, `1.99x` fewer), wired with
-    zero-allocation LPT-quad varlen scheduling (64-chain stack waves).
-- **L1I-safe small-batch verify dispatch and overlapping wide tails (`#621` `f2b14ef7`):**
-  - Kept small cold verify batches inside L1I on x86-64 (AVX-512/AVX2) and
-    AArch64 (NEON/SME2) while covering post-loop remainders with overlapping
-    wide `x32`/`x8`/NEON tails; left `TreeHasher::hash` and `Hasher` untouched.
+    instructions (`-28.1%`) and added zero-word-pruned scalar Thumb-2 kernels
+    (`compress8_w16a`/`w36a`/`w48a`/`w64a`, `chain32_trunc16` at `684`
+    insns/step) with strict `CCR.UNALIGN_TRP = 1` safety and untouched
+    `CONTROL.FPCA`.
+- **AVX-512 32-lane double-pumped varlen chains and Round-0 hoisting (`#623` `a7caed75`, `#626` `3aaa069a`, `#628` `a19b5523`, `#630` `245d6d2c`):**
+  - Added Z3-proved 32-lane double-pumped AVX-512 variable-length chain kernels
+    with latency-aware dispatch on wide AVX-512 (Zen 5) and Round-0 constant-prefix
+    hoisting in `emit_avx512_x32`:
+    - AMD EPYC 9255 (Zen 5 AVX-512) vs `73f8ce2f`: `chain32_varlen` 180
+      `10,338 -> 7,251 ns` (`-29.9%`); `chain32_fixed` `4608x15` `231.2 -> 228.1 us` (`-1.3%`).
+  - Hoisted loop-invariant Round-0 state across AVX2 fixed chains (`-2.3%` cycles
+    on Zen 3), SME2 `za0h` fixed chains (`-20` SME2 vector instructions/step,
+    zero stack spills), AArch64 NEON 11-lane chains (`-1.1%..-1.5%` on AmpereOne),
+    AVX-512 16/32-lane chains (`-0.8%..-2.3%` on Xeon Gold 6330 Ice Lake;
+    `-0.5%..-0.8%` on Ryzen 7 9700X Zen 5), and 16-byte `hash_counter_range`
+    (`counter_w4` `-6.4%` on AMD EPYC 7443, `-5.6%` on AMD Ryzen 7 9700X,
+    `-0.8%` on Intel Xeon Gold 6330; `pairs16` `-1.0%..-2.3%` on EPYC 7443 /
+    Xeon 6330).
+  - Unified `packed_rem_serial` for AArch64 `rem <= 2` (`-5.3%` on AmpereOne
+    small packed batches) and `NEON_PAIRS_PAD_MIN = 7` (`-6.8%` at `n = 7` on
+    AmpereOne, removing `NEON_PAIRS_OVERLAP_MIN`).
+- **L1I-safe small-batch dispatch and overlapping wide tails (`#621` `f2b14ef7`):**
+  - Kept small cold batches inside L1I on x86-64 (AVX-512/AVX2) and AArch64
+    (NEON/SME2) while covering post-loop remainders with overlapping wide
+    `x32`/`x8`/NEON tails; left `TreeHasher::hash` and `Hasher` untouched.
+
+## Removed (Breaking Pre-1.0 Simplification)
+
+- **Removed unused 20-byte truncated/40-byte XOF APIs and `Packed<56>` (`#607`):**
+  - Removed `Packed<56>`, `Prepared` for `&[[u8; 56]]`, `hash_many_trunc20`,
+    `hash_many_xof40`, `hash_pairs_20_trunc20`, `hash_chains_36_trunc20`, and
+    `hash_chains_varlen_36_trunc20` (and their `TreeHasher` / `blake3-servil`
+    wrappers and generated assembly kernels — deleting ~98,000 lines of
+    generated assembly and 32 redundant kernels). The standard 32-byte BLAKE3
+    and 16-byte truncated/Merkle/chain/counter-range APIs remain in full.
 
 ## Simpler, Hardened, and Verified
 
-- **Extra two-family Rule 2 and Simplicity & Consistency audits across every `0.16.0` wave (`73f8ce2f`, `3fb7f938`):**
+- **Independent two-family Rule 2 and Simplicity & Consistency audits across every `0.16.0` wave (`73f8ce2f`, `3fb7f938`, `#629`):**
   - Closed a `CCR.UNALIGN_TRP = 1` unaligned-read hazard in Cortex-M
     `hash_chain_one` (using byte-only `read_volatile::<u8>` word assembly and
     saving `128 B` of Cortex-M stack), tightened `aligned_block_words` to return
@@ -85,6 +83,9 @@ figure names its machine.
     `tools/verify/thumb.py` with planted-fault unit tests in `test_thumb.py`,
     and extended QEMU Cortex-M33/M55 cross-checks through `steps = 255` with
     `u32::MAX` counter wraparound.
+  - All 12 Arm Cortex-M Thumb-2/MVE kernels (up from 2 in `0.15.0`) and all
+    x86-64 / AArch64 / RISC-V kernels are machine-checked in Z3 against the
+    BLAKE3 specification and cross-checked against live CPU / QEMU execution.
 
 # blake3-servil 0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b, against blake3-servil 0.14.0
 

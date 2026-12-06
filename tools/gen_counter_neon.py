@@ -8,8 +8,8 @@ AArch64 ABI (`counter`):
       template: *const u32,  // x0: 16 x u32 zero-padded 64-byte template
       key: *const u32,       // x1: 8 x u32 key words
       base_and_word: u64,    // x2: (base as u32) | ((counter_word as u64) << 32)
-      flags_and_len: u64,    // x3: flags_u8 | (block_len_u8 << 8) | (out_mode << 16)
-      out: *mut u8,          // x4: (352 / 176 / 440 / 528) * groups bytes
+      flags_and_len: u64,    // x3: flags_u8 | (block_len_u8 << 8) | (trunc16_bit << 16)
+      out: *mut u8,          // x4: (352 or 176) * groups bytes
       groups: u64,           // x5: number of 11-lane groups (0 returns immediately)
   )
 
@@ -38,24 +38,24 @@ COLS = [(0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15)]
 DIAGS = [(0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)]
 ROT8_TABLE = [1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12]
 
-F_SCOUT = 0     # 144 B: counter = 3x48 B scalar digests; find = 11x4 B diff words
-F_IVT = 144     # IV[0..4] (16 B; ldp w offset <= 252)
-F_ROT8 = 160    # ROT8_TABLE (16 B)
-F_X19 = 176     # x19..x30 (96 B; x29 at 256, max stp x = 256 <= 504)
-F_D8 = 272      # d8..d15 (64 B; max stp d = 320 <= 504)
-F_DSPILL = 336  # unit 1 spilled d row (64 B)
-F_MSG0 = 400    # unit 0 broadcast template words (256 B)
-F_MSG1 = 656    # unit 1 broadcast template words (256 B)
-F_TMPL = 912    # scalar 16-word template copy (64 B)
-F_GROUPS = 976  # u64 remaining groups (counter) or max_groups (find)
-F_BASE = 984    # u32 current base
-F_BLEN = 988    # u32 block_len (kept off x29 to preserve Apple arm64 FP ABI)
-F_CW = 992      # u64 counter_word (0..n_words-1)
-F_AUX = 1000    # u64 out_mode (counter: 0=32B, 1=16B, 2=40B, 3=48B) or groups_done (find)
-F_OFF0 = 1008   # [0, 1, 2, 3] (16 B, 16-byte aligned)
-F_OFF1 = 1024   # [4, 5, 6, 7] (16 B, 16-byte aligned)
-F_R0 = 1040     # 64 B: hoisted S0[0..15] for n_words == 4 (Cols 2 & 3 precomputed)
-FRAME = 1104
+F_SCOUT = 0     # 96 B: counter = 3x32 B scalar digests; find = 11x4 B diff words (8 NEON + 3 scalar)
+F_IVT = 96      # IV[0..4] (16 B; ldp w offset <= 252)
+F_ROT8 = 112    # ROT8_TABLE (16 B)
+F_X19 = 128     # x19..x30 (96 B; x29 at 208)
+F_D8 = 224      # d8..d15 (64 B)
+F_DSPILL = 288  # unit 1 spilled d row (64 B)
+F_MSG0 = 352    # unit 0 broadcast template words (256 B)
+F_MSG1 = 608    # unit 1 broadcast template words (256 B)
+F_TMPL = 864    # scalar 16-word template copy (64 B)
+F_GROUPS = 928  # u64 remaining groups (counter) or max_groups (find)
+F_BASE = 936    # u32 current base
+F_BLEN = 940    # u32 block_len (kept off x29 to preserve Apple arm64 FP ABI)
+F_CW = 944      # u64 counter_word (0..n_words-1)
+F_AUX = 952     # u64 trunc16 flag (counter) or groups_done (find)
+F_OFF0 = 960    # [0, 1, 2, 3] (16 B, 16-byte aligned)
+F_OFF1 = 976    # [4, 5, 6, 7] (16 B, 16-byte aligned)
+F_R0 = 992      # 64 B: hoisted S0[0..15] for n_words == 4 (Cols 2 & 3 precomputed)
+FRAME = 1056
 
 SC_REGS = [f"w{i}" for i in list(range(6, 18)) + list(range(19, 23))]
 
@@ -121,11 +121,8 @@ def scalar_one(s_idx, n_words, mode):
     if mode == "counter":
         for i in range(8):
             e(f"eor {s[i]}, {s[i]}, {s[i + 8]}")
-        for i in range(4):
-            e(f"ldr w23, [x26, #{4 * i}]")
-            e(f"eor {s[8 + i]}, {s[8 + i]}, w23")
-        off = F_SCOUT + 48 * s_idx
-        for i in range(0, 12, 2):
+        off = F_SCOUT + 32 * s_idx
+        for i in range(0, 8, 2):
             e(f"stp {s[i]}, {s[i + 1]}, [sp, #{off + 4 * i}]")
     else:
         # find mode: compute ((word0 & mask) ^ target) and write 4 bytes to [sp, #F_SCOUT + 32 + 4*s_idx].
@@ -243,59 +240,6 @@ def neon_store_quad(base_reg, slots, stride):
     return L
 
 
-def emit_q_store(L, reg, off):
-    if off % 16 == 0:
-        L.append(f"    str q{reg}, [x25, #{off}]")
-    else:
-        L.append(f"    add x6, x25, #{off}")
-        L.append(f"    str q{reg}, [x6]")
-
-
-def neon_store_quad_xof(base_reg, slots, stride):
-    """Transpose & store 4-lane NEON XOF digest (40 B or 48 B) from
-    v{base_reg..base_reg+11} (where v{base+8..base+11} holds v[8..11]^key[0..3])
-    using 4 scratch regs v12..15 (preserving v31 ROT8_TABLE)."""
-    L = []
-    e = lambda inst: L.append(f"    {inst}")
-    t = [12, 13, 14, 15]
-    # Store words 0..3 (offset 0) and words 4..7 (offset 16), overwriting h[0..3] in place.
-    for half in (0, 4):
-        h = [base_reg + half + j for j in range(4)]
-        e(f"trn1 v{t[0]}.4s, v{h[0]}.4s, v{h[1]}.4s")
-        e(f"trn2 v{t[1]}.4s, v{h[0]}.4s, v{h[1]}.4s")
-        e(f"trn1 v{t[2]}.4s, v{h[2]}.4s, v{h[3]}.4s")
-        e(f"trn2 v{t[3]}.4s, v{h[2]}.4s, v{h[3]}.4s")
-        e(f"trn1 v{h[0]}.2d, v{t[0]}.2d, v{t[2]}.2d")
-        e(f"trn1 v{h[1]}.2d, v{t[1]}.2d, v{t[3]}.2d")
-        e(f"trn2 v{h[2]}.2d, v{t[0]}.2d, v{t[2]}.2d")
-        e(f"trn2 v{h[3]}.2d, v{t[1]}.2d, v{t[3]}.2d")
-        for j in range(4):
-            emit_q_store(L, h[j], stride * slots[j] + 4 * half)
-    # Store words 8..9 (8 B each for stride=40) or words 8..11 (16 B each for stride=48).
-    h = [base_reg + 8 + j for j in range(4)]
-    if stride == 40:
-        e(f"zip1 v{t[0]}.4s, v{h[0]}.4s, v{h[1]}.4s")
-        e(f"zip2 v{t[1]}.4s, v{h[0]}.4s, v{h[1]}.4s")
-        e(f"str d{t[0]}, [x25, #{stride * slots[0] + 32}]")
-        e(f"zip2 v{t[2]}.2d, v{t[0]}.2d, v{t[0]}.2d")
-        e(f"str d{t[2]}, [x25, #{stride * slots[1] + 32}]")
-        e(f"str d{t[1]}, [x25, #{stride * slots[2] + 32}]")
-        e(f"zip2 v{t[3]}.2d, v{t[1]}.2d, v{t[1]}.2d")
-        e(f"str d{t[3]}, [x25, #{stride * slots[3] + 32}]")
-    else:
-        e(f"trn1 v{t[0]}.4s, v{h[0]}.4s, v{h[1]}.4s")
-        e(f"trn2 v{t[1]}.4s, v{h[0]}.4s, v{h[1]}.4s")
-        e(f"trn1 v{t[2]}.4s, v{h[2]}.4s, v{h[3]}.4s")
-        e(f"trn2 v{t[3]}.4s, v{h[2]}.4s, v{h[3]}.4s")
-        e(f"trn1 v{h[0]}.2d, v{t[0]}.2d, v{t[2]}.2d")
-        e(f"trn1 v{h[1]}.2d, v{t[1]}.2d, v{t[3]}.2d")
-        e(f"trn2 v{h[2]}.2d, v{t[0]}.2d, v{t[2]}.2d")
-        e(f"trn2 v{h[3]}.2d, v{t[1]}.2d, v{t[3]}.2d")
-        for j in range(4):
-            emit_q_store(L, h[j], stride * slots[j] + 32)
-    return L
-
-
 def emit_kernel(name, n_words, mode):
     assert mode in ("counter", "find")
     L = [
@@ -331,7 +275,7 @@ def emit_kernel(name, n_words, mode):
     e(f"str w6, [sp, #{F_BLEN}]")
     if mode == "counter":
         e("lsr x6, x3, #16")
-        e("and x6, x6, #3")
+        e("and x6, x6, #1")
         e(f"str x6, [sp, #{F_AUX}]")
     else:
         e(f"str xzr, [sp, #{F_AUX}]")
@@ -484,9 +428,7 @@ def emit_kernel(name, n_words, mode):
         for i in range(4):
             e(f"eor v{16 + i}.16b, v{16 + i}.16b, v{24 + i}.16b")
         e(f"ldr x6, [sp, #{F_AUX}]")
-        e("cmp x6, #1")
-        e(f"b.eq L_{name}_store16")
-        e(f"b.hi L_{name}_xof")
+        e(f"cbnz x6, L_{name}_store16")
         # 32-byte full output (11 * 32 = 352 B/group).
         for i in range(4, 8):
             e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
@@ -496,10 +438,9 @@ def emit_kernel(name, n_words, mode):
             e(f"eor v{20 + i}.16b, v{20 + i}.16b, v28.16b")
         L.extend(neon_store_quad(16, [4, 5, 6, 7], 32))
         e("add x23, x25, #256")
-        for s_idx in range(3):
-            for off in (0, 16):
-                e(f"ldp x6, x7, [sp, #{F_SCOUT + 48 * s_idx + off}]")
-                e(f"stp x6, x7, [x23, #{32 * s_idx + off}]")
+        for off in range(0, 96, 16):
+            e(f"ldp x6, x7, [sp, #{F_SCOUT + off}]")
+            e(f"stp x6, x7, [x23, #{off}]")
         e("add x25, x25, #352")
         e(f"b L_{name}_next")
 
@@ -508,54 +449,9 @@ def emit_kernel(name, n_words, mode):
         L.extend(neon_store_quad(0, [0, 1, 2, 3], 16))
         L.extend(neon_store_quad(16, [4, 5, 6, 7], 16))
         for s_idx in range(3):
-            e(f"ldp x6, x7, [sp, #{F_SCOUT + 48 * s_idx}]")
+            e(f"ldp x6, x7, [sp, #{F_SCOUT + 32 * s_idx}]")
             e(f"stp x6, x7, [x25, #{128 + 16 * s_idx}]")
         e("add x25, x25, #176")
-        e(f"b L_{name}_next")
-
-        # 40-byte / 48-byte XOF outputs (out_mode = 2 or 3):
-        L.append(f"L_{name}_xof:")
-        for i in range(4, 8):
-            e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
-        for i in range(4):
-            e(f"ldr q28, [sp, #{F_DSPILL + 16 * i}]")
-            e(f"eor v{20 + i}.16b, v{20 + i}.16b, v28.16b")
-        for i in range(4):
-            e(f"ldr w7, [x26, #{4 * i}]")
-            e("dup v28.4s, w7")
-            e(f"eor v{8 + i}.16b, v{8 + i}.16b, v28.16b")
-            e(f"eor v{24 + i}.16b, v{24 + i}.16b, v28.16b")
-        e("cmp x6, #3")
-        e(f"b.eq L_{name}_store48")
-
-        # xof40 (11 * 40 = 440 B/group):
-        L.extend(neon_store_quad_xof(0, [0, 1, 2, 3], 40))
-        L.extend(neon_store_quad_xof(16, [4, 5, 6, 7], 40))
-        e("add x23, x25, #320")
-        for s_idx in range(3):
-            src = F_SCOUT + 48 * s_idx
-            dst = 40 * s_idx
-            e(f"ldp x6, x7, [sp, #{src}]")
-            e(f"stp x6, x7, [x23, #{dst}]")
-            e(f"ldp x6, x7, [sp, #{src + 16}]")
-            e(f"stp x6, x7, [x23, #{dst + 16}]")
-            e(f"ldr x6, [sp, #{src + 32}]")
-            e(f"str x6, [x23, #{dst + 32}]")
-        e("add x25, x25, #440")
-        e(f"b L_{name}_next")
-
-        # xof48 (11 * 48 = 528 B/group):
-        L.append(f"L_{name}_store48:")
-        L.extend(neon_store_quad_xof(0, [0, 1, 2, 3], 48))
-        L.extend(neon_store_quad_xof(16, [4, 5, 6, 7], 48))
-        e("add x23, x25, #384")
-        for s_idx in range(3):
-            src = F_SCOUT + 48 * s_idx
-            dst = 48 * s_idx
-            for off in (0, 16, 32):
-                e(f"ldp x6, x7, [sp, #{src + off}]")
-                e(f"stp x6, x7, [x23, #{dst + off}]")
-        e("add x25, x25, #528")
 
         L.append(f"L_{name}_next:")
         e(f"ldr x6, [sp, #{F_GROUPS}]")

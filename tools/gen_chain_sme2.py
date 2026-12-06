@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """Generate c/blake3_chain_sme2_aarch64.S: AArch64 SME2 + integer hybrid fused
-multi-step hash-chain kernels for 32-byte (`chain32_trunc16`, #584/#607),
-36-byte (`chain36_trunc20`, N=20), and 40-byte (`chain40_trunc24`, N=24) slots.
+multi-step hash-chain kernels for 32-byte (`chain32_trunc16`, #584/#607) slots.
 
-Exports six kernels:
+Exports two kernels:
 1. `blake3_servil_sme2_chain32_trunc16` — fixed-step 19-lane (16 SME2 + 3 int) 32 B -> 16 B.
 2. `blake3_servil_sme2_chain32_varlen_trunc16` — single-entry 18-lane varlen 32 B -> 16 B.
-3. `blake3_servil_sme2_chain36_trunc20` — fixed-step 19-lane (16 SME2 + 3 int) 36 B -> 20 B.
-4. `blake3_servil_sme2_chain36_varlen_trunc20` — single-entry 18-lane varlen 36 B -> 20 B.
-5. `blake3_servil_sme2_chain40_trunc24` — fixed-step 19-lane (16 SME2 + 3 int) 40 B -> 24 B.
-6. `blake3_servil_sme2_chain40_varlen_trunc24` — single-entry 18-lane varlen 40 B -> 24 B.
 
 x18 untouched; d8-d15 and x19-x30 preserved.
 
@@ -1176,10 +1171,6 @@ def main():
         ".arch armv9-a+sme2\n.text",
         emit_kernel("blake3_servil_sme2_chain32_trunc16", 8),
         emit_varlen_kernel("blake3_servil_sme2_chain32_varlen_trunc16", 8),
-        emit_kernel("blake3_servil_sme2_chain36_trunc20", 9),
-        emit_varlen_kernel("blake3_servil_sme2_chain36_varlen_trunc20", 9),
-        emit_kernel("blake3_servil_sme2_chain40_trunc24", 10),
-        emit_varlen_kernel("blake3_servil_sme2_chain40_varlen_trunc24", 10),
         '#if defined(__ELF__) && defined(__linux__)\n.section .note.GNU-stack,"",@progbits\n#endif',
     ]
     print("\n\n".join(parts))

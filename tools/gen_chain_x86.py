@@ -2,13 +2,10 @@
 """Generate c/blake3_chain_x86-64_unix.S: x86-64 AVX-512 (32-lane double-pumped,
 16-lane, and single-entry 16-lane variable-length) and AVX2 (8-lane and
 single-entry 8-lane variable-length) fused multi-step hash-chain kernels for
-32-byte (`chain32_trunc16`, #584), 36-byte (`chain36_trunc20`, N=20), and
-40-byte (`chain40_trunc24`, N=24) chain slots.
+32-byte (`chain32_trunc16`, #584) chain slots.
 
 Each chain slot holds `[prefix12 || start_step_u32_le || state]`:
   - `chain32_trunc16`: 32-byte slot (`16 B` state), 16-byte output
-  - `chain36_trunc20`: 36-byte slot (`20 B` state), 20-byte output
-  - `chain40_trunc24`: 40-byte slot (`24 B` state), 24-byte output
 
 For each step `s in 0..steps`:
 
@@ -2457,18 +2454,6 @@ def main():
         emit_avx512_varlen("blake3_servil_avx512_chain32_varlen_trunc16", 8),
         emit_avx2("blake3_servil_avx2_chain32_trunc16", 8),
         emit_avx2_varlen("blake3_servil_avx2_chain32_varlen_trunc16", 8),
-        emit_avx512_x32("blake3_servil_avx512_chain36_x32_trunc20", 9),
-        emit_avx512("blake3_servil_avx512_chain36_trunc20", 9),
-        emit_avx512_x32_varlen("blake3_servil_avx512_chain36_x32_varlen_trunc20", 9),
-        emit_avx512_varlen("blake3_servil_avx512_chain36_varlen_trunc20", 9),
-        emit_avx2("blake3_servil_avx2_chain36_trunc20", 9),
-        emit_avx2_varlen("blake3_servil_avx2_chain36_varlen_trunc20", 9),
-        emit_avx512_x32("blake3_servil_avx512_chain40_x32_trunc24", 10),
-        emit_avx512("blake3_servil_avx512_chain40_trunc24", 10),
-        emit_avx512_x32_varlen("blake3_servil_avx512_chain40_x32_varlen_trunc24", 10),
-        emit_avx512_varlen("blake3_servil_avx512_chain40_varlen_trunc24", 10),
-        emit_avx2("blake3_servil_avx2_chain40_trunc24", 10),
-        emit_avx2_varlen("blake3_servil_avx2_chain40_varlen_trunc24", 10),
         '.section .note.GNU-stack,"",@progbits',
     ]
     print("\n\n".join(parts))

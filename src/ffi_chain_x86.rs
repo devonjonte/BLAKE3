@@ -1,7 +1,6 @@
 //! x86-64 AVX-512 (32-lane double-pumped, 16-lane, and single-entry 16-lane
 //! varlen) and AVX2 (8-lane and single-entry 8-lane varlen) fused multi-step
-//! hash-chain FFI wrappers for 32-byte (`chain32_trunc16`, #584), 36-byte
-//! (`chain36_trunc20`, N=20), and 40-byte (`chain40_trunc24`, N=24) slots.
+//! hash-chain FFI wrappers for 32-byte (`chain32_trunc16`, #584) slots.
 
 use super::{STACK_QUEUE_CAP, hash_chain_padded};
 use crate::{CVWords, platform::Platform};
@@ -34,12 +33,6 @@ const fn fixed_kernels<const IN: usize, const OUT: usize>() -> (FixedKernel, Fix
         (32, 16) => {
             (ffi_x86::blake3_servil_avx512_chain32_x32_trunc16, ffi_x86::blake3_servil_avx512_chain32_trunc16, ffi_x86::blake3_servil_avx2_chain32_trunc16)
         }
-        (36, 20) => {
-            (ffi_x86::blake3_servil_avx512_chain36_x32_trunc20, ffi_x86::blake3_servil_avx512_chain36_trunc20, ffi_x86::blake3_servil_avx2_chain36_trunc20)
-        }
-        (40, 24) => {
-            (ffi_x86::blake3_servil_avx512_chain40_x32_trunc24, ffi_x86::blake3_servil_avx512_chain40_trunc24, ffi_x86::blake3_servil_avx2_chain40_trunc24)
-        }
         _ => panic!("unsupported chain shape"),
     }
 }
@@ -51,16 +44,6 @@ const fn varlen_kernels<const IN: usize, const OUT: usize>() -> (VarlenKernel, V
             ffi_x86::blake3_servil_avx512_chain32_x32_varlen_trunc16,
             ffi_x86::blake3_servil_avx512_chain32_varlen_trunc16,
             ffi_x86::blake3_servil_avx2_chain32_varlen_trunc16,
-        ),
-        (36, 20) => (
-            ffi_x86::blake3_servil_avx512_chain36_x32_varlen_trunc20,
-            ffi_x86::blake3_servil_avx512_chain36_varlen_trunc20,
-            ffi_x86::blake3_servil_avx2_chain36_varlen_trunc20,
-        ),
-        (40, 24) => (
-            ffi_x86::blake3_servil_avx512_chain40_x32_varlen_trunc24,
-            ffi_x86::blake3_servil_avx512_chain40_varlen_trunc24,
-            ffi_x86::blake3_servil_avx2_chain40_varlen_trunc24,
         ),
         _ => panic!("unsupported chain shape"),
     }
@@ -316,32 +299,20 @@ pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
 }
 
 #[cfg(test)]
-pub(crate) fn entries_avx2() -> [(&'static str, *const ()); 6] {
+pub(crate) fn entries_avx2() -> [(&'static str, *const ()); 2] {
     [
         ("avx2_chain32_trunc16", ffi_x86::blake3_servil_avx2_chain32_trunc16 as *const ()),
         ("avx2_chain32_varlen_trunc16", ffi_x86::blake3_servil_avx2_chain32_varlen_trunc16 as *const ()),
-        ("avx2_chain36_trunc20", ffi_x86::blake3_servil_avx2_chain36_trunc20 as *const ()),
-        ("avx2_chain36_varlen_trunc20", ffi_x86::blake3_servil_avx2_chain36_varlen_trunc20 as *const ()),
-        ("avx2_chain40_trunc24", ffi_x86::blake3_servil_avx2_chain40_trunc24 as *const ()),
-        ("avx2_chain40_varlen_trunc24", ffi_x86::blake3_servil_avx2_chain40_varlen_trunc24 as *const ()),
     ]
 }
 
 #[cfg(test)]
-pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 12] {
+pub(crate) fn entries_avx512() -> [(&'static str, *const ()); 4] {
     [
         ("avx512_chain32_x32_trunc16", ffi_x86::blake3_servil_avx512_chain32_x32_trunc16 as *const ()),
         ("avx512_chain32_trunc16", ffi_x86::blake3_servil_avx512_chain32_trunc16 as *const ()),
         ("avx512_chain32_varlen_trunc16", ffi_x86::blake3_servil_avx512_chain32_varlen_trunc16 as *const ()),
-        ("avx512_chain36_x32_trunc20", ffi_x86::blake3_servil_avx512_chain36_x32_trunc20 as *const ()),
-        ("avx512_chain36_trunc20", ffi_x86::blake3_servil_avx512_chain36_trunc20 as *const ()),
-        ("avx512_chain36_varlen_trunc20", ffi_x86::blake3_servil_avx512_chain36_varlen_trunc20 as *const ()),
         ("avx512_chain32_x32_varlen_trunc16", ffi_x86::blake3_servil_avx512_chain32_x32_varlen_trunc16 as *const ()),
-        ("avx512_chain36_x32_varlen_trunc20", ffi_x86::blake3_servil_avx512_chain36_x32_varlen_trunc20 as *const ()),
-        ("avx512_chain40_x32_trunc24", ffi_x86::blake3_servil_avx512_chain40_x32_trunc24 as *const ()),
-        ("avx512_chain40_trunc24", ffi_x86::blake3_servil_avx512_chain40_trunc24 as *const ()),
-        ("avx512_chain40_varlen_trunc24", ffi_x86::blake3_servil_avx512_chain40_varlen_trunc24 as *const ()),
-        ("avx512_chain40_x32_varlen_trunc24", ffi_x86::blake3_servil_avx512_chain40_x32_varlen_trunc24 as *const ()),
     ]
 }
 
@@ -367,60 +338,6 @@ mod ffi_x86 {
         );
         pub fn blake3_servil_avx2_chain32_trunc16(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
         pub fn blake3_servil_avx2_chain32_varlen_trunc16(
-            init: *const u8,
-            steps: *const u32,
-            order: *const usize,
-            n_and_flags: u64,
-            key: *const u32,
-            out: *mut u8,
-        );
-        pub fn blake3_servil_avx512_chain36_x32_trunc20(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
-        pub fn blake3_servil_avx512_chain36_trunc20(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
-        pub fn blake3_servil_avx512_chain36_x32_varlen_trunc20(
-            init: *const u8,
-            steps: *const u32,
-            order: *const usize,
-            n_and_flags: u64,
-            key: *const u32,
-            out: *mut u8,
-        );
-        pub fn blake3_servil_avx512_chain36_varlen_trunc20(
-            init: *const u8,
-            steps: *const u32,
-            order: *const usize,
-            n_and_flags: u64,
-            key: *const u32,
-            out: *mut u8,
-        );
-        pub fn blake3_servil_avx2_chain36_trunc20(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
-        pub fn blake3_servil_avx2_chain36_varlen_trunc20(
-            init: *const u8,
-            steps: *const u32,
-            order: *const usize,
-            n_and_flags: u64,
-            key: *const u32,
-            out: *mut u8,
-        );
-        pub fn blake3_servil_avx512_chain40_x32_trunc24(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
-        pub fn blake3_servil_avx512_chain40_trunc24(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
-        pub fn blake3_servil_avx512_chain40_x32_varlen_trunc24(
-            init: *const u8,
-            steps: *const u32,
-            order: *const usize,
-            n_and_flags: u64,
-            key: *const u32,
-            out: *mut u8,
-        );
-        pub fn blake3_servil_avx512_chain40_varlen_trunc24(
-            init: *const u8,
-            steps: *const u32,
-            order: *const usize,
-            n_and_flags: u64,
-            key: *const u32,
-            out: *mut u8,
-        );
-        pub fn blake3_servil_avx2_chain40_trunc24(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
-        pub fn blake3_servil_avx2_chain40_varlen_trunc24(
             init: *const u8,
             steps: *const u32,
             order: *const usize,
