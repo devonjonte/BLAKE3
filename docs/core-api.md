@@ -65,9 +65,15 @@ The error type for `Hash::from_hex`.
 Implements: `Clone`, `Debug`, `Display`, `Error`.
 
 
-### `type_alias ContextKey`
+### `struct ContextKey`
 
-An alias to distinguish `context_key` outputs from other keys.
+A hashed key-derivation context returned by `throughput::context_key`, for passing to `Mode::DeriveKeyWith`.
+
+```rust
+const fn as_bytes(&self) -> &[u8; 32]
+```
+
+Implements: `Clone`, `Copy`, `Debug`, `Eq`, `PartialEq`.
 
 
 ### `enum Mode<'a>`

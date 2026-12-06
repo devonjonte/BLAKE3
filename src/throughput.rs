@@ -23,8 +23,6 @@
 //! For one call per hash, any slice, the result returned, see the
 //! [`convenience`](crate::convenience) API.
 
-#[doc(hidden)]
-pub use crate::block::blocks_per;
 pub use crate::block::{Batch, Block, Part, Prepared};
 pub use crate::each::{finalize_each, hash_each, update_each};
 
@@ -187,6 +185,23 @@ pub fn hash_pairs_16_trunc16(mode: Mode, prefix: &[u8; 12], start_u: u32, childr
     crate::ffi_pairs::hash_pairs_16_trunc16_on(prefix, start_u, children, key, flags, out, platform);
 }
 
+#[inline(always)]
+fn hash_pairs_16_trunc16_checked(
+    prefix: &[u8; 12],
+    start_u: u32,
+    children: &[[u8; 16]],
+    key: &crate::CVWords,
+    flags: u8,
+    out: &mut [[u8; 16]],
+    platform: crate::platform::Platform,
+) {
+    assert_eq!(children.len(), out.len().checked_mul(2).expect("pairs children count overflow"), "children.len() must equal 2 * out.len()",);
+    if out.is_empty() {
+        return;
+    }
+    crate::ffi_pairs::hash_pairs_16_trunc16_on(prefix, start_u, children, key, flags, out, platform);
+}
+
 /// Climb `siblings.len()` Merkle authentication-path levels from a 16-byte
 /// `leaf` in `mode`, hashing at each level `h in 0..siblings.len()` the 48-byte
 /// single-block message:
@@ -263,6 +278,11 @@ pub fn hash_merkle_path_16(mode: Mode, prefix: &[u8; 12], start_h: u8, leaf_inde
 /// ```
 #[inline(always)]
 pub fn hash_counter_range(mode: Mode, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; OUT_LEN]]) {
+    hash_counter_range_mode(mode, template, counter_word, start, out);
+}
+
+#[inline(always)]
+fn hash_counter_range_mode<const N: usize>(mode: Mode, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; N]]) {
     // Validate template/word and enforce `initialize()` before checking empty
     // output, and borrow via `mode.key()` so empty `Mode::DeriveKey` skips
     // context hashing and nonempty calls avoid constructing a `TreeHasher`.
@@ -303,14 +323,7 @@ pub fn hash_counter_range(mode: Mode, template: &[u8], counter_word: usize, star
 /// ```
 #[inline(always)]
 pub fn hash_counter_range_trunc16(mode: Mode, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]]) {
-    let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
-    let platform = crate::Platform::detect();
-    if out.is_empty() {
-        return;
-    }
-    let mut derived = core::mem::MaybeUninit::uninit();
-    let (key, flags) = mode.key(&mut derived);
-    crate::ffi_counter::hash_counter_range_on(validated, start, key, flags, out, platform);
+    hash_counter_range_mode(mode, template, counter_word, start, out);
 }
 
 /// Search `count` consecutive single-block messages derived from `template`
@@ -464,7 +477,7 @@ fn hash_chains_varlen_32_trunc16_checked(
 /// assert_eq!(derived, blake3_servil_core::convenience::hash_with(Mode::DeriveKey("foo"), b"bar"));
 /// ```
 pub fn context_key(context: &str) -> ContextKey {
-    crate::hash_serial(context.as_bytes(), IV, DERIVE_KEY_CONTEXT).0
+    ContextKey::from_bytes(crate::hash_serial(context.as_bytes(), IV, DERIVE_KEY_CONTEXT).0)
 }
 
 const CHUNK: u64 = CHUNK_LEN as u64;
@@ -857,13 +870,11 @@ impl TreeHasher {
     }
 
     /// [`subtree_cv`](TreeHasher::subtree_cv) using an already-acquired
-    /// [`Sme2Turn`](crate::thread_support::Sme2Turn): for `blake3-servil`'s
-    /// caller prefix, which holds one turn across its prefix pieces without
-    /// exposing `Platform` or adding thread-local turn state (#460).
+    /// [`Sme2Turn`](crate::__private::Sme2Turn): for `blake3-servil`'s
+    /// caller prefix, exposed cross-crate only through `crate::__private::tree_subtree_cv_under`.
     /// Respects [`Self::on_this_core`]: a pinned `TreeHasher` stays on the
     /// calling core's own kernels even if `turn` grants SME2.
-    #[doc(hidden)]
-    pub fn subtree_cv_under(&self, turn: &crate::platform::Sme2Turn, level: u32, index: u64, input: &[u8]) -> Cv {
+    pub(crate) fn subtree_cv_under(&self, turn: &crate::platform::Sme2Turn, level: u32, index: u64, input: &[u8]) -> Cv {
         let platform = if self.on_this_core { crate::platform::Platform::own_core() } else { turn.platform() };
         self.subtree_cv_on_platform(platform, level, index, input)
     }
@@ -998,11 +1009,7 @@ impl TreeHasher {
     /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
     /// `children.len() != 2 * out.len()` (checked in every build).
     pub fn hash_pairs_16_trunc16(&self, prefix: &[u8; 12], start_u: u32, children: &[[u8; 16]], out: &mut [[u8; 16]]) {
-        assert_eq!(children.len(), out.len().checked_mul(2).expect("pairs children count overflow"), "children.len() must equal 2 * out.len()",);
-        if out.is_empty() {
-            return;
-        }
-        crate::ffi_pairs::hash_pairs_16_trunc16_on(prefix, start_u, children, self.domain.key(), self.domain.flags(), out, self.platform());
+        hash_pairs_16_trunc16_checked(prefix, start_u, children, self.domain.key(), self.domain.flags(), out, self.platform());
     }
 
     /// Climb `siblings.len()` Merkle authentication-path levels from a 16-byte
@@ -1016,6 +1023,16 @@ impl TreeHasher {
         crate::merkle_path::hash_merkle_path_16_on(prefix, start_h, leaf_index, leaf, siblings, self.domain.key(), self.domain.flags(), platform)
     }
 
+    #[inline(always)]
+    fn hash_counter_range_checked<const N: usize>(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; N]]) {
+        let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
+        let platform = self.platform();
+        if out.is_empty() {
+            return;
+        }
+        crate::ffi_counter::hash_counter_range_on(validated, start, self.domain.key(), self.domain.flags(), out, platform);
+    }
+
     /// Hash `out.len()` single-block messages derived from `template`
     /// (`4..=64` bytes) in this `TreeHasher`'s mode, replacing the 4-byte
     /// little-endian word at byte offset `counter_word * 4` with
@@ -1026,12 +1043,7 @@ impl TreeHasher {
     /// `counter_word * 4 + 4 > template.len()` (checked in every build, even
     /// when `out` is empty).
     pub fn hash_counter_range(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; OUT_LEN]]) {
-        let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
-        let platform = self.platform();
-        if out.is_empty() {
-            return;
-        }
-        crate::ffi_counter::hash_counter_range_on(validated, start, self.domain.key(), self.domain.flags(), out, platform);
+        self.hash_counter_range_checked(template, counter_word, start, out);
     }
 
     /// Hash `out.len()` single-block messages derived from `template`
@@ -1040,12 +1052,7 @@ impl TreeHasher {
     ///
     /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts.
     pub fn hash_counter_range_trunc16(&self, template: &[u8], counter_word: usize, start: u32, out: &mut [[u8; 16]]) {
-        let validated = crate::ffi_counter::ValidatedTemplate::new(template, counter_word);
-        let platform = self.platform();
-        if out.is_empty() {
-            return;
-        }
-        crate::ffi_counter::hash_counter_range_on(validated, start, self.domain.key(), self.domain.flags(), out, platform);
+        self.hash_counter_range_checked(template, counter_word, start, out);
     }
 
     /// Search `count` consecutive single-block messages derived from `template`
@@ -1109,8 +1116,8 @@ impl TreeHasher {
 
     /// Try the whole-block lanes with separate readable inputs. Returns
     /// false without writing if this group takes the one-message path.
-    #[doc(hidden)]
-    pub fn try_hash_group<'a>(&self, count: usize, input: impl Fn(usize) -> &'a [u8], output: impl FnMut(usize, [u8; OUT_LEN])) -> bool {
+    /// Exposed cross-crate only through `crate::__private::tree_try_hash_group`.
+    pub(crate) fn try_hash_group<'a>(&self, count: usize, input: impl Fn(usize) -> &'a [u8], output: impl FnMut(usize, [u8; OUT_LEN])) -> bool {
         crate::many::try_whole_group(count, input, self.domain.key(), self.domain.flags(), self.platform(), output)
     }
 
@@ -2126,6 +2133,21 @@ mod tree_test {
                 }
             }
         }
+    }
+
+    #[test]
+    fn context_key_is_opaque_redacted_and_matches_derive_key() {
+        crate::initialize();
+        let a = context_key("opaque context key test A");
+        let b = context_key("opaque context key test B");
+        assert_eq!(a, a);
+        assert_ne!(a, b);
+        assert_eq!(std::format!("{a:?}"), "ContextKey([..])");
+        assert_eq!(a.as_bytes().len(), crate::KEY_LEN);
+        assert_eq!(
+            crate::convenience::hash_with(Mode::DeriveKeyWith(&a), b"material"),
+            crate::convenience::hash_with(Mode::DeriveKey("opaque context key test A"), b"material")
+        );
     }
 }
 

@@ -948,7 +948,7 @@ mod test {
         // `SME2_SIZED_BATCH` (16), never below and never for a rejected group
         // or across user callbacks (kills boundary mutants on ARM64).
         #[cfg(target_arch = "aarch64")]
-        if crate::thread_support::has_sme2() {
+        if crate::__private::has_sme2() {
             let blocks = [[0x33u8; BLOCK_LEN]; crate::SME2_SIZED_BATCH + 1];
             let mut digests = [[0u8; OUT_LEN]; crate::SME2_SIZED_BATCH + 1];
             let _held = crate::platform::Sme2Turn::acquire();
@@ -1458,7 +1458,7 @@ mod test {
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(&key), crate::KEYED_HASH),
-            (crate::platform::words_from_le_bytes_32(&context_key), crate::DERIVE_KEY_MATERIAL),
+            (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL),
         ];
         let api_modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(context)];
         let mut golden = crate::test::Golden::new("whole_blocks_x86_full_width");
@@ -1509,7 +1509,7 @@ mod test {
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
-            (crate::platform::words_from_le_bytes_32(&context_key), crate::DERIVE_KEY_MATERIAL),
+            (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL),
         ];
         let cases = [
             (
@@ -1568,7 +1568,7 @@ mod test {
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
-            (crate::platform::words_from_le_bytes_32(&context_key), crate::DERIVE_KEY_MATERIAL),
+            (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL),
         ];
         // test_vectors/test_vectors.json: 2048 bytes, byte i = i % 251.
         let anchors = [
@@ -1599,7 +1599,7 @@ mod test {
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
-            (crate::platform::words_from_le_bytes_32(&context_key), crate::DERIVE_KEY_MATERIAL),
+            (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL),
         ];
         // Published test_vectors/test_vectors.json, 4096 bytes, i % 251.
         let anchors = [
@@ -1662,7 +1662,7 @@ mod test {
         let context_key = crate::throughput::context_key(context);
         let modes: [(CVWords, u8, &dyn Fn(&[u8]) -> [u8; OUT_LEN]); 2] = [
             (crate::platform::words_from_le_bytes_32(&key), crate::KEYED_HASH, &|m| *crate::convenience::hash_with(crate::Mode::Keyed(&key), m).as_bytes()),
-            (crate::platform::words_from_le_bytes_32(&context_key), crate::DERIVE_KEY_MATERIAL, &|m| {
+            (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL, &|m| {
                 *crate::convenience::hash_with(crate::Mode::DeriveKey(context), m).as_bytes()
             }),
         ];
@@ -1763,7 +1763,7 @@ mod test {
         let keyed = crate::platform::words_from_le_bytes_32(&key_bytes);
         let ctx = "single batch";
         let derive_key = crate::throughput::context_key(ctx);
-        let derive = crate::platform::words_from_le_bytes_32(&derive_key);
+        let derive = crate::platform::words_from_le_bytes_32(derive_key.as_bytes());
         let modes = [
             (crate::Mode::Plain, crate::IV, 0u8),
             (crate::Mode::Keyed(&key_bytes), &keyed, crate::KEYED_HASH),

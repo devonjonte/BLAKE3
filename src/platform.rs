@@ -1289,7 +1289,7 @@ mod compress_bounds_test {
         assert_eq!(turn.simd_degree(), Platform::detect().simd_degree());
         assert_eq!(turn.is_sme2(), expected_sme2);
         assert_eq!(Platform::detect().is_sme2(), expected_sme2);
-        assert_eq!(crate::thread_support::has_sme2(), expected_sme2);
+        assert_eq!(crate::__private::has_sme2(), expected_sme2);
         assert!(!Platform::own_core().is_sme2());
         assert!(!super::Sme2Turn::take(Platform::own_core(), true).is_sme2());
         // A second acquire while `turn` is held falls back off SME2, reports
@@ -1310,7 +1310,7 @@ mod compress_bounds_test {
         #[cfg(not(target_arch = "aarch64"))]
         {
             assert!(!turn.is_sme2());
-            assert!(!crate::thread_support::has_sme2());
+            assert!(!crate::__private::has_sme2());
         }
     }
 }

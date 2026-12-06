@@ -743,13 +743,13 @@ mod test {
         crate::sme2::PLANTED_SME2_DECLINE.store(true, Relaxed);
         crate::initialize();
         assert_eq!(Platform::detect(), Platform::NEON, "declined SME2 startup must publish verified NEON");
-        assert!(!crate::thread_support::has_sme2(), "has_sme2() must be false after declined SME2 startup");
+        assert!(!crate::__private::has_sme2(), "has_sme2() must be false after declined SME2 startup");
         // Clearing the decline flag and calling `initialize()` again must NOT
         // promote the already-published NEON selection back to SME2.
         crate::sme2::PLANTED_SME2_DECLINE.store(false, Relaxed);
         crate::initialize();
         assert_eq!(Platform::detect(), Platform::NEON, "Once must not promote NEON back to SME2");
-        assert!(!crate::thread_support::has_sme2(), "has_sme2() must stay false after Once");
+        assert!(!crate::__private::has_sme2(), "has_sme2() must stay false after Once");
     }
 
     /// On an SME2 host without a declined kernel, public `initialize()` (`Once`)
@@ -762,7 +762,7 @@ mod test {
         }
         crate::initialize();
         assert_eq!(Platform::detect(), Platform::SME2, "accepted SME2 startup must publish SME2");
-        assert!(crate::thread_support::has_sme2(), "has_sme2() must be true after accepted SME2 startup");
+        assert!(crate::__private::has_sme2(), "has_sme2() must be true after accepted SME2 startup");
     }
 
     /// EXPECTED is official BLAKE3's answer for every case. On a

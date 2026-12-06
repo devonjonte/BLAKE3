@@ -40,7 +40,7 @@ fn threads_pipeline_and_pool_never_overread_under_guard_pages() {
 
     // 2. Pipeline owned, lent, streamed Room commits, and Batch under guard pages,
     //    verifying exact FIFO end-order delivery across all 4 tags.
-    let mut pipe = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 8, rooms: 8 });
+    let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 8 });
 
     let owned_payload: Vec<u8> = (0..131_077usize).map(|i| low_byte(i * 17)).collect();
     let owned_want = *blake3::hash(&owned_payload).as_bytes();
@@ -66,7 +66,7 @@ fn threads_pipeline_and_pool_never_overread_under_guard_pages() {
     }
     pipe.end(msg);
 
-    let mut batch = Batch::new(256, 37);
+    let mut batch = OwnedBatch::new(256, 37);
     let mut batch_wants = Vec::new();
     for i in 0..37usize {
         let item: Vec<u8> = (0..256).map(|j| low_byte(i * 13 + j * 5)).collect();
@@ -79,7 +79,7 @@ fn threads_pipeline_and_pool_never_overread_under_guard_pages() {
 
     // A split owned batch (> 1 MiB total) so workers hash disjoint slices of
     // both the guarded input batch and guarded output digest buffer in parallel.
-    let mut split_batch = Batch::new(65_537, 17);
+    let mut split_batch = OwnedBatch::new(65_537, 17);
     let mut split_wants = Vec::with_capacity(17);
     for i in 0..17usize {
         let item: Vec<u8> = (0..65_537).map(|j| low_byte(i * 31 + j * 11 + (j >> 8))).collect();

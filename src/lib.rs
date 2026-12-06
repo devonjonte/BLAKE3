@@ -1162,32 +1162,54 @@ pub fn initialize() {
     self_test::ensure();
 }
 
-/// Scheduling and storage setup shared with `blake3-servil`'s workers.
+/// Internal cross-crate hooks shared solely with `blake3-servil`.
 /// Hashing goes through the checked calls on `throughput::TreeHasher`;
 /// no raw kernels, keys, flags, or `Platform` values cross this boundary (#460).
 ///
 /// Positive control (opaque turn still exists):
 /// ```no_run
 /// blake3_servil_core::initialize();
-/// let turn = blake3_servil_core::thread_support::Sme2Turn::acquire();
-/// let _ = (turn.is_sme2(), turn.simd_degree(), blake3_servil_core::thread_support::has_sme2());
+/// let turn = blake3_servil_core::__private::Sme2Turn::acquire();
+/// let _ = (turn.is_sme2(), turn.simd_degree(), blake3_servil_core::__private::has_sme2());
 /// ```
 ///
-/// Retired platform/bypass items cannot be named from outside the crate:
+/// Retired platform/bypass and scattered hidden items cannot be named on the public surface:
 /// ```compile_fail,E0432
-/// use blake3_servil_core::thread_support::Platform;
+/// use blake3_servil_core::thread_support::Sme2Turn;
+/// ```
+/// ```compile_fail,E0432
+/// use blake3_servil_core::__private::Platform;
 /// ```
 /// ```compile_fail,E0425
-/// let _ = blake3_servil_core::thread_support::MAX_SIMD_DEGREE;
+/// let _ = blake3_servil_core::__private::MAX_SIMD_DEGREE;
 /// ```
 /// ```compile_fail,E0425
-/// let _ = blake3_servil_core::thread_support::slot_len(64);
+/// let _ = blake3_servil_core::__private::slot_len(64);
+/// ```
+/// ```compile_fail,E0425
+/// let _ = blake3_servil_core::throughput::blocks_per(64);
+/// ```
+/// ```compile_fail,E0624
+/// use blake3_servil_core::throughput::Batch;
+/// let _ = Batch::in_place;
+/// ```
+/// ```compile_fail,E0624
+/// use blake3_servil_core::throughput::Part;
+/// let _ = Part::from_checked_slots;
 /// ```
 /// ```compile_fail,E0599
 /// use blake3_servil_core::throughput::TreeHasher;
 /// let _ = TreeHasher::hash_on;
 /// ```
-/// Signature-independent check that retired `*_on` methods stay absent on
+/// ```compile_fail,E0624
+/// use blake3_servil_core::throughput::TreeHasher;
+/// let _ = TreeHasher::subtree_cv_under;
+/// ```
+/// ```compile_fail,E0624
+/// use blake3_servil_core::throughput::TreeHasher;
+/// let _ = TreeHasher::try_hash_group;
+/// ```
+/// Signature-independent check that retired hidden methods stay absent on
 /// `TreeHasher` (any re-exposed inherent method shadows the trait constant
 /// and fails compilation with E0308 on both stable and nightly):
 /// ```
@@ -1197,13 +1219,17 @@ pub fn initialize() {
 ///     const hash_many_on: ();
 ///     #[allow(non_upper_case_globals)]
 ///     const try_hash_group_on: ();
+///     #[allow(non_upper_case_globals)]
+///     const try_hash_group: ();
 /// }
 /// impl RetiredCheck for TreeHasher {
 ///     const hash_many_on: () = ();
 ///     const try_hash_group_on: () = ();
+///     const try_hash_group: () = ();
 /// }
 /// let (): () = TreeHasher::hash_many_on;
 /// let (): () = TreeHasher::try_hash_group_on;
+/// let (): () = TreeHasher::try_hash_group;
 /// ```
 /// ```compile_fail,E0599
 /// use blake3_servil_core::throughput::TreeHasher;
@@ -1218,11 +1244,74 @@ pub fn initialize() {
 /// let _ = TreeHasher::last_cv_on;
 /// ```
 #[doc(hidden)]
-pub mod thread_support {
+pub mod __private {
     pub use crate::many::assert_slots;
     pub use crate::platform::Sme2Turn;
     #[cfg(target_arch = "aarch64")]
     pub use crate::sme2::prepare_thread_scratch as prepare_sme2_scratch;
+
+    /// Sealing supertrait for [`crate::throughput::Prepared`], implemented by
+    /// `blake3-servil-core` and `blake3-servil`'s owning batch types alone.
+    ///
+    /// # Safety
+    ///
+    /// Implementors must guarantee that [`crate::throughput::Prepared::bytes`],
+    /// [`crate::throughput::Prepared::message_len`], and
+    /// [`crate::throughput::Prepared::slot`] satisfy:
+    /// - `slot > 0` and `bytes.len() % slot == 0`,
+    /// - either **block-padded** (`slot == blocks_per(message_len) * BLOCK_LEN`,
+    ///   with every trailing byte `slot_bytes[message_len..slot] == 0` whenever
+    ///   `message_len > 0`), or **tightly packed** (`slot == message_len` with
+    ///   `message_len` equal to `16`, `32`, or `48`).
+    ///
+    /// Safe external code cannot implement this trait:
+    /// ```compile_fail,E0200
+    /// use blake3_servil_core::__private::PreparedSealed;
+    /// struct Evil;
+    /// impl PreparedSealed for Evil {}
+    /// ```
+    pub unsafe trait PreparedSealed {}
+
+    /// Blocks per message of `message_len` bytes (at least 1).
+    #[inline]
+    pub fn blocks_per(message_len: usize) -> usize {
+        crate::block::blocks_per(message_len)
+    }
+
+    /// Checked in-place `Batch` constructor for tests.
+    #[inline]
+    pub fn batch_in_place(blocks: &[crate::throughput::Block], message_len: usize) -> crate::throughput::Batch<'_> {
+        crate::throughput::Batch::in_place(blocks, message_len)
+    }
+
+    /// Reconstruct a checked `Part` from raw slot-aligned bytes of a validated
+    /// `Prepared` batch (used by `blake3-servil`'s worker tasks; BLAKE3 #458).
+    ///
+    /// # Safety
+    ///
+    /// Same safety contract as `Part::from_checked_slots`.
+    #[inline]
+    pub unsafe fn part_from_checked_slots(bytes: &[u8], message_len: usize, slot: usize) -> crate::throughput::Part<'_> {
+        // Sound: caller upholds the slot-alignment and zero-padding contract.
+        unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot) }
+    }
+
+    /// Checked subtree CV under an already-held [`Sme2Turn`].
+    #[inline]
+    pub fn tree_subtree_cv_under(tree: &crate::throughput::TreeHasher, turn: &Sme2Turn, level: u32, index: u64, input: &[u8]) -> crate::throughput::Cv {
+        tree.subtree_cv_under(turn, level, index, input)
+    }
+
+    /// Try the whole-block lanes with separate readable inputs.
+    #[inline]
+    pub fn tree_try_hash_group<'a>(
+        tree: &crate::throughput::TreeHasher,
+        count: usize,
+        input: impl Fn(usize) -> &'a [u8],
+        output: impl FnMut(usize, [u8; crate::OUT_LEN]),
+    ) -> bool {
+        tree.try_hash_group(count, input, output)
+    }
 
     /// Whether this process's detected platform uses a shared SME2 unit.
     #[inline]
@@ -1239,10 +1328,55 @@ pub mod thread_support {
     }
 }
 
-/// An alias to distinguish [`context_key`](throughput::context_key) outputs from other keys.
-/// It is a plain byte array, and so are its traits: its `Debug` prints the
-/// key, and its `==` promises no constant time.
-pub type ContextKey = [u8; KEY_LEN];
+/// A hashed key-derivation context returned by [`throughput::context_key`],
+/// for passing to [`Mode::DeriveKeyWith`].
+///
+/// Wrapping the 32-byte key in a distinct type prevents accidentally passing a
+/// raw `[u8; 32]` key or digest where a derived context key is required, and
+/// prevents constructing a `ContextKey` except via [`throughput::context_key`]:
+///
+/// ```compile_fail,E0308
+/// use blake3_servil_core::Mode;
+/// let raw = [0u8; 32];
+/// let _ = Mode::DeriveKeyWith(&raw);
+/// ```
+/// ```compile_fail,E0423
+/// use blake3_servil_core::ContextKey;
+/// let _ = ContextKey([0u8; 32]);
+/// ```
+/// ```compile_fail,E0624
+/// use blake3_servil_core::ContextKey;
+/// let _ = ContextKey::from_bytes([0u8; 32]);
+/// ```
+///
+/// # Trait implementations
+///
+/// - `Clone` copies the 32-byte context key.
+/// - `Copy` preserves the 32-byte context key without moving.
+/// - `Debug` prints `ContextKey([..])` without disclosing key bytes.
+/// - `Eq` treats two context keys as equal exactly when their 32 bytes match.
+/// - `PartialEq` compares the underlying 32 bytes (not constant-time).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ContextKey([u8; KEY_LEN]);
+
+impl ContextKey {
+    /// The 32-byte derived context key.
+    #[inline]
+    pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+
+    #[inline]
+    pub(crate) const fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl fmt::Debug for ContextKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ContextKey([..])")
+    }
+}
 
 /// Prepared BLAKE3 mode (immutable key words + domain flags), private so
 /// nothing outside `domain` can mutate them independently or pair non-IV
@@ -1267,8 +1401,10 @@ pub(crate) mod domain {
             match mode {
                 Mode::Plain => Self::plain(),
                 Mode::Keyed(key) => Self { key: platform::words_from_le_bytes_32(key), flags: KEYED_HASH },
-                Mode::DeriveKey(context) => Self { key: platform::words_from_le_bytes_32(&throughput::context_key(context)), flags: DERIVE_KEY_MATERIAL },
-                Mode::DeriveKeyWith(context_key) => Self { key: platform::words_from_le_bytes_32(context_key), flags: DERIVE_KEY_MATERIAL },
+                Mode::DeriveKey(context) => {
+                    Self { key: platform::words_from_le_bytes_32(throughput::context_key(context).as_bytes()), flags: DERIVE_KEY_MATERIAL }
+                }
+                Mode::DeriveKeyWith(context_key) => Self { key: platform::words_from_le_bytes_32(context_key.as_bytes()), flags: DERIVE_KEY_MATERIAL },
             }
         }
 

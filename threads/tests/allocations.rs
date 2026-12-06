@@ -8,7 +8,7 @@
 mod require_nextest;
 
 use blake3_servil::convenience::Hasher;
-use blake3_servil::throughput::{self, Batch, Block};
+use blake3_servil::throughput::{self, Batch, Block, OwnedBatch};
 use blake3_servil::{Mode, convenience};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -452,7 +452,7 @@ fn short_messages_fed_by_turns_and_finished_together_allocate_nothing() {
 /// opens once every worker is parked.
 fn pool_ready(threads: usize) {
     blake3_servil::initialize_multithreaded(std::num::NonZeroUsize::new(threads));
-    while !blake3_servil::__all_workers_parked() {
+    while !blake3_servil::__private::all_workers_parked() {
         std::thread::yield_now();
     }
 }
@@ -621,13 +621,13 @@ fn pipeline_allocates_nothing_after_creation() {
     use blake3_servil::throughput::{Event, Limits, Pipeline, ROOM_LEN, block_on};
 
     pool_ready(4);
-    let mut pipeline = Pipeline::<usize, Vec<u8>>::with_owners(Mode::Plain, Limits { messages: 8, rooms: 6 });
+    let mut pipeline = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 6 });
     let mut owned_bufs: Vec<Vec<u8>> = vec![vec![0x11; 64], vec![0x22; 200_000], vec![0x33; 1 << 20]];
     let lent_short = vec![0x44u8; 512];
     let lent_long = vec![0x55u8; (1 << 20) + 123];
     let custom_key = [0x77u8; 32];
-    let custom_dk = [0x88u8; 32];
-    let mut batch_holder = Some((Batch::new(64, 512), vec![[0u8; 32]; 512].into_boxed_slice()));
+    let custom_dk = blake3_servil::throughput::context_key("allocations custom derive");
+    let mut batch_holder = Some((OwnedBatch::new(64, 512), vec![[0u8; 32]; 512].into_boxed_slice()));
     let stream_data = vec![0x66u8; 3 * ROOM_LEN + 700];
 
     let work = counts_with_workers(|| {
@@ -741,15 +741,15 @@ fn dropping_pipeline_frees_storage_and_pending_batches_across_varied_limits() {
     use blake3_servil::throughput::{Limits, Pipeline, block_on};
     pool_ready(2);
     // Warm up one reusable PipeSlot (1024-action bucket).
-    drop(Pipeline::<u32, [u8; 64]>::with_owners(Mode::Plain, Limits { messages: 4, rooms: 0 }));
+    drop(Pipeline::<u32, [u8; 64]>::new(Mode::Plain, Limits { messages: 4, rooms: 0 }));
 
     // 1. Pending batch + per-Pipeline storage freed completely across one
     //    whole create -> submit -> drop window, with zero allocations in Drop.
     let mut drop_counts = Counts::default();
     let lifecycle = counts(|| {
-        let mut pipe = Pipeline::<u32, [u8; 64]>::with_owners(Mode::Plain, Limits { messages: 4, rooms: 2 });
+        let mut pipe = Pipeline::<u32, [u8; 64]>::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
         let msg = block_on(pipe.message(1, None));
-        let (batch, digests) = (Batch::new(64, 2), vec![[0u8; 32]; 2].into_boxed_slice());
+        let (batch, digests) = (OwnedBatch::new(64, 2), vec![[0u8; 32]; 2].into_boxed_slice());
         pipe.batch(msg, batch, digests);
         drop_counts = counts(|| drop(pipe));
     });

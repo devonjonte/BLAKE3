@@ -11,7 +11,7 @@ fn a_call_before_initialize_panics() {
 
 #[test]
 fn every_platform_constructor_before_initialize_panics() {
-    use blake3_servil_core::thread_support::{Sme2Turn, has_sme2};
+    use blake3_servil_core::__private::{Sme2Turn, has_sme2};
     // Hidden thread_support platform/turn accessors must enforce initialize()
     // so safe callers cannot query CPU features or take turns before the
     // self-test runs (`Platform` itself is crate-private; #460).

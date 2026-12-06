@@ -86,6 +86,42 @@ figure names its machine.
   - All 12 Arm Cortex-M Thumb-2/MVE kernels (up from 2 in `0.15.0`) and all
     x86-64 / AArch64 / RISC-V kernels are machine-checked in Z3 against the
     BLAKE3 specification and cross-checked against live CPU / QEMU execution.
+- **RISC-V Tier 2 verifier & CI hardening (`#633`, `#634`, `021b6e52`):**
+  - Replaced assembler-dependent `li` pseudo-ops in `tools/gen_riscv_scalar.py`
+    with concrete RV64I `lui` + `addiw` instructions, added `addiw` and live
+    `sp` lower-bound stack checks to `tools/verify/riscv64.py`, added four
+    RISC-V planted-fault mutants and shared 4-ISA memory-contract tests, wired
+    `prove_riscv.py` and `cross_check_riscv.py` into CI on LLVM 18, and closed
+    `tools/causal_check.py` exemptions on verifier/gate code.
+- **API consistency & type-safety cleanup:**
+  - Made `ContextKey` an opaque newtype (`ContextKey([u8; 32])`, secret-safe
+    `Debug`, `as_bytes()`, `Clone`/`Copy`/`Eq`/`PartialEq`; breaking vs the
+    prior `[u8; 32]` alias, which also implemented `Default`/`Ord`/`Hash`/
+    `AsRef<[u8]>`) so `Mode::DeriveKeyWith` refuses raw `[u8; 32]` arrays at
+    compile time.
+  - Unified `Batch` and `Prepared` across `blake3-servil-core` and
+    `blake3-servil`: `blake3_servil::throughput::Batch` is now a direct
+    re-export of `blake3_servil_core::throughput::Batch` (borrowed, zero-alloc),
+    heap-backed owned batches live on `throughput::OwnedBatch` (`Vec<Block>`,
+    `'static`, no `Cow`), `Prepared` is a single `unsafe`-sealed trait shared
+    by both crates, `throughput::{hash_many, hash_many_trunc16}` are
+    re-exported directly from `core`, `Packed<N>` implements `Prepared` only
+    for valid widths `N ∈ {16, 32, 48}`, and the duplicate `Prepared` impls on
+    `Vec<[u8; N]>` / `Box<[[u8; N]]>` were removed (pass `&vec[..]` /
+    `&boxed[..]` to `hash_many*`, or `OwnedBatch` / `Packed<N>` to
+    `Pipeline::new`).
+  - Collapsed `blake3_servil::throughput::TreeHasher` via `Deref<Target =
+    blake3_servil_core::throughput::TreeHasher>` (retaining `new`,
+    `on_this_core`, and `root_output` returning `blake3_servil::OutputReader`),
+    collapsed `Pipeline`'s four constructors (`new`, `with_batches`,
+    `with_owners`, `with_owners_and_batches`) into a single `Pipeline::new`
+    with defaults `B = (), P = OwnedBatch` (callers omitting `owned`/`batch`
+    calls annotate `let mut p: Pipeline<_> = Pipeline::new(..)` or
+    `Pipeline::<Tag>::new(..)`), and consolidated all hidden
+    cross-crate hooks (replacing `thread_support`, `throughput::blocks_per`,
+    `Batch::in_place`, `Part::from_checked_slots`,
+    `TreeHasher::{subtree_cv_under, try_hash_group}`, and root `__*` helpers)
+    into `#[doc(hidden)] pub mod __private`.
 
 # blake3-servil 0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b, against blake3-servil 0.14.0
 
