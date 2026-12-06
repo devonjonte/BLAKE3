@@ -858,4 +858,32 @@ mod tests {
         }
         run_matrix::<32, 16>(platform);
     }
+
+    #[test]
+    fn chain_round0_hoist_and_init11_boundaries_match_official() {
+        crate::initialize();
+        let key: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(29).wrapping_add(5));
+        for mode in [Mode::Plain, Mode::Keyed(&key)] {
+            let th = TreeHasher::new(mode);
+            for n in [11usize, 16, 22, 32, 48] {
+                let init = make_init(n);
+                for steps in [1u32, 2, 7, 8] {
+                    let mut out = vec![[0x5Au8; CHAIN_OUT_LEN]; n];
+                    th.hash_chains_32_trunc16(&init, steps, &mut out);
+                    for i in 0..n {
+                        assert_eq!(out[i], official_chain(mode, &init[i], steps), "fixed n={n} steps={steps} lane={i}");
+                    }
+                }
+            }
+            for n in [10usize, 11, 12, 16, 17, 32, 48] {
+                let init = make_init(n);
+                let steps: Vec<u32> = (0..n).map(|i| if i % 6 == 0 { 0 } else { (i % 7) as u32 + 1 }).collect();
+                let mut out = vec![[0xA5u8; CHAIN_OUT_LEN]; n];
+                th.hash_chains_varlen_32_trunc16(&init, &steps, &mut out);
+                for i in 0..n {
+                    assert_eq!(out[i], official_chain(mode, &init[i], steps[i]), "varlen n={n} lane={i}");
+                }
+            }
+        }
+    }
 }

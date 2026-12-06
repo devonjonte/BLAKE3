@@ -681,6 +681,60 @@ def _emit_avx512_precompute_key(e, key_reg, f_key):
         e(f"vmovdqa32 zmmword ptr [rsp + {f_key + 64 * (col + 4)}], zmm1")
 
 
+def _emit_avx512_hoist_c0_regs(e, msg_reg, f_key, f_iv, dst=("zmm27", "zmm28", "zmm29", "zmm30")):
+    """Compute Round-0 Col 0 (m0, m1) once per 16-lane group directly into 4 live
+    ZMM registers `dst = (v0, v4, v8, v12)` — zero stack spill/reload traffic."""
+    r0, r4, r8, r12 = dst
+    e(f"vpaddd {r0}, {msg_reg(0)}, zmmword ptr [rsp + {f_key}]")
+    e(f"vprord {r12}, {r0}, 16")
+    e(f"vpaddd {r8}, {r12}, zmmword ptr [rsp + {f_iv}]")
+    e(f"vpxord {r4}, {r8}, zmmword ptr [rsp + {f_key + 256}]")
+    e(f"vprord {r4}, {r4}, 12")
+    e(f"vpaddd {r0}, {r0}, {msg_reg(1)}")
+    e(f"vpaddd {r0}, {r0}, {r4}")
+    e(f"vpxord {r12}, {r12}, {r0}")
+    e(f"vprord {r12}, {r12}, 8")
+    e(f"vpaddd {r8}, {r8}, {r12}")
+    e(f"vpxord {r4}, {r4}, {r8}")
+    e(f"vprord {r4}, {r4}, 7")
+
+
+def _emit_avx512_r0_cols_reg_c0(e, msg_reg, f_key, f_iv, src=("zmm27", "zmm28", "zmm29", "zmm30")):
+    """Round 0 column half for 16-lane AVX-512 reusing hoisted Col 0 from `src`."""
+    r0, r4, r8, r12 = src
+    e(f"vmovdqa32 zmm0, {r0}")
+    e(f"vmovdqa32 zmm4, {r4}")
+    e(f"vmovdqa32 zmm8, {r8}")
+    e(f"vmovdqa32 zmm12, {r12}")
+    for col in (1, 2, 3):
+        e(f"vpaddd zmm{col}, {msg_reg(2 * col)}, zmmword ptr [rsp + {f_key + 64 * col}]")
+    e("vprord zmm13, zmm1, 16")
+    e(f"vpxord zmm14, zmm2, zmmword ptr [rsp + {f_iv + 256}]")
+    e(f"vpxord zmm15, zmm3, zmmword ptr [rsp + {f_iv + 320}]")
+    e("vprord zmm14, zmm14, 16")
+    e("vprord zmm15, zmm15, 16")
+    for col in (1, 2, 3):
+        e(f"vpaddd zmm{8 + col}, zmm{12 + col}, zmmword ptr [rsp + {f_iv + 64 * col}]")
+    for col in (1, 2, 3):
+        e(f"vpxord zmm{4 + col}, zmm{8 + col}, zmmword ptr [rsp + {f_key + 64 * (4 + col)}]")
+    for col in (1, 2, 3):
+        e(f"vprord zmm{4 + col}, zmm{4 + col}, 12")
+    for col in (1, 2, 3):
+        e(f"vpaddd zmm{col}, zmm{col}, {msg_reg(2 * col + 1)}")
+    for col in (1, 2, 3):
+        e(f"vpaddd zmm{col}, zmm{col}, zmm{4 + col}")
+    for col in (1, 2, 3):
+        e(f"vpxord zmm{12 + col}, zmm{12 + col}, zmm{col}")
+    for col in (1, 2, 3):
+        e(f"vprord zmm{12 + col}, zmm{12 + col}, 8")
+    for col in (1, 2, 3):
+        e(f"vpaddd zmm{8 + col}, zmm{8 + col}, zmm{12 + col}")
+    for col in (1, 2, 3):
+        e(f"vpxord zmm{4 + col}, zmm{4 + col}, zmm{8 + col}")
+    for col in (1, 2, 3):
+        e(f"vprord zmm{4 + col}, zmm{4 + col}, 7")
+
+
 def _emit_avx512_r0_cols_reg(e, msg_reg, f_key, f_iv):
     """Round 0 column half for 16-lane AVX-512 (messages in ZMM regs, F_KEY holding
     [k0+k4..k3+k7, k4..k7], F_IV holding [IV0..3, in_bytes, flags]). Eliminates
@@ -843,12 +897,13 @@ def emit_avx512(name, nwords=8):
     else:
         emit_avx512_load16_40(e, L, 0, [f"zmm{16 + i}" for i in range(8)], "zmm25", "zmm26")
 
+    _emit_avx512_hoist_c0_regs(e, msg_reg, F_KEY, F_IV)
     e("mov r10d, r9d")
 
     L.append(".p2align 5")
     L.append(f"{step_lbl}:")
 
-    _emit_avx512_r0_cols_reg(e, msg_reg, F_KEY, F_IV)
+    _emit_avx512_r0_cols_reg_c0(e, msg_reg, F_KEY, F_IV)
 
     for r in range(7):
         sched = SCHEDULE[r]
@@ -1645,10 +1700,21 @@ def emit_avx512_x32_varlen(name, nwords=8):
     e(f"vmovdqa32 zmm24, zmmword ptr [rsp + {F_ONE}]")
     e("vpxord zmm26, zmm26, zmm26")
     e("kmovw k4, r10d")
+    if nwords == 8:
+        p2_c0 = ("zmm27", "zmm28", "zmm29", "zmm30")
+        _emit_avx512_hoist_c0_regs(e, msg_reg, F_KEY, F_IV, dst=p2_c0)
+    elif nwords == 9:
+        p2_c0 = ("zmm28", "zmm29", "zmm30", "zmm31")
+        _emit_avx512_hoist_c0_regs(e, msg_reg, F_KEY, F_IV, dst=p2_c0)
 
     L.append(".p2align 5")
     L.append(f".L_{name}_step16:")
-    _emit_avx512_r0_cols_reg(e, msg_reg, F_KEY, F_IV)
+    if nwords == 8:
+        _emit_avx512_r0_cols_reg_c0(e, msg_reg, F_KEY, F_IV, src=p2_c0)
+    elif nwords == 9:
+        _emit_avx512_r0_cols_reg_c0(e, msg_reg, F_KEY, F_IV, src=p2_c0)
+    else:
+        _emit_avx512_r0_cols_reg(e, msg_reg, F_KEY, F_IV)
 
     for r in range(7):
         sched = SCHEDULE[r]

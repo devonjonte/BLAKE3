@@ -34,7 +34,8 @@ def frame_layout(nwords):
     F_SC = 0
     F_IVT = 3 * sc_stride
     F_KSC = F_IVT + 16          # 32 B: scalar [k0+k4..k3+k7, k4..k7]
-    F_ROT8 = F_KSC + 32
+    F_R0_SC = F_KSC + 32        # 96 B (3 x 32 B): fixed-only hoisted scalar Round-0
+    F_ROT8 = F_R0_SC + 96
     F_ONE = F_ROT8 + 16
     F_X19 = F_ONE + 16
     F_D8 = F_X19 + 96
@@ -43,19 +44,21 @@ def frame_layout(nwords):
     F_DSPILL = F_IVVEC + 96
     F_MSG0 = F_DSPILL + 64
     F_MSG1 = F_MSG0 + msg_bytes
-    F_GROUPS = F_MSG1 + msg_bytes
+    F_R0_0 = F_MSG1 + msg_bytes # 128 B (8 x 16 B): fixed-only Quad 0 hoisted Round-0
+    F_R0_1 = F_R0_0 + 128       # 128 B (8 x 16 B): fixed-only Quad 1 hoisted Round-0
+    F_GROUPS = F_R0_1 + 128
     F_STEPS = F_GROUPS + 8
     FRAME = ((F_STEPS + 4 + 15) // 16) * 16
-    V_REM = F_MSG1 + msg_bytes
+    V_REM = F_MSG1 + msg_bytes  # varlen reclaims F_R0_0/F_R0_1
     V_IDX = V_REM + 48
     V_CNT = V_IDX + 96
     V_ORD = V_CNT + 272
     V_FRAME = ((V_ORD + 1024 + 15) // 16) * 16
     assert F_SC == 0
     assert (2 * msg_bytes) % 32 == 0
-    assert F_KSC + 28 <= 252           # all w-pair offsets fit signed 7-bit * 4
+    assert F_R0_SC + 92 <= 252         # all w-pair offsets fit signed 7-bit * 4
     assert F_D8 + 48 <= 504            # all x/d-pair offsets fit signed 7-bit * 8
-    assert F_MSG1 + msg_bytes <= 1008  # all q-pair offsets fit signed 7-bit * 16
+    assert F_MSG1 + msg_bytes <= 1008  # all hot-loop q-pair offsets fit signed 7-bit * 16
     assert V_FRAME % 16 == 0 and V_FRAME < 4096
     return {
         "sc_stride": sc_stride,
@@ -63,15 +66,18 @@ def frame_layout(nwords):
         "F_SC": F_SC,
         "F_IVT": F_IVT,
         "F_KSC": F_KSC,
+        "F_R0_SC": F_R0_SC,
         "F_ROT8": F_ROT8,
         "F_ONE": F_ONE,
-        "F_KVEC": F_KVEC,
-        "F_IVVEC": F_IVVEC,
         "F_X19": F_X19,
         "F_D8": F_D8,
+        "F_KVEC": F_KVEC,
+        "F_IVVEC": F_IVVEC,
         "F_DSPILL": F_DSPILL,
         "F_MSG0": F_MSG0,
         "F_MSG1": F_MSG1,
+        "F_R0_0": F_R0_0,
+        "F_R0_1": F_R0_1,
         "F_GROUPS": F_GROUPS,
         "F_STEPS": F_STEPS,
         "FRAME": FRAME,
@@ -165,46 +171,152 @@ def emit_precompute_tables(lay, nwords):
     return L
 
 
-def scalar_one_step(slot, lay, nwords=8):
+def emit_hoist_r0_lane_regs(lay):
+    """Compute Round-0 Col 0 (v0,v4,v8,v12) and Half-Col 1 (a1,b1,c1,d1) in GPRs
+    from m0=w9, m1=w10, m2=w11 using F_KSC & F_IVT.
+    Outputs: w12=v0, w14=v4, w16=v8, w19=v12; w13=a1, w15=b1, w17=c1, w20=d1."""
+    L = []
+    e = lambda inst: L.append(f"    {inst}")
+    e(f"ldp w12, w13, [sp, #{lay['F_KSC']}]")
+    e(f"ldp w14, w15, [sp, #{lay['F_KSC'] + 16}]")
+    e(f"ldp w16, w17, [sp, #{lay['F_IVT']}]")
+    e("add w12, w12, w9")
+    e("ror w19, w12, #16")
+    e("add w16, w16, w19")
+    e("eor w14, w14, w16")
+    e("ror w14, w14, #12")
+    e("add w12, w12, w10")
+    e("add w12, w12, w14")
+    e("eor w19, w19, w12")
+    e("ror w19, w19, #8")
+    e("add w16, w16, w19")
+    e("eor w14, w14, w16")
+    e("ror w14, w14, #7")
+    e("add w13, w13, w11")
+    e("ror w20, w13, #16")
+    e("add w17, w17, w20")
+    e("eor w15, w15, w17")
+    e("ror w15, w15, #12")
+    return L
+
+
+def emit_hoist_r0_quad(msg_base, r0_base, lay):
+    """Compute Round-0 Col 0 (m0,m1) and Half-Col 1 (m2) across 4 NEON lanes once
+    per fixed group, storing [v0,v4,v8,v12, a1,b1,c1,d1] at [sp + r0_base]."""
+    L = []
+    e = lambda inst: L.append(f"    {inst}")
+    e(f"ldp q0, q1, [sp, #{lay['F_KVEC']}]")
+    e(f"ldp q4, q5, [sp, #{lay['F_KVEC'] + 64}]")
+    e(f"ldp q8, q9, [sp, #{lay['F_IVVEC']}]")
+    e(f"ldp q28, q29, [sp, #{msg_base}]")
+    e(f"ldr q30, [sp, #{msg_base + 32}]")
+    e("add v0.4s, v0.4s, v28.4s")
+    e("add v1.4s, v1.4s, v30.4s")
+    e("rev32 v12.8h, v0.8h")
+    e("rev32 v13.8h, v1.8h")
+    e("add v8.4s, v8.4s, v12.4s")
+    e("add v9.4s, v9.4s, v13.4s")
+    e("eor v4.16b, v4.16b, v8.16b")
+    e("eor v5.16b, v5.16b, v9.16b")
+    e("shl v28.4s, v4.4s, #20")
+    e("sri v28.4s, v4.4s, #12")
+    e("shl v30.4s, v5.4s, #20")
+    e("sri v30.4s, v5.4s, #12")
+    e(f"str q1, [sp, #{r0_base + 64}]")
+    e(f"str q30, [sp, #{r0_base + 80}]")
+    e(f"str q9, [sp, #{r0_base + 96}]")
+    e(f"str q13, [sp, #{r0_base + 112}]")
+    e("add v0.4s, v0.4s, v29.4s")
+    e("add v0.4s, v0.4s, v28.4s")
+    e("eor v12.16b, v12.16b, v0.16b")
+    e("tbl v12.16b, {v12.16b}, v31.16b")
+    e("add v8.4s, v8.4s, v12.4s")
+    e("eor v28.16b, v28.16b, v8.16b")
+    e("shl v4.4s, v28.4s, #25")
+    e("sri v4.4s, v28.4s, #7")
+    e(f"str q0, [sp, #{r0_base}]")
+    e(f"str q4, [sp, #{r0_base + 16}]")
+    e(f"str q8, [sp, #{r0_base + 32}]")
+    e(f"str q12, [sp, #{r0_base + 48}]")
+    return L
+
+
+def scalar_one_step(slot, lay, nwords=8, hoisted_r0=False):
     s = SC_REGS
     in_bytes = 4 * nwords
     base_off = lay["F_SC"] + lay["sc_stride"] * slot
     L = []
     e = lambda inst: L.append(f"    {inst}")
-    # Load pre-summed k0+k4..k3+k7 into s[0..3], k4..k7 into s[4..7], IV0..3 into s[8..11].
-    for i in range(0, 8, 2):
-        e(f"ldp {s[i]}, {s[i + 1]}, [sp, #{lay['F_KSC'] + 4 * i}]")
-    e(f"ldp {s[8]}, {s[9]}, [sp, #{lay['F_IVT']}]")
-    e(f"ldp {s[10]}, {s[11]}, [sp, #{lay['F_IVT'] + 8}]")
-
-    # Round 0 Cols Half 1: s[0..3] already hold k[col]+k[col+4], s[12..13] init is 0.
-    for col in range(4):
-        a, b, c, d = s[col], s[col + 4], s[col + 8], s[col + 12]
-        e(f"ldr w23, [sp, #{base_off + 4 * (2 * col)}]")
-        e(f"add {a}, {a}, w23")
-        if col < 2:
-            e(f"ror {d}, {a}, #16")
-        elif col == 2:
-            e(f"mov {d}, #{in_bytes}")
+    if hoisted_r0:
+        r0_off = lay["F_R0_SC"] + 32 * slot
+        e(f"ldp {s[0]}, {s[4]}, [sp, #{r0_off}]")
+        e(f"ldp {s[8]}, {s[12]}, [sp, #{r0_off + 8}]")
+        e(f"ldp {s[1]}, {s[5]}, [sp, #{r0_off + 16}]")
+        e(f"ldp {s[9]}, {s[13]}, [sp, #{r0_off + 24}]")
+        e(f"ldp {s[2]}, {s[3]}, [sp, #{lay['F_KSC'] + 8}]")
+        e(f"ldp {s[6]}, {s[7]}, [sp, #{lay['F_KSC'] + 24}]")
+        e(f"ldp {s[10]}, {s[11]}, [sp, #{lay['F_IVT'] + 8}]")
+        # Round 0 Cols Half 1 for Col 2 (m4) & Col 3 (m6) only
+        for col in (2, 3):
+            a, b, c, d = s[col], s[col + 4], s[col + 8], s[col + 12]
+            e(f"ldr w23, [sp, #{base_off + 4 * (2 * col)}]")
+            e(f"add {a}, {a}, w23")
+            if col == 2:
+                e(f"mov {d}, #{in_bytes}")
+                e(f"eor {d}, {d}, {a}")
+                e(f"ror {d}, {d}, #16")
+            else:
+                e(f"eor {d}, w28, {a}")
+                e(f"ror {d}, {d}, #16")
+            e(f"add {c}, {c}, {d}")
+            e(f"eor {b}, {b}, {c}")
+            e(f"ror {b}, {b}, #12")
+        # Round 0 Cols Half 2 for Col 1 (m3), Col 2 (m5), Col 3 (m7)
+        for col in (1, 2, 3):
+            a, b, c, d = s[col], s[col + 4], s[col + 8], s[col + 12]
+            e(f"ldr w23, [sp, #{base_off + 4 * (2 * col + 1)}]")
+            e(f"add {a}, {a}, w23")
+            e(f"add {a}, {a}, {b}")
             e(f"eor {d}, {d}, {a}")
-            e(f"ror {d}, {d}, #16")
-        else:
-            e(f"eor {d}, w28, {a}")
-            e(f"ror {d}, {d}, #16")
-        e(f"add {c}, {c}, {d}")
-        e(f"eor {b}, {b}, {c}")
-        e(f"ror {b}, {b}, #12")
-    # Round 0 Cols Half 2 (my = 1, 3, 5, 7)
-    for col in range(4):
-        a, b, c, d = s[col], s[col + 4], s[col + 8], s[col + 12]
-        e(f"ldr w23, [sp, #{base_off + 4 * (2 * col + 1)}]")
-        e(f"add {a}, {a}, w23")
-        e(f"add {a}, {a}, {b}")
-        e(f"eor {d}, {d}, {a}")
-        e(f"ror {d}, {d}, #8")
-        e(f"add {c}, {c}, {d}")
-        e(f"eor {b}, {b}, {c}")
-        e(f"ror {b}, {b}, #7")
+            e(f"ror {d}, {d}, #8")
+            e(f"add {c}, {c}, {d}")
+            e(f"eor {b}, {b}, {c}")
+            e(f"ror {b}, {b}, #7")
+    else:
+        # Load pre-summed k0+k4..k3+k7 into s[0..3], k4..k7 into s[4..7], IV0..3 into s[8..11].
+        for i in range(0, 8, 2):
+            e(f"ldp {s[i]}, {s[i + 1]}, [sp, #{lay['F_KSC'] + 4 * i}]")
+        e(f"ldp {s[8]}, {s[9]}, [sp, #{lay['F_IVT']}]")
+        e(f"ldp {s[10]}, {s[11]}, [sp, #{lay['F_IVT'] + 8}]")
+
+        # Round 0 Cols Half 1: s[0..3] already hold k[col]+k[col+4], s[12..13] init is 0.
+        for col in range(4):
+            a, b, c, d = s[col], s[col + 4], s[col + 8], s[col + 12]
+            e(f"ldr w23, [sp, #{base_off + 4 * (2 * col)}]")
+            e(f"add {a}, {a}, w23")
+            if col < 2:
+                e(f"ror {d}, {a}, #16")
+            elif col == 2:
+                e(f"mov {d}, #{in_bytes}")
+                e(f"eor {d}, {d}, {a}")
+                e(f"ror {d}, {d}, #16")
+            else:
+                e(f"eor {d}, w28, {a}")
+                e(f"ror {d}, {d}, #16")
+            e(f"add {c}, {c}, {d}")
+            e(f"eor {b}, {b}, {c}")
+            e(f"ror {b}, {b}, #12")
+        # Round 0 Cols Half 2 (my = 1, 3, 5, 7)
+        for col in range(4):
+            a, b, c, d = s[col], s[col + 4], s[col + 8], s[col + 12]
+            e(f"ldr w23, [sp, #{base_off + 4 * (2 * col + 1)}]")
+            e(f"add {a}, {a}, w23")
+            e(f"add {a}, {a}, {b}")
+            e(f"eor {d}, {d}, {a}")
+            e(f"ror {d}, {d}, #8")
+            e(f"add {c}, {c}, {d}")
+            e(f"eor {b}, {b}, {c}")
+            e(f"ror {b}, {b}, #7")
 
     for r in range(7):
         sched = SCHEDULE[r]
@@ -387,10 +499,113 @@ def neon_store_quad(msg_base, slots, out_words=4):
     return L
 
 
+def neon_quad_r0_cols_hoisted(base_reg, spill_d, msg_base, r0_base, lay):
+    """Fixed-group Round 0 column half reusing hoisted Col 0 [v0,v4,v8,v12]
+    and Half-Col 1 [a1,b1,c1,d1] from [sp + r0_base]."""
+    out = []
+    e = lambda inst: out.append(f"    {inst}")
+    e(f"ldr q{base_reg + 0}, [sp, #{r0_base}]")
+    e(f"ldr q{base_reg + 4}, [sp, #{r0_base + 16}]")
+    if spill_d:
+        t = "v30"
+        e(f"ldr q{base_reg + 8}, [sp, #{r0_base + 32}]")
+        e(f"ldr q29, [sp, #{r0_base + 48}]")
+        e(f"str q29, [sp, #{lay['F_DSPILL']}]")
+        e(f"ldr q{base_reg + 1}, [sp, #{r0_base + 64}]")
+        e(f"ldr q{base_reg + 5}, [sp, #{r0_base + 80}]")
+        e(f"ldr q{base_reg + 9}, [sp, #{r0_base + 96}]")
+        e(f"ldr q29, [sp, #{r0_base + 112}]")
+        e(f"ldr q28, [sp, #{msg_base + 48}]")
+        e(f"add v{base_reg + 1}.4s, v{base_reg + 1}.4s, v28.4s")
+        e(f"add v{base_reg + 1}.4s, v{base_reg + 1}.4s, v{base_reg + 5}.4s")
+        e(f"eor v29.16b, v29.16b, v{base_reg + 1}.16b")
+        e("tbl v29.16b, {v29.16b}, v31.16b")
+        e(f"add v{base_reg + 9}.4s, v{base_reg + 9}.4s, v29.4s")
+        e(f"str q29, [sp, #{lay['F_DSPILL'] + 16}]")
+        e(f"eor v{base_reg + 5}.16b, v{base_reg + 5}.16b, v{base_reg + 9}.16b")
+        e(f"shl {t}.4s, v{base_reg + 5}.4s, #25")
+        e(f"sri {t}.4s, v{base_reg + 5}.4s, #7")
+        e(f"mov v{base_reg + 5}.16b, {t}.16b")
+        e(f"ldp q{base_reg + 2}, q{base_reg + 3}, [sp, #{lay['F_KVEC'] + 32}]")
+        e(f"ldp q{base_reg + 6}, q{base_reg + 7}, [sp, #{lay['F_KVEC'] + 96}]")
+        e(f"ldp q{base_reg + 10}, q{base_reg + 11}, [sp, #{lay['F_IVVEC'] + 32}]")
+        for col in (2, 3):
+            a = f"v{base_reg + col}"
+            b = f"v{base_reg + 4 + col}"
+            c = f"v{base_reg + 8 + col}"
+            doff = lay["F_DSPILL"] + 16 * col
+            e(f"ldr q28, [sp, #{msg_base + 16 * (2 * col)}]")
+            e(f"add {a}.4s, {a}.4s, v28.4s")
+            e(f"ldr q29, [sp, #{lay['F_IVVEC'] + 64 + 16 * (col - 2)}]")
+            e(f"eor v29.16b, v29.16b, {a}.16b")
+            e("rev32 v29.8h, v29.8h")
+            e(f"add {c}.4s, {c}.4s, v29.4s")
+            e(f"eor {b}.16b, {b}.16b, {c}.16b")
+            e(f"shl {t}.4s, {b}.4s, #20")
+            e(f"sri {t}.4s, {b}.4s, #12")
+            e(f"ldr q28, [sp, #{msg_base + 16 * (2 * col + 1)}]")
+            e(f"add {a}.4s, {a}.4s, v28.4s")
+            e(f"add {a}.4s, {a}.4s, {t}.4s")
+            e(f"eor v29.16b, v29.16b, {a}.16b")
+            e("tbl v29.16b, {v29.16b}, v31.16b")
+            e(f"add {c}.4s, {c}.4s, v29.4s")
+            e(f"str q29, [sp, #{doff}]")
+            e(f"eor {t}.16b, {t}.16b, {c}.16b")
+            e(f"shl {b}.4s, {t}.4s, #25")
+            e(f"sri {b}.4s, {t}.4s, #7")
+        return out
+
+    e(f"ldr q{base_reg + 8}, [sp, #{r0_base + 32}]")
+    e(f"ldr q{base_reg + 12}, [sp, #{r0_base + 48}]")
+    e(f"ldr q{base_reg + 1}, [sp, #{r0_base + 64}]")
+    e(f"ldr q{base_reg + 5}, [sp, #{r0_base + 80}]")
+    e(f"ldr q{base_reg + 9}, [sp, #{r0_base + 96}]")
+    e(f"ldr q{base_reg + 13}, [sp, #{r0_base + 112}]")
+    e(f"ldp q{base_reg + 2}, q{base_reg + 3}, [sp, #{lay['F_KVEC'] + 32}]")
+    e(f"ldp q{base_reg + 6}, q{base_reg + 7}, [sp, #{lay['F_KVEC'] + 96}]")
+    e(f"ldp q{base_reg + 10}, q{base_reg + 11}, [sp, #{lay['F_IVVEC'] + 32}]")
+    e(f"ldp q{base_reg + 14}, q{base_reg + 15}, [sp, #{lay['F_IVVEC'] + 64}]")
+    e(f"ldr q28, [sp, #{msg_base + 64}]")
+    e(f"add v{base_reg + 2}.4s, v{base_reg + 2}.4s, v28.4s")
+    e(f"ldr q28, [sp, #{msg_base + 96}]")
+    e(f"add v{base_reg + 3}.4s, v{base_reg + 3}.4s, v28.4s")
+    e(f"eor v{base_reg + 14}.16b, v{base_reg + 14}.16b, v{base_reg + 2}.16b")
+    e(f"eor v{base_reg + 15}.16b, v{base_reg + 15}.16b, v{base_reg + 3}.16b")
+    e(f"rev32 v{base_reg + 14}.8h, v{base_reg + 14}.8h")
+    e(f"rev32 v{base_reg + 15}.8h, v{base_reg + 15}.8h")
+    e(f"add v{base_reg + 10}.4s, v{base_reg + 10}.4s, v{base_reg + 14}.4s")
+    e(f"add v{base_reg + 11}.4s, v{base_reg + 11}.4s, v{base_reg + 15}.4s")
+    e(f"eor v{base_reg + 6}.16b, v{base_reg + 6}.16b, v{base_reg + 10}.16b")
+    e(f"eor v{base_reg + 7}.16b, v{base_reg + 7}.16b, v{base_reg + 11}.16b")
+    e(f"shl v30.4s, v{base_reg + 6}.4s, #20")
+    e(f"sri v30.4s, v{base_reg + 6}.4s, #12")
+    e(f"shl v{base_reg + 6}.4s, v{base_reg + 7}.4s, #20")
+    e(f"sri v{base_reg + 6}.4s, v{base_reg + 7}.4s, #12")
+    for col, breg in ((1, f"v{base_reg + 5}"), (2, "v30"), (3, f"v{base_reg + 6}")):
+        e(f"ldr q28, [sp, #{msg_base + 16 * (2 * col + 1)}]")
+        e(f"add v{base_reg + col}.4s, v{base_reg + col}.4s, v28.4s")
+        e(f"add v{base_reg + col}.4s, v{base_reg + col}.4s, {breg}.4s")
+    for col in (1, 2, 3):
+        e(f"eor v{base_reg + 12 + col}.16b, v{base_reg + 12 + col}.16b, v{base_reg + col}.16b")
+    for col in (1, 2, 3):
+        e(f"tbl v{base_reg + 12 + col}.16b, {{v{base_reg + 12 + col}.16b}}, v31.16b")
+    for col in (1, 2, 3):
+        e(f"add v{base_reg + 8 + col}.4s, v{base_reg + 8 + col}.4s, v{base_reg + 12 + col}.4s")
+    e(f"eor v{base_reg + 6}.16b, v{base_reg + 6}.16b, v{base_reg + 11}.16b")
+    e(f"shl v{base_reg + 7}.4s, v{base_reg + 6}.4s, #25")
+    e(f"sri v{base_reg + 7}.4s, v{base_reg + 6}.4s, #7")
+    e(f"eor v30.16b, v30.16b, v{base_reg + 10}.16b")
+    e(f"shl v{base_reg + 6}.4s, v30.4s, #25")
+    e(f"sri v{base_reg + 6}.4s, v30.4s, #7")
+    e(f"eor v{base_reg + 5}.16b, v{base_reg + 5}.16b, v{base_reg + 9}.16b")
+    e(f"shl v30.4s, v{base_reg + 5}.4s, #25")
+    e(f"sri v30.4s, v{base_reg + 5}.4s, #7")
+    e(f"mov v{base_reg + 5}.16b, v30.16b")
+    return out
+
+
 def neon_quad_r0_cols(base_reg, spill_d, msg_base, lay):
-    """Round 0 column half for one NEON quad, loading pre-summed F_KVEC / F_IVVEC
-    via `ldp q, q`, eliminating `add a, b` and `d = 0 ^ a` (and skipping initial
-    `F_DSPILL` store/load on Quad 1)."""
+    """Round 0 column half for one NEON quad loading pre-summed F_KVEC/F_IVVEC."""
     out = []
     e = lambda inst: out.append(f"    {inst}")
     e(f"ldp q{base_reg + 0}, q{base_reg + 1}, [sp, #{lay['F_KVEC']}]")
@@ -430,7 +645,6 @@ def neon_quad_r0_cols(base_reg, spill_d, msg_base, lay):
             e(f"sri {b}.4s, {t}.4s, #7")
         return out
 
-    # Non-spilled Quad 0 (v0..15)
     e(f"ldp q{base_reg + 14}, q{base_reg + 15}, [sp, #{lay['F_IVVEC'] + 64}]")
     for col in range(4):
         e(f"ldr q28, [sp, #{msg_base + 16 * (2 * col)}]")
@@ -472,13 +686,17 @@ def neon_quad_r0_cols(base_reg, spill_d, msg_base, lay):
     return out
 
 
-def emit_p11_step_body(lay, nwords=8):
+def emit_p11_step_body(lay, nwords=8, hoisted_r0=False):
     L = []
     e = lambda inst: L.append(f"    {inst}")
 
     neon_stream = []
-    neon_stream.extend(neon_quad_r0_cols(0, False, lay["F_MSG0"], lay))
-    neon_stream.extend(neon_quad_r0_cols(16, True, lay["F_MSG1"], lay))
+    if hoisted_r0:
+        neon_stream.extend(neon_quad_r0_cols_hoisted(0, False, lay["F_MSG0"], lay["F_R0_0"], lay))
+        neon_stream.extend(neon_quad_r0_cols_hoisted(16, True, lay["F_MSG1"], lay["F_R0_1"], lay))
+    else:
+        neon_stream.extend(neon_quad_r0_cols(0, False, lay["F_MSG0"], lay))
+        neon_stream.extend(neon_quad_r0_cols(16, True, lay["F_MSG1"], lay))
     for r in range(7):
         sched = SCHEDULE[r]
         halves = ((DIAGS, 8),) if r == 0 else ((COLS, 0), (DIAGS, 8))
@@ -488,7 +706,7 @@ def emit_p11_step_body(lay, nwords=8):
 
     scalar_stream = []
     for s in range(3):
-        scalar_stream.extend(scalar_one_step(s, lay, nwords=nwords))
+        scalar_stream.extend(scalar_one_step(s, lay, nwords=nwords, hoisted_r0=hoisted_r0))
 
     L.extend(interleave(neon_stream, scalar_stream))
 
@@ -591,14 +809,18 @@ def emit_kernel(name, nwords=8):
         dst_off = lay["F_SC"] + lay["sc_stride"] * slot
         src_off = in_bytes * slot
         if nwords == 8:
-            e(f"ldp x6, x7, [x30, #{src_off}]")
-            e(f"stp x6, x7, [sp, #{dst_off}]")
+            e(f"ldp w9, w10, [x30, #{src_off}]")
+            e(f"ldp w11, w6, [x30, #{src_off + 8}]")
+            e(f"stp w9, w10, [sp, #{dst_off}]")
+            e(f"stp w11, w6, [sp, #{dst_off + 8}]")
             e(f"ldp x6, x7, [x30, #{src_off + 16}]")
             e(f"stp x6, x7, [sp, #{dst_off + 16}]")
         else:
             e(f"add x8, x30, #{src_off}")
-            e("ldp x6, x7, [x8, #0]")
-            e(f"stp x6, x7, [sp, #{dst_off}]")
+            e("ldp w9, w10, [x8, #0]")
+            e("ldp w11, w6, [x8, #8]")
+            e(f"stp w9, w10, [sp, #{dst_off}]")
+            e(f"stp w11, w6, [sp, #{dst_off + 8}]")
             e("ldp x6, x7, [x8, #16]")
             e(f"stp x6, x7, [sp, #{dst_off + 16}]")
             if nwords == 9:
@@ -607,14 +829,22 @@ def emit_kernel(name, nwords=8):
             else:
                 e("ldr x6, [x8, #32]")
                 e(f"str x6, [sp, #{dst_off + 32}]")
+        L.extend(emit_hoist_r0_lane_regs(lay))
+        r0_sc = lay["F_R0_SC"] + 32 * slot
+        e(f"stp w12, w14, [sp, #{r0_sc}]")
+        e(f"stp w16, w19, [sp, #{r0_sc + 8}]")
+        e(f"stp w13, w15, [sp, #{r0_sc + 16}]")
+        e(f"stp w17, w20, [sp, #{r0_sc + 24}]")
 
     L.extend(neon_transpose_quad(u0_slots, lay["F_MSG0"], nwords=nwords))
     L.extend(neon_transpose_quad(u1_slots, lay["F_MSG1"], nwords=nwords))
+    L.extend(emit_hoist_r0_quad(lay["F_MSG0"], lay["F_R0_0"], lay))
+    L.extend(emit_hoist_r0_quad(lay["F_MSG1"], lay["F_R0_1"], lay))
 
     e(f"ldr w27, [sp, #{lay['F_STEPS']}]")
 
     L.append(f"{step_lbl}:")
-    L.extend(emit_p11_step_body(lay, nwords=nwords))
+    L.extend(emit_p11_step_body(lay, nwords=nwords, hoisted_r0=True))
     e("subs w27, w27, #1")
     e(f"b.ne {step_lbl}")
 
@@ -687,6 +917,37 @@ def emit_load_slot(k, src_reg, lay, nwords=8):
         if nwords == 10:
             e(f"ldr w9, [{src_reg}, #36]")
             e(f"str w9, [sp, #{msg_base + 144 + 4 * j}]")
+    return L
+
+
+def emit_transpose_quad_ptrs(ptr_regs, msg_base, nwords=8):
+    """Transpose 4 arbitrary chain pointers `ptr_regs[0..4]` into 16-byte aligned
+    `[sp + msg_base]` using NEON `trn1`/`trn2` (zero 4B->16B STLF stalls)."""
+    L = []
+    e = lambda inst: L.append(f"    {inst}")
+    for q in range(2):
+        for j in range(4):
+            e(f"ldr q{j}, [{ptr_regs[j]}, #{16 * q}]")
+        e("trn1 v4.4s, v0.4s, v1.4s")
+        e("trn2 v5.4s, v0.4s, v1.4s")
+        e("trn1 v6.4s, v2.4s, v3.4s")
+        e("trn2 v7.4s, v2.4s, v3.4s")
+        e("trn1 v0.2d, v4.2d, v6.2d")
+        e("trn1 v1.2d, v5.2d, v7.2d")
+        e("trn2 v2.2d, v4.2d, v6.2d")
+        e("trn2 v3.2d, v5.2d, v7.2d")
+        e(f"stp q0, q1, [sp, #{msg_base + 64 * q}]")
+        e(f"stp q2, q3, [sp, #{msg_base + 64 * q + 32}]")
+    if nwords >= 9:
+        for j in range(4):
+            e(f"ldr w6, [{ptr_regs[j]}, #32]")
+            e(f"mov v0.s[{j}], w6")
+        e(f"str q0, [sp, #{msg_base + 128}]")
+    if nwords == 10:
+        for j in range(4):
+            e(f"ldr w6, [{ptr_regs[j]}, #36]")
+            e(f"mov v0.s[{j}], w6")
+        e(f"str q0, [sp, #{msg_base + 144}]")
     return L
 
 
@@ -881,11 +1142,10 @@ def emit_varlen_kernel(name, nwords=8):
     for off in (0, 16, 32):
         e(f"stp xzr, xzr, [x14, #{off}]")
     e("cmp x3, #11")
-    e(f"b.hs {p}_load_init")
+    e(f"b.hs {p}_load_init11")
     e("movi v0.4s, #0")
     for off in range(0, 2 * lay["msg_bytes"], 32):
         e(f"stp q0, q0, [sp, #{lay['F_MSG0'] + off}]")
-    L.append(f"{p}_load_init:")
 
     e("mov x4, #0")
     for k in range(11):
@@ -899,6 +1159,28 @@ def emit_varlen_kernel(name, nwords=8):
         e(f"str w6, [sp, #{lay['V_REM'] + 4 * k}]")
         emit_addr_stride(e, "x8", "x0", "x7", in_bytes)
         L.extend(emit_load_slot(k, "x8", lay, nwords=nwords))
+    e(f"b {p}_init_done")
+
+    # Fast n >= 11 init: 3 scalar slots + 2x4 NEON-transposed quads (aligned 16B stores).
+    L.append(f"{p}_load_init11:")
+    for k in range(3):
+        e(f"ldr x7, [x2, #{8 * k}]")
+        e(f"str x7, [sp, #{lay['V_IDX'] + 8 * k}]")
+        e("ldr w6, [x1, x7, lsl #2]")
+        e(f"str w6, [sp, #{lay['V_REM'] + 4 * k}]")
+        emit_addr_stride(e, "x8", "x0", "x7", in_bytes)
+        L.extend(emit_load_slot(k, "x8", lay, nwords=nwords))
+    for q_idx, (k0, msg_base) in enumerate(((3, lay["F_MSG0"]), (7, lay["F_MSG1"]))):
+        ptrs = ("x8", "x9", "x10", "x11")
+        for j in range(4):
+            k = k0 + j
+            e(f"ldr x7, [x2, #{8 * k}]")
+            e(f"str x7, [sp, #{lay['V_IDX'] + 8 * k}]")
+            e("ldr w6, [x1, x7, lsl #2]")
+            e(f"str w6, [sp, #{lay['V_REM'] + 4 * k}]")
+            emit_addr_stride(e, ptrs[j], "x0", "x7", in_bytes)
+        L.extend(emit_transpose_quad_ptrs(ptrs, msg_base, nwords=nwords))
+    e("mov x4, #11")
     L.append(f"{p}_init_done:")
     e("mov x5, x4")
 
