@@ -586,6 +586,20 @@ mod ffi_x86 {
             rflags: u32,
             out: *mut u8,
         );
+        pub(super) fn blake3_servil_avx512_otk48_3ary_trunc16(
+            endpoints: *const u8,
+            prefix: *const u32,
+            key: *const u32,
+            rflags: u32,
+            out6: *mut u8,
+        );
+        pub(super) fn blake3_servil_avx512_fold16_3ary_trunc16(
+            roots: *const u8,
+            prefix: *const u32,
+            key: *const u32,
+            rflags: u32,
+            out6: *mut u8,
+        );
     }
 }
 
@@ -611,6 +625,156 @@ pub(crate) unsafe fn call_sme2_pairs24(children: *const u8, prefix: *const u32, 
     // `16 * groups` 48-byte child pairs, 4 `u32` prefix words, 8 `u32` key words,
     // and `16 * groups` 24-byte outputs.
     unsafe { ffi_sme2::blake3_servil_sme2_pairs24_trunc24(children, prefix, key, start_and_flags, out, groups) }
+}
+
+#[inline]
+fn compress_triple_16_scalar(
+    prefix: &[u8; 12],
+    h: u8,
+    u: u32,
+    c0: &[u8; 16],
+    c1: &[u8; 16],
+    c2: &[u8; 16],
+    key: &CVWords,
+    flags: u8,
+    platform: Platform,
+) -> [u8; 16] {
+    let mut blk = [0u8; 64];
+    blk[..12].copy_from_slice(prefix);
+    blk[3] = h;
+    blk[12..16].copy_from_slice(&u.to_le_bytes());
+    blk[16..32].copy_from_slice(c0);
+    blk[32..48].copy_from_slice(c1);
+    blk[48..64].copy_from_slice(c2);
+    let mut cv = *key;
+    platform.compress_in_place(&mut cv, &blk, 64, 0, flags | CHUNK_START | CHUNK_END | ROOT);
+    let mut out = [0u8; 16];
+    for i in 0..4 {
+        out[4 * i..4 * i + 4].copy_from_slice(&cv[i].to_le_bytes());
+    }
+    out
+}
+
+/// Fold `48` 16-byte Winternitz chain endpoints into a single 16-byte WOTS public key via
+/// 3-ary 64-byte single-block nodes (`48 -> 16 -> 6 -> 2 -> 1`, 24 compressions exact, zero XOF)
+/// using fused zero-spill AVX-512 on x86-64 and causal p11 NEON on AArch64.
+pub(crate) fn hash_wots_otk48_3ary_trunc16_on(
+    endpoints: &[[u8; 16]; 48],
+    prefix: &[u8; 12],
+    key: &CVWords,
+    flags: u8,
+    platform: Platform,
+) -> [u8; 16] {
+    #[cfg(target_arch = "aarch64")]
+    if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
+        let pfx_w = prefix_words(prefix);
+        let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+        let mut out10 = [[0u8; 16]; 10];
+        // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `endpoints` holds
+        // 48 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `out10` holds 160 B.
+        unsafe {
+            ffi_neon::blake3_servil_neon_otk48_3ary_trunc16(endpoints.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, out10.as_mut_ptr().cast());
+        }
+        crate::ran_kernel(ffi_neon::blake3_servil_neon_otk48_3ary_trunc16 as *const ());
+        // out10[0..3] = b6[0..3], out10[3..10] = b16[9..16]
+        let b6_3 = compress_triple_16_scalar(prefix, 1, 3, &out10[3], &out10[4], &out10[5], key, flags, platform);
+        let b6_4 = compress_triple_16_scalar(prefix, 1, 4, &out10[6], &out10[7], &out10[8], key, flags, platform);
+        let b2_0 = compress_triple_16_scalar(prefix, 2, 0, &out10[0], &out10[1], &out10[2], key, flags, platform);
+        let b2_1 = compress_triple_16_scalar(prefix, 2, 1, &b6_3, &b6_4, &out10[9], key, flags, platform);
+        return crate::merkle_path::hash_merkle_path_16_on(prefix, 3, 0, &b2_0, &[b2_1], key, flags, platform);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if matches!(platform, Platform::AVX512 { .. }) {
+        let pfx_w = prefix_words(prefix);
+        let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+        let mut b6 = [[0u8; 16]; 6];
+        // Sound: `Platform::AVX512` verified AVX-512F+VL; `endpoints` holds
+        // 48 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `b6` holds 96 B.
+        unsafe {
+            ffi_x86::blake3_servil_avx512_otk48_3ary_trunc16(endpoints.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, b6.as_mut_ptr().cast());
+        }
+        crate::ran_kernel(ffi_x86::blake3_servil_avx512_otk48_3ary_trunc16 as *const ());
+        let b2_0 = compress_triple_16_scalar(prefix, 2, 0, &b6[0], &b6[1], &b6[2], key, flags, platform);
+        let b2_1 = compress_triple_16_scalar(prefix, 2, 1, &b6[3], &b6[4], &b6[5], key, flags, platform);
+        return crate::merkle_path::hash_merkle_path_16_on(prefix, 3, 0, &b2_0, &[b2_1], key, flags, platform);
+    }
+
+    // Portable fallback via Packed<64>:
+    let mut msgs64 = [[0u8; 64]; 16];
+    let mut b16 = [[0u8; 16]; 16];
+    for (u, dst) in msgs64.iter_mut().enumerate() {
+        dst[..12].copy_from_slice(prefix);
+        dst[3] = 0;
+        dst[12..16].copy_from_slice(&(u as u32).to_le_bytes());
+        dst[16..32].copy_from_slice(&endpoints[3 * u]);
+        dst[32..48].copy_from_slice(&endpoints[3 * u + 1]);
+        dst[48..64].copy_from_slice(&endpoints[3 * u + 2]);
+    }
+    crate::many::hash_many_trunc_on::<16>(msgs64.as_flattened(), 64, 64, key, flags, &mut b16, platform);
+    let mut pfx1 = *prefix;
+    pfx1[3] = 1;
+    hash_hcommit16_3ary_trunc16_on(&b16, &pfx1, key, flags, platform)
+}
+
+/// Fold `16` 16-byte FORS roots (or `b16` nodes) into one 16-byte digest via 3-ary 64-byte
+/// single-block nodes (`16 -> 6 -> 2 -> 1`, 8 compressions exact, zero XOF), starting at height
+/// `prefix[3]` (`0` for `H_COMMIT`, `1` when called as tail of `WOTS_OTK`).
+pub(crate) fn hash_hcommit16_3ary_trunc16_on(
+    roots: &[[u8; 16]; 16],
+    prefix: &[u8; 12],
+    key: &CVWords,
+    flags: u8,
+    platform: Platform,
+) -> [u8; 16] {
+    let h0 = prefix[3];
+    #[cfg(target_arch = "aarch64")]
+    if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
+        let pfx_w = prefix_words(prefix);
+        let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+        let mut b6 = [[0u8; 16]; 6];
+        // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `roots` holds
+        // 16 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `b6` holds 96 B.
+        unsafe {
+            ffi_neon::blake3_servil_neon_fold16_3ary_trunc16(roots.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, b6.as_mut_ptr().cast());
+        }
+        crate::ran_kernel(ffi_neon::blake3_servil_neon_fold16_3ary_trunc16 as *const ());
+        let b2_0 = compress_triple_16_scalar(prefix, h0.wrapping_add(1), 0, &b6[0], &b6[1], &b6[2], key, flags, platform);
+        let b2_1 = compress_triple_16_scalar(prefix, h0.wrapping_add(1), 1, &b6[3], &b6[4], &b6[5], key, flags, platform);
+        return crate::merkle_path::hash_merkle_path_16_on(prefix, h0.wrapping_add(2), 0, &b2_0, &[b2_1], key, flags, platform);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if matches!(platform, Platform::AVX512 { .. }) {
+        let pfx_w = prefix_words(prefix);
+        let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+        let mut b6 = [[0u8; 16]; 6];
+        // Sound: `Platform::AVX512` verified AVX-512F+VL; `roots` holds
+        // 16 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `b6` holds 96 B.
+        unsafe {
+            ffi_x86::blake3_servil_avx512_fold16_3ary_trunc16(roots.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, b6.as_mut_ptr().cast());
+        }
+        crate::ran_kernel(ffi_x86::blake3_servil_avx512_fold16_3ary_trunc16 as *const ());
+        let b2_0 = compress_triple_16_scalar(prefix, h0.wrapping_add(1), 0, &b6[0], &b6[1], &b6[2], key, flags, platform);
+        let b2_1 = compress_triple_16_scalar(prefix, h0.wrapping_add(1), 1, &b6[3], &b6[4], &b6[5], key, flags, platform);
+        return crate::merkle_path::hash_merkle_path_16_on(prefix, h0.wrapping_add(2), 0, &b2_0, &[b2_1], key, flags, platform);
+    }
+
+    let mut msgs64 = [[0u8; 64]; 5];
+    let mut b6 = [[0u8; 16]; 6];
+    for (u, dst) in msgs64.iter_mut().enumerate() {
+        dst[..12].copy_from_slice(prefix);
+        dst[3] = h0;
+        dst[12..16].copy_from_slice(&(u as u32).to_le_bytes());
+        dst[16..32].copy_from_slice(&roots[3 * u]);
+        dst[32..48].copy_from_slice(&roots[3 * u + 1]);
+        dst[48..64].copy_from_slice(&roots[3 * u + 2]);
+    }
+    crate::many::hash_many_trunc_on::<16>(msgs64.as_flattened(), 64, 64, key, flags, &mut b6[..5], platform);
+    b6[5] = roots[15];
+    let b2_0 = compress_triple_16_scalar(prefix, h0.wrapping_add(1), 0, &b6[0], &b6[1], &b6[2], key, flags, platform);
+    let b2_1 = compress_triple_16_scalar(prefix, h0.wrapping_add(1), 1, &b6[3], &b6[4], &b6[5], key, flags, platform);
+    crate::merkle_path::hash_merkle_path_16_on(prefix, h0.wrapping_add(2), 0, &b2_0, &[b2_1], key, flags, platform)
 }
 
 /// Fold `48` 16-byte Winternitz chain endpoints into a single 16-byte WOTS public key
@@ -865,6 +1029,20 @@ mod ffi_neon {
             key: *const u32,
             rflags: u32,
             out: *mut u8,
+        );
+        pub(super) fn blake3_servil_neon_otk48_3ary_trunc16(
+            endpoints: *const u8,
+            prefix: *const u32,
+            key: *const u32,
+            rflags: u32,
+            out10: *mut u8,
+        );
+        pub(super) fn blake3_servil_neon_fold16_3ary_trunc16(
+            roots: *const u8,
+            prefix: *const u32,
+            key: *const u32,
+            rflags: u32,
+            out6: *mut u8,
         );
     }
 }
@@ -1247,6 +1425,80 @@ mod tests {
                 {
                     let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                     assert!(ran.contains(&(ffi_neon::blake3_servil_neon_otk48_trunc16 as *const () as usize)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn otk48_3ary_and_hcommit16_3ary_match_scalar_reference() {
+        crate::initialize();
+        let key_bytes: [u8; 32] = core::array::from_fn(|i| (i * 29 + 3) as u8);
+        let otk_pfx: [u8; 12] = [0x5F, 0x08, 0x02, 0x00, 0x44, 0x33, 0x22, 0x11, 0x05, 0x00, 0x00, 0x00];
+        let hc_pfx: [u8; 12] = [0x5F, 0x0A, 0x00, 0x00, 0x99, 0x88, 0x77, 0x66, 0x01, 0x00, 0x00, 0x00];
+        let endpoints: [[u8; 16]; 48] = core::array::from_fn(|i| core::array::from_fn(|j| ((i * 53 + j * 13 + 7) & 0xFF) as u8));
+        let roots: [[u8; 16]; 16] = core::array::from_fn(|i| core::array::from_fn(|j| ((i * 41 + j * 17 + 19) & 0xFF) as u8));
+
+        let fold_ref = |mode: Mode<'_>, pfx: &[u8; 12], init: &[[u8; 16]]| -> [u8; 16] {
+            let mut cur = init.to_vec();
+            let mut h = pfx[3];
+            while cur.len() > 2 {
+                let mut nxt = std::vec::Vec::new();
+                let triples = cur.len() / 3;
+                for u in 0..triples {
+                    let mut m64 = [0u8; 64];
+                    m64[..12].copy_from_slice(pfx);
+                    m64[3] = h;
+                    m64[12..16].copy_from_slice(&(u as u32).to_le_bytes());
+                    m64[16..32].copy_from_slice(&cur[3 * u]);
+                    m64[32..48].copy_from_slice(&cur[3 * u + 1]);
+                    m64[48..64].copy_from_slice(&cur[3 * u + 2]);
+                    let d: [u8; 16] = match mode {
+                        Mode::Plain => blake3::hash(&m64).as_bytes()[..16].try_into().unwrap(),
+                        Mode::Keyed(k) => blake3::keyed_hash(k, &m64).as_bytes()[..16].try_into().unwrap(),
+                        Mode::DeriveKey(ctx) => blake3::derive_key(ctx, &m64)[..16].try_into().unwrap(),
+                        Mode::DeriveKeyWith(_) => unreachable!(),
+                    };
+                    nxt.push(d);
+                }
+                nxt.extend_from_slice(&cur[3 * triples..]);
+                cur = nxt;
+                h = h.wrapping_add(1);
+            }
+            assert_eq!(cur.len(), 2);
+            let mut m48 = [0u8; 48];
+            m48[..12].copy_from_slice(pfx);
+            m48[3] = h;
+            m48[16..32].copy_from_slice(&cur[0]);
+            m48[32..48].copy_from_slice(&cur[1]);
+            match mode {
+                Mode::Plain => blake3::hash(&m48).as_bytes()[..16].try_into().unwrap(),
+                Mode::Keyed(k) => blake3::keyed_hash(k, &m48).as_bytes()[..16].try_into().unwrap(),
+                Mode::DeriveKey(ctx) => blake3::derive_key(ctx, &m48)[..16].try_into().unwrap(),
+                Mode::DeriveKeyWith(_) => unreachable!(),
+            }
+        };
+
+        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("otk48-3ary-ctx")] {
+            let want_otk = fold_ref(mode, &otk_pfx, &endpoints);
+            let want_hc = fold_ref(mode, &hc_pfx, &roots);
+            for tree in [crate::throughput::TreeHasher::new(mode), crate::throughput::TreeHasher::new(mode).on_this_core()] {
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                let got_otk = tree.hash_wots_otk48_3ary_trunc16(&endpoints, &otk_pfx);
+                assert_eq!(got_otk, want_otk, "otk48_3ary mismatch");
+                let got_hc = tree.hash_hcommit16_3ary_trunc16(&roots, &hc_pfx);
+                assert_eq!(got_hc, want_hc, "hcommit16_3ary mismatch");
+                #[cfg(target_arch = "x86_64")]
+                if matches!(Platform::detect(), Platform::AVX512 { .. }) {
+                    let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                    assert!(ran.contains(&(ffi_x86::blake3_servil_avx512_otk48_3ary_trunc16 as *const () as usize)));
+                    assert!(ran.contains(&(ffi_x86::blake3_servil_avx512_fold16_3ary_trunc16 as *const () as usize)));
+                }
+                #[cfg(target_arch = "aarch64")]
+                {
+                    let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                    assert!(ran.contains(&(ffi_neon::blake3_servil_neon_otk48_3ary_trunc16 as *const () as usize)));
+                    assert!(ran.contains(&(ffi_neon::blake3_servil_neon_fold16_3ary_trunc16 as *const () as usize)));
                 }
             }
         }
