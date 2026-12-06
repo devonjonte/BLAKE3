@@ -29,13 +29,26 @@ figure names its machine.
   - Routed `hash_many_trunc16` on 64-byte single-block batches through `packed64`
     on AVX-512, SME2, NEON, and MVE (keeping AVX2/SSE4.1 on `output8`/`sse41`
     where Zen 3 and Ice Lake small tails are faster), and routed 32-byte
-    `hash_many` 64-byte runs (`>= 16` on AVX-512, `>= 11` on NEON) through an
-    out-of-line `hash_run_packed64` helper (preserving `64 B x 3` latency).
+    `hash_many` 64-byte runs (`>= 16` on AVX-512, `>= 11` on non-Apple NEON)
+    through an out-of-line `hash_run_packed64` helper (preserving `64 B x 3`
+    latency and Apple Silicon `FEAT_SHA3`/`Sme2Turn` `Pipeline` dispatch).
   - Measured interleaved A/B speedups on 64-byte batches (`trunc16` / `full32`):
     - AMD Ryzen 7 9700X (Zen 5): `n = 32` `-43.1%` / `-34.6%`, `n = 104` `-24.8%` / `-16.5%`, `n = 1024` `-38.2%` / `-33.4%`, `n = 11528` `-36.1%` / `-26.6%`.
     - AMD EPYC 9255 (Zen 5): `n = 32` `-44.6%` / `-35.1%`, `n = 104` `-24.1%` / `-14.7%`, `n = 1024` `-38.9%` / `-33.3%`, `n = 11528` `-36.3%` / `-30.4%`.
     - Intel Xeon Gold 6330 (Ice Lake): `n = 16` `-25.5%` / `0%`, `n = 32` `-17.6%` / `-1.2%`, `n = 104` `-11.1%` / `-2.0%`, `n = 1024` `-10.9%` / `-3.0%`.
     - AmpereOne VM (AArch64 NEON): `n = 32` `-14.1%` / `-9.6%`, `n = 104` `-15.2%` / `-13.1%`, `n = 1024` `-15.5%` / `-12.9%`, `n = 11528` `-13.6%` / `-13.2%`.
+- **Pure 16-lane SME2 `counter_w4`, NEON varlen fast-init, and Round-0 chain hoisting (`#636` `b7385c70`, `#638` `701cfbe2`):**
+  - Replaced the hybrid `16+2` SME2 `counter_w4` kernel with a pure 16-lane
+    register-resident kernel (`-1,249` net LOC, eliminating Apple M6
+    CPU↔SME2 store-ordering drains and ZA0 spills), added fast-zero `V_CNT`
+    and `max_steps` early-out in NEON varlen chains, and lowered
+    `NEON_PAIRS_PAD_MIN` from `7` to `6`.
+  - Hoisted loop-invariant Round-0 Col 0 / Half-Col 1 in AArch64 NEON `p11`
+    fixed chains (`-1.49%` on AmpereOne), replaced scalar init with NEON 4×4
+    `trn1`/`trn2` transpose for `n >= 11` varlen chains, and hoisted Round-0
+    Col 0 into unused ZMM registers in AVX-512 `x16` fixed (`-1.30%` on Intel
+    Xeon Gold 6330 Ice Lake) and `x32` varlen Phase 2 (`-3.20%` on AMD Ryzen 7
+    9700X Zen 5; `-2.27%` on AMD EPYC 9255 Zen 5).
 - **Branchless child placement in `hash_merkle_path_16` (`#641`):**
   - Replaced data-dependent `if swap` child placement in both
     `climb_path_scalar` (packing each 16-byte child into two `u64` halves with
@@ -135,7 +148,7 @@ figure names its machine.
     `'static`, no `Cow`), `Prepared` is a single `unsafe`-sealed trait shared
     by both crates, `throughput::{hash_many, hash_many_trunc16}` are
     re-exported directly from `core`, `Packed<N>` keeps its generic
-    `Prepared` implementation (enforcing `N ∈ {16, 32, 48}` at construction),
+    `Prepared` implementation (enforcing `N ∈ {16, 32, 48, 64}` at construction),
     and the duplicate `Prepared` impls on
     `Vec<[u8; N]>` / `Box<[[u8; N]]>` were removed (pass `&vec[..]` /
     `&boxed[..]` to `hash_many*`, or `OwnedBatch` / `Packed<N>` to
