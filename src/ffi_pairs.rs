@@ -577,6 +577,13 @@ mod ffi_x86 {
             rflags: u32,
             out: *mut u8,
         );
+        pub(super) fn blake3_servil_avx512_otk48_trunc16(
+            endpoints: *const u8,
+            prefix: *const u32,
+            key: *const u32,
+            rflags: u32,
+            out: *mut u8,
+        );
     }
 }
 
@@ -602,6 +609,57 @@ pub(crate) unsafe fn call_sme2_pairs24(children: *const u8, prefix: *const u32, 
     // `16 * groups` 48-byte child pairs, 4 `u32` prefix words, 8 `u32` key words,
     // and `16 * groups` 24-byte outputs.
     unsafe { ffi_sme2::blake3_servil_sme2_pairs24_trunc24(children, prefix, key, start_and_flags, out, groups) }
+}
+
+/// Fold `48` 16-byte Winternitz chain endpoints into a single 16-byte WOTS public key
+/// (`48 -> 24 -> 12 -> 6 -> 3 -> 2 -> 1`, odd promotion at `h = 4`) via a single fused
+/// on-core NEON+scalar kernel on AArch64 (or portable `hash_pairs_16` elsewhere).
+pub(crate) fn hash_wots_otk48_trunc16_on(
+    endpoints: &[[u8; 16]; 48],
+    prefix: &[u8; 12],
+    key: &CVWords,
+    flags: u8,
+    platform: Platform,
+) -> [u8; 16] {
+    #[cfg(target_arch = "aarch64")]
+    if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
+        let pfx_w = prefix_words(prefix);
+        let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+        let mut out = [0u8; 16];
+        // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `endpoints` holds
+        // 48 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `out` holds 16 B.
+        unsafe {
+            ffi_neon::blake3_servil_neon_otk48_trunc16(endpoints.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, out.as_mut_ptr());
+        }
+        crate::ran_kernel(ffi_neon::blake3_servil_neon_otk48_trunc16 as *const ());
+        return out;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if matches!(platform, Platform::AVX512 { .. }) {
+        let pfx_w = prefix_words(prefix);
+        let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+        let mut out = [0u8; 16];
+        // Sound: `Platform::AVX512` verified AVX-512F+VL; `endpoints` holds
+        // 48 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `out` holds 16 B.
+        unsafe {
+            ffi_x86::blake3_servil_avx512_otk48_trunc16(endpoints.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, out.as_mut_ptr());
+        }
+        crate::ran_kernel(ffi_x86::blake3_servil_avx512_otk48_trunc16 as *const ());
+        return out;
+    }
+
+    let mut pfx = *prefix;
+    let mut buf_a = [[0u8; 16]; 24];
+    let mut buf_b = [[0u8; 16]; 12];
+    hash_pairs_16_trunc16_on(&pfx, 0, endpoints, key, flags, &mut buf_a, platform);
+    pfx[3] = 1;
+    hash_pairs_16_trunc16_on(&pfx, 0, &buf_a, key, flags, &mut buf_b, platform);
+    pfx[3] = 2;
+    hash_pairs_16_trunc16_on(&pfx, 0, &buf_b, key, flags, &mut buf_a[..6], platform);
+    pfx[3] = 3;
+    hash_pairs_16_trunc16_on(&pfx, 0, &buf_a[..6], key, flags, &mut buf_b[..3], platform);
+    crate::merkle_path::hash_merkle_path_16_on(&pfx, 4, 0, &buf_b[0], &buf_b[1..3], key, flags, platform)
 }
 
 /// Verify 16 level-major (`SoA`) FORS trees of height `a = 10` (`11 * 256 = 2,816 B`)
@@ -796,6 +854,13 @@ mod ffi_neon {
             node_pfx: *const u32,
             key: *const u32,
             g_idx: *const u32,
+            rflags: u32,
+            out: *mut u8,
+        );
+        pub(super) fn blake3_servil_neon_otk48_trunc16(
+            endpoints: *const u8,
+            prefix: *const u32,
+            key: *const u32,
             rflags: u32,
             out: *mut u8,
         );
@@ -1126,6 +1191,60 @@ mod tests {
                         }
                         assert_eq!(got[r], cur, "fors_soa_16x10 mismatch lane r={r} x_r={x_r}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn otk48_matches_scalar_reference() {
+        crate::initialize();
+        let key_bytes: [u8; 32] = core::array::from_fn(|i| (i * 23 + 11) as u8);
+        let prefix: [u8; 12] = [0x5E, 0x08, 0x02, 0x00, 0x44, 0x33, 0x22, 0x11, 0x05, 0x00, 0x00, 0x00];
+        let endpoints: [[u8; 16]; 48] = core::array::from_fn(|i| core::array::from_fn(|j| ((i * 53 + j * 13 + 7) & 0xFF) as u8));
+
+        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("otk48-test-ctx")] {
+            // Independent scalar reference via official `blake3` crate.
+            let mut cur: std::vec::Vec<[u8; 16]> = endpoints.to_vec();
+            let mut h = 0u8;
+            while cur.len() > 1 {
+                let mut nxt = std::vec::Vec::new();
+                for u in 0..(cur.len() / 2) {
+                    let mut m48 = [0u8; 48];
+                    m48[..12].copy_from_slice(&prefix);
+                    m48[3] = h;
+                    m48[12..16].copy_from_slice(&(u as u32).to_le_bytes());
+                    m48[16..32].copy_from_slice(&cur[2 * u]);
+                    m48[32..48].copy_from_slice(&cur[2 * u + 1]);
+                    let d: [u8; 16] = match mode {
+                        Mode::Plain => blake3::hash(&m48).as_bytes()[..16].try_into().unwrap(),
+                        Mode::Keyed(k) => blake3::keyed_hash(k, &m48).as_bytes()[..16].try_into().unwrap(),
+                        Mode::DeriveKey(ctx) => blake3::derive_key(ctx, &m48)[..16].try_into().unwrap(),
+                        Mode::DeriveKeyWith(_) => unreachable!(),
+                    };
+                    nxt.push(d);
+                }
+                if cur.len() & 1 == 1 {
+                    nxt.push(*cur.last().unwrap());
+                }
+                cur = nxt;
+                h += 1;
+            }
+            let want = cur[0];
+
+            for tree in [crate::throughput::TreeHasher::new(mode), crate::throughput::TreeHasher::new(mode).on_this_core()] {
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                let got = tree.hash_wots_otk48_trunc16(&endpoints, &prefix);
+                assert_eq!(got, want, "otk48 mismatch");
+                #[cfg(target_arch = "x86_64")]
+                if matches!(Platform::detect(), Platform::AVX512 { .. }) {
+                    let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                    assert!(ran.contains(&(ffi_x86::blake3_servil_avx512_otk48_trunc16 as *const () as usize)));
+                }
+                #[cfg(target_arch = "aarch64")]
+                {
+                    let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                    assert!(ran.contains(&(ffi_neon::blake3_servil_neon_otk48_trunc16 as *const () as usize)));
                 }
             }
         }

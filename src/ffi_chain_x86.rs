@@ -105,9 +105,8 @@ unsafe fn call_varlen_x86<const IN: usize, const OUT: usize>(
     let n_and_flags = u64::from(n_u32) | (u64::from(rflags) << 32);
     let (k_avx512_x32, k_avx512, k_avx2) = varlen_kernels::<IN, OUT>();
     let kernel = if matches!(platform, Platform::AVX512 { .. }) {
-        let use_x32 = crate::platform::wide_avx512()
-            && ((active_nz >= X32_VARLEN_MIN_NZ && total_work > X32_VARLEN_WORK_RATIO.saturating_mul(u64::from(max_step)))
-                || (active_nz >= 32 && total_work > 14u64.saturating_mul(u64::from(max_step))));
+        let use_x32 =
+            active_nz >= X32_VARLEN_MIN_NZ && total_work > X32_VARLEN_WORK_RATIO.saturating_mul(u64::from(max_step)) && crate::platform::wide_avx512();
         if use_x32 { k_avx512_x32 } else { k_avx512 }
     } else {
         k_avx2

@@ -4586,13 +4586,18 @@ blake3_servil_neon_p11_chain32_varlen_trunc16:
     stp q0, q1, [sp, #432]
     cbnz x2, L_blake3_servil_neon_p11_chain32_varlen_trunc16_have_order
     add x14, sp, #1024
+    movi v0.16b, #0
+    stp q0, q0, [x14, #0]
+    stp q0, q0, [x14, #32]
+    stp q0, q0, [x14, #64]
+    stp q0, q0, [x14, #96]
+    stp q0, q0, [x14, #128]
+    stp q0, q0, [x14, #160]
+    stp q0, q0, [x14, #192]
+    stp q0, q0, [x14, #224]
+    str q0, [x14, #256]
     mov x7, #0
-L_blake3_servil_neon_p11_chain32_varlen_trunc16_zcnt:
-    str wzr, [x14, x7, lsl #2]
-    add x7, x7, #1
-    cmp x7, #65
-    b.lo L_blake3_servil_neon_p11_chain32_varlen_trunc16_zcnt
-    mov x7, #0
+    mov w16, #0
 L_blake3_servil_neon_p11_chain32_varlen_trunc16_c1:
     ldr w8, [x1, x7, lsl #2]
     cbnz w8, L_blake3_servil_neon_p11_chain32_varlen_trunc16_c1_nz
@@ -4602,6 +4607,8 @@ L_blake3_servil_neon_p11_chain32_varlen_trunc16_c1:
     stp x10, x11, [x12, #0]
     b L_blake3_servil_neon_p11_chain32_varlen_trunc16_c1_next
 L_blake3_servil_neon_p11_chain32_varlen_trunc16_c1_nz:
+    cmp w8, w16
+    csel w16, w8, w16, hi
     ldr w9, [x14, x8, lsl #2]
     add w9, w9, #1
     str w9, [x14, x8, lsl #2]
@@ -4609,8 +4616,9 @@ L_blake3_servil_neon_p11_chain32_varlen_trunc16_c1_next:
     add x7, x7, #1
     cmp x7, x3
     b.lo L_blake3_servil_neon_p11_chain32_varlen_trunc16_c1
+    cbz w16, L_blake3_servil_neon_p11_chain32_varlen_trunc16_epilogue
     mov w13, #0
-    mov x7, #64
+    mov w7, w16
 L_blake3_servil_neon_p11_chain32_varlen_trunc16_c2:
     ldr w8, [x14, x7, lsl #2]
     str w13, [x14, x7, lsl #2]
@@ -17018,13 +17026,18 @@ blake3_servil_neon_p11_chain36_varlen_trunc20:
     stp q0, q1, [sp, #480]
     cbnz x2, L_blake3_servil_neon_p11_chain36_varlen_trunc20_have_order
     add x14, sp, #1104
+    movi v0.16b, #0
+    stp q0, q0, [x14, #0]
+    stp q0, q0, [x14, #32]
+    stp q0, q0, [x14, #64]
+    stp q0, q0, [x14, #96]
+    stp q0, q0, [x14, #128]
+    stp q0, q0, [x14, #160]
+    stp q0, q0, [x14, #192]
+    stp q0, q0, [x14, #224]
+    str q0, [x14, #256]
     mov x7, #0
-L_blake3_servil_neon_p11_chain36_varlen_trunc20_zcnt:
-    str wzr, [x14, x7, lsl #2]
-    add x7, x7, #1
-    cmp x7, #65
-    b.lo L_blake3_servil_neon_p11_chain36_varlen_trunc20_zcnt
-    mov x7, #0
+    mov w16, #0
 L_blake3_servil_neon_p11_chain36_varlen_trunc20_c1:
     ldr w8, [x1, x7, lsl #2]
     cbnz w8, L_blake3_servil_neon_p11_chain36_varlen_trunc20_c1_nz
@@ -17038,6 +17051,8 @@ L_blake3_servil_neon_p11_chain36_varlen_trunc20_c1:
     str w13, [x12, #16]
     b L_blake3_servil_neon_p11_chain36_varlen_trunc20_c1_next
 L_blake3_servil_neon_p11_chain36_varlen_trunc20_c1_nz:
+    cmp w8, w16
+    csel w16, w8, w16, hi
     ldr w9, [x14, x8, lsl #2]
     add w9, w9, #1
     str w9, [x14, x8, lsl #2]
@@ -17045,8 +17060,9 @@ L_blake3_servil_neon_p11_chain36_varlen_trunc20_c1_next:
     add x7, x7, #1
     cmp x7, x3
     b.lo L_blake3_servil_neon_p11_chain36_varlen_trunc20_c1
+    cbz w16, L_blake3_servil_neon_p11_chain36_varlen_trunc20_epilogue
     mov w13, #0
-    mov x7, #64
+    mov w7, w16
 L_blake3_servil_neon_p11_chain36_varlen_trunc20_c2:
     ldr w8, [x14, x7, lsl #2]
     str w13, [x14, x7, lsl #2]
@@ -29842,13 +29858,18 @@ blake3_servil_neon_p11_chain40_varlen_trunc24:
     stp q0, q1, [sp, #480]
     cbnz x2, L_blake3_servil_neon_p11_chain40_varlen_trunc24_have_order
     add x14, sp, #1136
+    movi v0.16b, #0
+    stp q0, q0, [x14, #0]
+    stp q0, q0, [x14, #32]
+    stp q0, q0, [x14, #64]
+    stp q0, q0, [x14, #96]
+    stp q0, q0, [x14, #128]
+    stp q0, q0, [x14, #160]
+    stp q0, q0, [x14, #192]
+    stp q0, q0, [x14, #224]
+    str q0, [x14, #256]
     mov x7, #0
-L_blake3_servil_neon_p11_chain40_varlen_trunc24_zcnt:
-    str wzr, [x14, x7, lsl #2]
-    add x7, x7, #1
-    cmp x7, #65
-    b.lo L_blake3_servil_neon_p11_chain40_varlen_trunc24_zcnt
-    mov x7, #0
+    mov w16, #0
 L_blake3_servil_neon_p11_chain40_varlen_trunc24_c1:
     ldr w8, [x1, x7, lsl #2]
     cbnz w8, L_blake3_servil_neon_p11_chain40_varlen_trunc24_c1_nz
@@ -29862,6 +29883,8 @@ L_blake3_servil_neon_p11_chain40_varlen_trunc24_c1:
     str x13, [x12, #16]
     b L_blake3_servil_neon_p11_chain40_varlen_trunc24_c1_next
 L_blake3_servil_neon_p11_chain40_varlen_trunc24_c1_nz:
+    cmp w8, w16
+    csel w16, w8, w16, hi
     ldr w9, [x14, x8, lsl #2]
     add w9, w9, #1
     str w9, [x14, x8, lsl #2]
@@ -29869,8 +29892,9 @@ L_blake3_servil_neon_p11_chain40_varlen_trunc24_c1_next:
     add x7, x7, #1
     cmp x7, x3
     b.lo L_blake3_servil_neon_p11_chain40_varlen_trunc24_c1
+    cbz w16, L_blake3_servil_neon_p11_chain40_varlen_trunc24_epilogue
     mov w13, #0
-    mov x7, #64
+    mov w7, w16
 L_blake3_servil_neon_p11_chain40_varlen_trunc24_c2:
     ldr w8, [x14, x7, lsl #2]
     str w13, [x14, x7, lsl #2]
