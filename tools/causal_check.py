@@ -625,6 +625,20 @@ def run_targets(workdir, split, target_dir, use_nextest, timeout=None):
     return {"outcome": agg, "ran": total_ran, "failed": total_failed, "details": details}
 
 
+def _is_gate_or_verifier_code(path: str) -> bool:
+    """True for verifier/checker/gate scripts whose changes must carry tests
+    rather than claiming `Causal-Mode: refactor` with zero test diff (#634)."""
+    p = path.replace("\\", "/")
+    if p.startswith("tools/verify/") and p.endswith(".py") and not Path(p).name.startswith("test_"):
+        return True
+    return p in (
+        "tools/causal_check.py",
+        "tools/counts.py",
+        "tools/unsafe_reasons.py",
+        "tools/dependency_policy.py",
+    )
+
+
 def evaluate(repo, base_ref, head_ref, mode_arg="auto", no_run=False, target_dir=None):
     t0 = time.monotonic()
     base = git(repo, "rev-parse", f"{base_ref}^{{commit}}").stdout.strip()
@@ -662,8 +676,9 @@ def evaluate(repo, base_ref, head_ref, mode_arg="auto", no_run=False, target_dir
         return result
 
     has_targets = bool(split["rust_tests"] or split["rust_doctests"] or split["py_tests"])
+    verifier_files = [f for f in split["code_files"] if _is_gate_or_verifier_code(f)]
     if not split["has_test_diff"] or not has_targets:
-        if mode in ("refactor", "perf"):
+        if mode in ("refactor", "perf") and not (verifier_files and not split["has_test_diff"]):
             result["ok"] = True
             if not split["has_test_diff"]:
                 result["verdict"] = f"pass ({mode}): no test diff required; behavioral suite verified by normal tests"
@@ -671,7 +686,12 @@ def evaluate(repo, base_ref, head_ref, mode_arg="auto", no_run=False, target_dir
                 result["verdict"] = f"pass ({mode}): test helper/fixture diff only (no named test target); behavioral suite verified by normal tests"
         else:
             result["ok"] = False
-            if not split["has_test_diff"]:
+            if verifier_files and not split["has_test_diff"]:
+                result["verdict"] = (
+                    f"fail ({mode}): verifier/gate code changed without any test diff "
+                    f"({', '.join(verifier_files)}); add a planted-fault/unit test proving the check rejects bad inputs"
+                )
+            elif not split["has_test_diff"]:
                 result["verdict"] = "fail: code changed without any test diff (write a failing test first, or declare Causal-Mode: refactor|perf)"
             else:
                 result["verdict"] = "fail: test diff matched no named test/doctest target (add/update a test or declare Causal-Mode: refactor|perf)"

@@ -442,6 +442,19 @@ class CausalCheckControls(unittest.TestCase):
                 self.assertFalse(res["ok"], f"mode={mode} must fail closed: {res}")
                 self.assertIn("no named test/doctest target", res["verdict"], res)
 
+    def test_refactor_and_perf_cannot_exempt_verifier_changes_without_tests(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            run = self.make_py_repo(root)
+            (root / "tools" / "verify").mkdir()
+            (root / "tools" / "verify" / "toy_isa.py").write_text("def check(x):\n    return x >= 0\n")
+            run("add", "-A")
+            run("commit", "-q", "-m", "add verifier\n\nCausal-Mode: refactor")
+            for mode in ("auto", "refactor", "perf"):
+                res = cc.evaluate(root, "HEAD~1", "HEAD", mode_arg=mode)
+                self.assertFalse(res["ok"], f"mode={mode}: {res}")
+                self.assertIn("verifier/gate code changed without any test diff", res["verdict"], res)
+
 
 if __name__ == "__main__":
     unittest.main()

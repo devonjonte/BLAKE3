@@ -36,7 +36,7 @@ def same(a, b):
     if canon.canon(a) == canon.canon(b):
         return True
     s = Solver()
-    s.set("timeout", 120_000)
+    s.set("timeout", 5_000)
     s.add(a != b)
     return s.check() == unsat
 
