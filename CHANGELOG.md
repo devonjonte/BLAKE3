@@ -21,6 +21,18 @@ figure names its machine.
 
 ## Faster
 
+- **Branchless child placement in `hash_merkle_path_16` (`#641`):**
+  - Replaced data-dependent `if swap` child placement in both
+    `climb_path_scalar` (packing each 16-byte child into two `u64` halves with
+    4 `core::hint::select_unpredictable` calls, lowering cleanly to 4 `cmovne`
+    on x86-64 and 4 `csel` on AArch64 with zero branches) and
+    `climb_path_inplace` (branchless 32-bit `select_unpredictable` keeping
+    `cur` in `[u32; 4]` with zero 32->64 store-forwarding stall).
+  - Measured interleaved A/B speedups on random-index 35-level / 42-level climbs:
+    - AMD EPYC 9255 (Zen 5): `-9.4%` (`1697 -> 1538 ns`) / `-9.1%` (`2035 -> 1849 ns`).
+    - AMD Ryzen 7 9700X (Zen 5): `-8.8%` (`1334 -> 1216 ns`) / `-8.8%` (`1597 -> 1457 ns`).
+    - AmpereOne VM (AArch64): `-3.9%` (`2564 -> 2465 ns`) / `-3.5%` (`3072 -> 2966 ns`).
+    - Intel Xeon Gold 6330 (Ice Lake): `-1.2%` (`3556 -> 3513 ns`) / `-1.2%` (`4261 -> 4210 ns`).
 - **Bare-metal Arm Cortex-M33/M4 Thumb-2 and Cortex-M55/M85 Helium MVE footprint, batch, and compression overhaul (`#620` `f7dd5ee9`, `#622` `057a0b29`, `#629` `a4ed04b6`):**
   - Cut Cortex-M `initialize()` peak stack usage by `-87%` (`51.7 KiB -> 6.7 KiB`),
     shrunk `core::mem::size_of::<Hasher>()` by `-87%` on scalar Cortex-M33

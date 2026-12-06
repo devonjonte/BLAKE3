@@ -15,6 +15,8 @@
 //! prefix words, and running 16-byte node in registers across all levels and
 //! omitting constant-zero message words (`m[12..16]`) at compile time.
 
+use core::hint::select_unpredictable;
+
 use crate::{BLOCK_LEN, CHUNK_END, CHUNK_START, CVWords, IV, Platform, ROOT};
 
 const ROOT_BLOCK_FLAGS: u8 = CHUNK_START + CHUNK_END + ROOT;
@@ -49,38 +51,25 @@ fn low_u32(v: u64) -> u32 {
 }
 
 #[inline(always)]
-fn compress_block_trunc<const NWORDS: usize, const OUT_WORDS: usize>(
-    key: &CVWords,
-    r0_a1: u32,
-    r0_b1: u32,
-    r0_c1: u32,
-    r0_d1: u32,
-    k04: u32,
-    k26: u32,
-    k37: u32,
-    flags: u32,
-    m: &[u32; NWORDS],
-) -> [u32; OUT_WORDS] {
-    const {
-        assert!(NWORDS == 12 && OUT_WORDS == 4);
-    }
+fn mw(m: &[u32; 12], idx: usize) -> u32 {
+    if idx < 12 { m[idx] } else { 0 }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn compress_block_trunc16(key: &CVWords, r0_a1: u32, r0_b1: u32, r0_c1: u32, r0_d1: u32, k04: u32, k26: u32, k37: u32, flags: u32, m: &[u32; 12]) -> [u32; 4] {
     let block_len: u32 = 48;
     let mut s = [k04, r0_a1, k26, k37, key[4], r0_b1, key[6], key[7], IV[0], r0_c1, IV[2], IV[3], 0, r0_d1, block_len, flags];
-    macro_rules! mw {
-        ($idx:expr) => {
-            if $idx < NWORDS { m[$idx] } else { 0u32 }
-        };
-    }
     macro_rules! round {
         ($r:expr) => {{
-            g_round_step!(s, 0, 4, 8, 12, mw!(SCHED[$r][0]), mw!(SCHED[$r][1]));
-            g_round_step!(s, 1, 5, 9, 13, mw!(SCHED[$r][2]), mw!(SCHED[$r][3]));
-            g_round_step!(s, 2, 6, 10, 14, mw!(SCHED[$r][4]), mw!(SCHED[$r][5]));
-            g_round_step!(s, 3, 7, 11, 15, mw!(SCHED[$r][6]), mw!(SCHED[$r][7]));
-            g_round_step!(s, 0, 5, 10, 15, mw!(SCHED[$r][8]), mw!(SCHED[$r][9]));
-            g_round_step!(s, 1, 6, 11, 12, mw!(SCHED[$r][10]), mw!(SCHED[$r][11]));
-            g_round_step!(s, 2, 7, 8, 13, mw!(SCHED[$r][12]), mw!(SCHED[$r][13]));
-            g_round_step!(s, 3, 4, 9, 14, mw!(SCHED[$r][14]), mw!(SCHED[$r][15]));
+            g_round_step!(s, 0, 4, 8, 12, mw(m, SCHED[$r][0]), mw(m, SCHED[$r][1]));
+            g_round_step!(s, 1, 5, 9, 13, mw(m, SCHED[$r][2]), mw(m, SCHED[$r][3]));
+            g_round_step!(s, 2, 6, 10, 14, mw(m, SCHED[$r][4]), mw(m, SCHED[$r][5]));
+            g_round_step!(s, 3, 7, 11, 15, mw(m, SCHED[$r][6]), mw(m, SCHED[$r][7]));
+            g_round_step!(s, 0, 5, 10, 15, mw(m, SCHED[$r][8]), mw(m, SCHED[$r][9]));
+            g_round_step!(s, 1, 6, 11, 12, mw(m, SCHED[$r][10]), mw(m, SCHED[$r][11]));
+            g_round_step!(s, 2, 7, 8, 13, mw(m, SCHED[$r][12]), mw(m, SCHED[$r][13]));
+            g_round_step!(s, 3, 4, 9, 14, mw(m, SCHED[$r][14]), mw(m, SCHED[$r][15]));
         }};
     }
     // Round 0 Columns: k04, k26, k37 and Column 1 half-1 (m[2] = pfx2) hoisted across levels.
@@ -117,10 +106,10 @@ fn compress_block_trunc<const NWORDS: usize, const OUT_WORDS: usize>(
     s[11] = s[11].wrapping_add(s[15]);
     s[7] = (s[7] ^ s[11]).rotate_right(7);
     // Round 0 Diagonals:
-    g_round_step!(s, 0, 5, 10, 15, mw!(8), mw!(9));
-    g_round_step!(s, 1, 6, 11, 12, mw!(10), mw!(11));
-    g_round_step!(s, 2, 7, 8, 13, mw!(12), mw!(13));
-    g_round_step!(s, 3, 4, 9, 14, mw!(14), mw!(15));
+    g_round_step!(s, 0, 5, 10, 15, m[8], m[9]);
+    g_round_step!(s, 1, 6, 11, 12, m[10], m[11]);
+    g_round_step!(s, 2, 7, 8, 13, 0, 0);
+    g_round_step!(s, 3, 4, 9, 14, 0, 0);
     round!(1);
     round!(2);
     round!(3);
@@ -128,13 +117,7 @@ fn compress_block_trunc<const NWORDS: usize, const OUT_WORDS: usize>(
     round!(5);
     round!(6);
 
-    let mut out = [0u32; OUT_WORDS];
-    let mut i = 0;
-    while i < OUT_WORDS {
-        out[i] = s[i] ^ s[i + 8];
-        i += 1;
-    }
-    out
+    [s[0] ^ s[8], s[1] ^ s[9], s[2] ^ s[10], s[3] ^ s[11]]
 }
 
 #[inline(always)]
@@ -165,9 +148,7 @@ fn climb_path_inplace<const N: usize>(
     flags: u8,
     platform: Platform,
 ) -> [u8; N] {
-    const {
-        assert!(N == 16);
-    }
+    const { assert!(N == 16) };
     if siblings.is_empty() {
         return *leaf;
     }
@@ -175,7 +156,12 @@ fn climb_path_inplace<const N: usize>(
     let block_len: u8 = 48;
     let mut block = [0u8; BLOCK_LEN];
     block[..12].copy_from_slice(prefix);
-    let mut cur = *leaf;
+    let mut cur = [
+        u32::from_le_bytes([leaf[0], leaf[1], leaf[2], leaf[3]]),
+        u32::from_le_bytes([leaf[4], leaf[5], leaf[6], leaf[7]]),
+        u32::from_le_bytes([leaf[8], leaf[9], leaf[10], leaf[11]]),
+        u32::from_le_bytes([leaf[12], leaf[13], leaf[14], leaf[15]]),
+    ];
     let mut node_idx = leaf_index;
     let mut cur_h = start_h;
     for sib in siblings {
@@ -183,21 +169,25 @@ fn climb_path_inplace<const N: usize>(
         node_idx >>= 1;
         block[3] = cur_h;
         block[12..16].copy_from_slice(&low_u32(node_idx).to_le_bytes());
-        if swap {
-            block[16..16 + N].copy_from_slice(sib);
-            block[16 + N..16 + 2 * N].copy_from_slice(&cur);
-        } else {
-            block[16..16 + N].copy_from_slice(&cur);
-            block[16 + N..16 + 2 * N].copy_from_slice(sib);
+        // Branchless word selection (`cmov`/`csel`) keeping `cur` in 32-bit
+        // words directly from `cv[0..4]` (no 32->64 store-forwarding stall,
+        // and no data-dependent branch on random authentication paths; #641).
+        for i in 0..4 {
+            let s = u32::from_le_bytes([sib[4 * i], sib[4 * i + 1], sib[4 * i + 2], sib[4 * i + 3]]);
+            let c = cur[i];
+            block[16 + 4 * i..20 + 4 * i].copy_from_slice(&select_unpredictable(swap, s, c).to_le_bytes());
+            block[32 + 4 * i..36 + 4 * i].copy_from_slice(&select_unpredictable(swap, c, s).to_le_bytes());
         }
         let mut cv = *key;
         platform.compress_in_place(&mut cv, &block, block_len, 0, root_flags);
-        for (i, &w) in cv[..N / 4].iter().enumerate() {
-            cur[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
-        }
+        cur = [cv[0], cv[1], cv[2], cv[3]];
         cur_h = cur_h.wrapping_add(1);
     }
-    cur
+    let mut out = [0u8; N];
+    for (i, &w) in cur.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    out
 }
 
 #[inline(never)]
@@ -210,9 +200,7 @@ fn climb_path_scalar<const N: usize, const NWORDS: usize, const OUT_WORDS: usize
     key: &CVWords,
     flags: u8,
 ) -> [u8; N] {
-    const {
-        assert!(N == 4 * OUT_WORDS && NWORDS == 4 + 2 * OUT_WORDS);
-    }
+    const { assert!(N == 16 && NWORDS == 12 && OUT_WORDS == 4) };
     if siblings.is_empty() {
         return *leaf;
     }
@@ -230,11 +218,12 @@ fn climb_path_scalar<const N: usize, const NWORDS: usize, const OUT_WORDS: usize
     let r0_c1 = IV[1].wrapping_add(r0_d1);
     let r0_b1 = (key[5] ^ r0_c1).rotate_right(12);
 
-    let mut cur = [0u32; OUT_WORDS];
-    for (i, w) in cur.iter_mut().enumerate() {
-        let off = 4 * i;
-        *w = u32::from_le_bytes([leaf[off], leaf[off + 1], leaf[off + 2], leaf[off + 3]]);
-    }
+    let mut cur = [
+        u32::from_le_bytes([leaf[0], leaf[1], leaf[2], leaf[3]]),
+        u32::from_le_bytes([leaf[4], leaf[5], leaf[6], leaf[7]]),
+        u32::from_le_bytes([leaf[8], leaf[9], leaf[10], leaf[11]]),
+        u32::from_le_bytes([leaf[12], leaf[13], leaf[14], leaf[15]]),
+    ];
 
     let mut node_idx = leaf_index;
     let mut cur_h = start_h;
@@ -243,33 +232,39 @@ fn climb_path_scalar<const N: usize, const NWORDS: usize, const OUT_WORDS: usize
         node_idx >>= 1;
         let u = low_u32(node_idx);
 
-        let mut sw = [0u32; OUT_WORDS];
-        for (i, w) in sw.iter_mut().enumerate() {
-            let off = 4 * i;
-            *w = u32::from_le_bytes([sib[off], sib[off + 1], sib[off + 2], sib[off + 3]]);
-        }
+        // Pack each 16-byte child into two 64-bit halves so 4 `select_unpredictable`
+        // calls lower to branchless `csel`/`cmov` (8 separate 32-bit selects tripped
+        // LLVM's select-to-branch threshold and emitted a 50/50 mispredicting `tbz`/`jne`).
+        let c0 = u64::from(cur[0]) | (u64::from(cur[1]) << 32);
+        let c1 = u64::from(cur[2]) | (u64::from(cur[3]) << 32);
+        let s0 = u64::from_le_bytes([sib[0], sib[1], sib[2], sib[3], sib[4], sib[5], sib[6], sib[7]]);
+        let s1 = u64::from_le_bytes([sib[8], sib[9], sib[10], sib[11], sib[12], sib[13], sib[14], sib[15]]);
+        let l0 = select_unpredictable(swap, s0, c0);
+        let l1 = select_unpredictable(swap, s1, c1);
+        let r0 = select_unpredictable(swap, c0, s0);
+        let r1 = select_unpredictable(swap, c1, s1);
 
-        let mut m = [0u32; NWORDS];
-        m[0] = pfx0_base | (u32::from(cur_h) << 24);
-        m[1] = pfx1;
-        m[2] = pfx2;
-        m[3] = u;
-        for i in 0..OUT_WORDS {
-            m[4 + i] = if swap { sw[i] } else { cur[i] };
-            m[4 + OUT_WORDS + i] = if swap { cur[i] } else { sw[i] };
-        }
-        cur = compress_block_trunc::<NWORDS, OUT_WORDS>(key, r0_a1, r0_b1, r0_c1, r0_d1, k04, k26, k37, root_flags, &m);
+        let m = [
+            pfx0_base | (u32::from(cur_h) << 24),
+            pfx1,
+            pfx2,
+            u,
+            low_u32(l0),
+            low_u32(l0 >> 32),
+            low_u32(l1),
+            low_u32(l1 >> 32),
+            low_u32(r0),
+            low_u32(r0 >> 32),
+            low_u32(r1),
+            low_u32(r1 >> 32),
+        ];
+        cur = compress_block_trunc16(key, r0_a1, r0_b1, r0_c1, r0_d1, k04, k26, k37, root_flags, &m);
         cur_h = cur_h.wrapping_add(1);
     }
 
     let mut out = [0u8; N];
     for (i, &w) in cur.iter().enumerate() {
-        let bytes = w.to_le_bytes();
-        let off = 4 * i;
-        out[off] = bytes[0];
-        out[off + 1] = bytes[1];
-        out[off + 2] = bytes[2];
-        out[off + 3] = bytes[3];
+        out[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
     }
     out
 }
@@ -309,7 +304,7 @@ mod tests {
 
         for flags in [0u8, KEYED_HASH, DERIVE_KEY_MATERIAL] {
             for start_h in [0u8, 7, 254, 255] {
-                for leaf_index in [0u64, 1, 0x1_0000_0001, u64::MAX] {
+                for leaf_index in [0u64, 1, 0x1_0000_0001, 0xAAAA_AAAA_5555_5555, u64::MAX] {
                     for h in [0usize, 1, 7, 14] {
                         assert_eq!(
                             climb_path_scalar::<16, 12, 4>(&prefix, start_h, leaf_index, &l16, &s16[..h], &key, flags),
@@ -318,6 +313,33 @@ mod tests {
                     }
                 }
             }
+        }
+
+        // Verify 35- and 42-level climbs with unpredictable mixed bit patterns
+        // against direct serial 48-byte block hashing (#641).
+        let sibs42: [[u8; 16]; 42] = core::array::from_fn(|i| [u8::try_from((i * 37) & 0xff).unwrap(); 16]);
+        for &(h, leaf_index) in &[(35usize, 0x9e37_79b9_7f4a_7c15u64), (42, 0xd1b5_4a32_d192_ed03u64)] {
+            let mut want = l16;
+            let mut idx = leaf_index;
+            for (level, sib) in sibs42[..h].iter().enumerate() {
+                let swap = (idx & 1) != 0;
+                idx >>= 1;
+                let mut msg = [0u8; 48];
+                msg[..12].copy_from_slice(&prefix);
+                msg[3] = u8::try_from(level).unwrap();
+                msg[12..16].copy_from_slice(&low_u32(idx).to_le_bytes());
+                if swap {
+                    msg[16..32].copy_from_slice(sib);
+                    msg[32..48].copy_from_slice(&want);
+                } else {
+                    msg[16..32].copy_from_slice(&want);
+                    msg[32..48].copy_from_slice(sib);
+                }
+                let digest = crate::hash_serial_on(&msg, &key, 0, platform);
+                want.copy_from_slice(&digest.as_bytes()[..16]);
+            }
+            assert_eq!(climb_path_scalar::<16, 12, 4>(&prefix, 0, leaf_index, &l16, &sibs42[..h], &key, 0), want);
+            assert_eq!(climb_path_inplace::<16>(&prefix, 0, leaf_index, &l16, &sibs42[..h], &key, 0, platform), want);
         }
     }
 }
