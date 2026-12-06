@@ -317,6 +317,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("c/blake3_output8.S", "output8"),
             ("c/blake3_packed_x86-64_unix.S", "packed_x86"),
             ("c/blake3_pairs_x86-64_unix.S", "pairs_x86"),
+            ("c/blake3_fors_x86-64_unix.S", "fors_x86"),
             ("c/blake3_counter_x86-64_unix.S", "counter_x86"),
             ("c/blake3_chain_x86-64_unix.S", "chain_x86"),
         ],
