@@ -82,6 +82,38 @@ def emit_half_round(quads, sched, base, msg_words, pair_bytes, prefetch_rows=())
     return L
 
 
+def emit_r0_cols(pair_bytes, prefetch_rows=()):
+    """Round-0 Column step starting from hoisted S0[0..15] (Col 0, Col 1 half-1,
+    and k2+k6 / k3+k7 already precomputed in ZA2/ZA3)."""
+    L = []
+    e = lambda s: L.append(f"    {s}")
+    h1 = [("z2", "z6", "z10", "z14", 4), ("z3", "z7", "z11", "z15", 6)]
+    for a, _, _, _, mx in h1:
+        e(f"add {a}.s, {a}.s, z{16 + mx}.s")
+    for a, _, _, d, _ in h1:
+        e(f"xar {d}.s, {d}.s, {a}.s, #16")
+    for _, _, c, d, _ in h1:
+        e(f"add {c}.s, {c}.s, {d}.s")
+    for _, b, c, _, _ in h1:
+        e(f"xar {b}.s, {b}.s, {c}.s, #12")
+    if prefetch_rows:
+        L.extend(emit_load_row(prefetch_rows[0], pair_bytes))
+    h2 = [("z1", "z5", "z9", "z13", 3), ("z2", "z6", "z10", "z14", 5), ("z3", "z7", "z11", "z15", 7)]
+    for a, b, _, _, _ in h2:
+        e(f"add {a}.s, {a}.s, {b}.s")
+    for a, _, _, _, my in h2:
+        e(f"add {a}.s, {a}.s, z{16 + my}.s")
+    for a, _, _, d, _ in h2:
+        e(f"xar {d}.s, {d}.s, {a}.s, #8")
+    for _, _, c, d, _ in h2:
+        e(f"add {c}.s, {c}.s, {d}.s")
+    for _, b, c, _, _ in h2:
+        e(f"xar {b}.s, {b}.s, {c}.s, #7")
+    if len(prefetch_rows) > 1:
+        L.extend(emit_load_row(prefetch_rows[1], pair_bytes))
+    return L
+
+
 def emit_kernel(name, child_len):
     pair_bytes = 2 * child_len
     pair_words = pair_bytes // 4
@@ -152,29 +184,81 @@ def emit_kernel(name, child_len):
     e("mov w14, #8")
     e("mov w15, #12")
 
-    # Persistent IV in ZA2 rows 0..3.
-    for i in range(4):
-        e(f"mov w8, #{IV[i] & 0xffff}")
-        e(f"movk w8, #{IV[i] >> 16}, lsl #16")
-        e(f"dup z{16 + i}.s, w8")
-    e("mov za2h.s[w12, 0:3], { z16.s - z19.s }")
+    # Hoist S0[0..15] ONCE in scalar GPRs:
+    # ZA3 rows 0..3 = S0[0..3], ZA3 rows 4..7 = S0[4..7],
+    # ZA2 rows 0..3 = S0[8..11], ZA2 rows 4..7 = S0[12..15].
+    e("lsr x9, x3, #32")
+    # Col 0 (0, 4, 8, 12) with prefix[0..1].
+    e("ldr w8, [x2, #0]")
+    e("ldr w10, [x2, #16]")
+    e("ldr w11, [x1, #0]")
+    e("add w8, w8, w10")
+    e("add w8, w8, w11")
+    e("ror w16, w8, #16")
+    e(f"mov w17, #{IV[0] & 0xffff}")
+    e(f"movk w17, #{IV[0] >> 16}, lsl #16")
+    e("add w17, w17, w16")
+    e("eor w10, w10, w17")
+    e("ror w10, w10, #12")
+    e("ldr w11, [x1, #4]")
+    e("add w8, w8, w10")
+    e("add w8, w8, w11")
+    e("eor w16, w16, w8")
+    e("ror w16, w16, #8")
+    e("add w17, w17, w16")
+    e("eor w10, w10, w17")
+    e("ror w10, w10, #7")
+    e("dup z16.s, w8")   # S0[0]
+    e("dup z20.s, w10")  # S0[4]
+    e("dup z24.s, w17")  # S0[8]
+    e("dup z28.s, w16")  # S0[12]
 
-    # Persistent key in ZA3 rows 0..7.
-    for i in range(8):
-        e(f"ldr w8, [x2, #{4 * i}]")
-        e(f"dup z{16 + i}.s, w8")
+    # Col 1 half-1 (1, 5, 9, 13) with prefix[2].
+    e("ldr w8, [x2, #4]")
+    e("ldr w10, [x2, #20]")
+    e("ldr w11, [x1, #8]")
+    e("add w8, w8, w10")
+    e("add w8, w8, w11")
+    e("ror w16, w8, #16")
+    e(f"mov w17, #{IV[1] & 0xffff}")
+    e(f"movk w17, #{IV[1] >> 16}, lsl #16")
+    e("add w17, w17, w16")
+    e("eor w10, w10, w17")
+    e("ror w10, w10, #12")
+    e("dup z17.s, w8")   # S0[1]
+    e("dup z21.s, w10")  # S0[5]
+    e("dup z25.s, w17")  # S0[9]
+    e("dup z29.s, w16")  # S0[13]
+
+    # Cols 2 & 3 pre-adds + k6, k7, IV[2..3], msg_bytes, flags.
+    e("ldr w8, [x2, #8]")
+    e("ldr w10, [x2, #24]")
+    e("add w8, w8, w10")
+    e("dup z18.s, w8")   # S0[2]
+    e("dup z22.s, w10")  # S0[6]
+    e("ldr w8, [x2, #12]")
+    e("ldr w10, [x2, #28]")
+    e("add w8, w8, w10")
+    e("dup z19.s, w8")   # S0[3]
+    e("dup z23.s, w10")  # S0[7]
+    for idx, zreg in ((2, 26), (3, 27)):
+        e(f"mov w8, #{IV[idx] & 0xffff}")
+        e(f"movk w8, #{IV[idx] >> 16}, lsl #16")
+        e(f"dup z{zreg}.s, w8")
+    e(f"mov w8, #{msg_bytes}")
+    e("dup z30.s, w8")   # S0[14]
+    e("dup z31.s, w9")   # S0[15]
+
     e("mov za3h.s[w12, 0:3], { z16.s - z19.s }")
     e("mov za3h.s[w13, 0:3], { z20.s - z23.s }")
+    e("mov za2h.s[w12, 0:3], { z24.s - z27.s }")
+    e("mov za2h.s[w13, 0:3], { z28.s - z31.s }")
 
     # Persistent prefix[0..2] in z16..18 and u + [0..15] in z19!
-    # Keep step constant 16 in z31 (free for both child_len=16 and child_len=20,
-    # since child_len=20 loads child words 8..9 into z28..29 via z28..31 BEFORE
-    # restoring z31 or simply adding #16 from w8 via dup!).
     for i in range(3):
         e(f"ldr w8, [x1, #{4 * i}]")
         e(f"dup z{16 + i}.s, w8")
     e("index z19.s, w3, #1")
-    e("lsr x9, x3, #32")
 
     for r_idx in range(16):
         L.extend(emit_load_row(r_idx, pair_bytes))
@@ -187,10 +271,7 @@ def emit_kernel(name, child_len):
     e("mov { z0.s - z3.s }, za3h.s[w12, 0:3]")
     e("mov { z4.s - z7.s }, za3h.s[w13, 0:3]")
     e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
-    e("mov z12.s, #0")
-    e("mov z13.s, #0")
-    e(f"mov z14.s, #{msg_bytes}")
-    e("dup z15.s, w9")
+    e("mov { z12.s - z15.s }, za2h.s[w13, 0:3]")
 
     # Transpose child words from ZA0 into z20..27 (and z28..31 for child_len >= 20).
     e("mov { z20.s - z23.s }, za0v.s[w12, 0:3]")
@@ -202,10 +283,12 @@ def emit_kernel(name, child_len):
     e("cmp x5, #1")
     e(f"b.eq {last_lbl}")
 
-    row_cursor = 0
+    L.extend(emit_r0_cols(pair_bytes, [0, 1]))
+    row_cursor = 2
     for r in range(7):
         sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+        steps = ((DIAGS, 8),) if r == 0 else ((COLS, 0), (DIAGS, 8))
+        for quads, base in steps:
             pf = []
             if row_cursor < 16:
                 pf = [row_cursor, row_cursor + 1]
@@ -214,9 +297,11 @@ def emit_kernel(name, child_len):
     e(f"b {ff_lbl}")
 
     L.append(f"{last_lbl}:")
+    L.extend(emit_r0_cols(pair_bytes))
     for r in range(7):
         sched = SCHEDULE[r]
-        for quads, base in ((COLS, 0), (DIAGS, 8)):
+        steps = ((DIAGS, 8),) if r == 0 else ((COLS, 0), (DIAGS, 8))
+        for quads, base in steps:
             L.extend(emit_half_round(quads, sched, base, msg_words, pair_bytes))
 
     L.append(f"{ff_lbl}:")

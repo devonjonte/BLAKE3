@@ -96,7 +96,7 @@ def main():
     ]
     cases = 0
     for prefix, lpg, suffix in specs:
-        for nbytes in (16, 32, 48, 56):
+        for nbytes in (16, 32, 48, 56, 64):
             name = f"{prefix}{nbytes}{suffix}"
             for mode_label, out_stride, mode_bit in OUT_MODES:
                 for groups in (0, 1, 2):

@@ -52,7 +52,18 @@ fn low_u32(v: u64) -> u32 {
 }
 
 #[inline(always)]
-fn compress_block_trunc<const NWORDS: usize, const OUT_WORDS: usize>(key: &CVWords, flags: u32, m: &[u32; NWORDS]) -> [u32; OUT_WORDS] {
+fn compress_block_trunc<const NWORDS: usize, const OUT_WORDS: usize>(
+    key: &CVWords,
+    r0_a1: u32,
+    r0_b1: u32,
+    r0_c1: u32,
+    r0_d1: u32,
+    k04: u32,
+    k26: u32,
+    k37: u32,
+    flags: u32,
+    m: &[u32; NWORDS],
+) -> [u32; OUT_WORDS] {
     const {
         assert!((NWORDS == 12 && OUT_WORDS == 4) || (NWORDS == 14 && OUT_WORDS == 5) || (NWORDS == 16 && OUT_WORDS == 6));
     }
@@ -62,7 +73,7 @@ fn compress_block_trunc<const NWORDS: usize, const OUT_WORDS: usize>(key: &CVWor
         16 => 64,
         _ => unreachable!(),
     };
-    let mut s = [key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7], IV[0], IV[1], IV[2], IV[3], 0, 0, block_len, flags];
+    let mut s = [k04, r0_a1, k26, k37, key[4], r0_b1, key[6], key[7], IV[0], r0_c1, IV[2], IV[3], 0, r0_d1, block_len, flags];
     macro_rules! mw {
         ($idx:expr) => {
             if $idx < NWORDS { m[$idx] } else { 0u32 }
@@ -80,7 +91,44 @@ fn compress_block_trunc<const NWORDS: usize, const OUT_WORDS: usize>(key: &CVWor
             g_round_step!(s, 3, 4, 9, 14, mw!(SCHED[$r][14]), mw!(SCHED[$r][15]));
         }};
     }
-    round!(0);
+    // Round 0 Columns: k04, k26, k37 and Column 1 half-1 (m[2] = pfx2) hoisted across levels.
+    // Col 0 (s[0] already holds k0+k4, s[12] == 0):
+    s[0] = s[0].wrapping_add(m[0]);
+    s[12] = s[0].rotate_right(16);
+    s[8] = s[8].wrapping_add(s[12]);
+    s[4] = (s[4] ^ s[8]).rotate_right(12);
+    s[0] = s[0].wrapping_add(s[4]).wrapping_add(m[1]);
+    s[12] = (s[12] ^ s[0]).rotate_right(8);
+    s[8] = s[8].wrapping_add(s[12]);
+    s[4] = (s[4] ^ s[8]).rotate_right(7);
+    // Col 1 half-2 (half-1 hoisted with constant m[2] = pfx2):
+    s[1] = s[1].wrapping_add(s[5]).wrapping_add(m[3]);
+    s[13] = (s[13] ^ s[1]).rotate_right(8);
+    s[9] = s[9].wrapping_add(s[13]);
+    s[5] = (s[5] ^ s[9]).rotate_right(7);
+    // Col 2 (s[2] already holds k2+k6):
+    s[2] = s[2].wrapping_add(m[4]);
+    s[14] = (s[14] ^ s[2]).rotate_right(16);
+    s[10] = s[10].wrapping_add(s[14]);
+    s[6] = (s[6] ^ s[10]).rotate_right(12);
+    s[2] = s[2].wrapping_add(s[6]).wrapping_add(m[5]);
+    s[14] = (s[14] ^ s[2]).rotate_right(8);
+    s[10] = s[10].wrapping_add(s[14]);
+    s[6] = (s[6] ^ s[10]).rotate_right(7);
+    // Col 3 (s[3] already holds k3+k7):
+    s[3] = s[3].wrapping_add(m[6]);
+    s[15] = (s[15] ^ s[3]).rotate_right(16);
+    s[11] = s[11].wrapping_add(s[15]);
+    s[7] = (s[7] ^ s[11]).rotate_right(12);
+    s[3] = s[3].wrapping_add(s[7]).wrapping_add(m[7]);
+    s[15] = (s[15] ^ s[3]).rotate_right(8);
+    s[11] = s[11].wrapping_add(s[15]);
+    s[7] = (s[7] ^ s[11]).rotate_right(7);
+    // Round 0 Diagonals:
+    g_round_step!(s, 0, 5, 10, 15, mw!(8), mw!(9));
+    g_round_step!(s, 1, 6, 11, 12, mw!(10), mw!(11));
+    g_round_step!(s, 2, 7, 8, 13, mw!(12), mw!(13));
+    g_round_step!(s, 3, 4, 9, 14, mw!(14), mw!(15));
     round!(1);
     round!(2);
     round!(3);
@@ -186,6 +234,15 @@ fn climb_path_scalar<const N: usize, const NWORDS: usize, const OUT_WORDS: usize
     let pfx1 = u32::from_le_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]);
     let pfx2 = u32::from_le_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]);
 
+    // Hoist level-invariant Round-0 prefix sums and Column 1 half-1 (m[2] = pfx2).
+    let k04 = key[0].wrapping_add(key[4]);
+    let k26 = key[2].wrapping_add(key[6]);
+    let k37 = key[3].wrapping_add(key[7]);
+    let r0_a1 = key[1].wrapping_add(key[5]).wrapping_add(pfx2);
+    let r0_d1 = r0_a1.rotate_right(16);
+    let r0_c1 = IV[1].wrapping_add(r0_d1);
+    let r0_b1 = (key[5] ^ r0_c1).rotate_right(12);
+
     let mut cur = [0u32; OUT_WORDS];
     for (i, w) in cur.iter_mut().enumerate() {
         let off = 4 * i;
@@ -214,7 +271,7 @@ fn climb_path_scalar<const N: usize, const NWORDS: usize, const OUT_WORDS: usize
             m[4 + i] = if swap { sw[i] } else { cur[i] };
             m[4 + OUT_WORDS + i] = if swap { cur[i] } else { sw[i] };
         }
-        cur = compress_block_trunc::<NWORDS, OUT_WORDS>(key, root_flags, &m);
+        cur = compress_block_trunc::<NWORDS, OUT_WORDS>(key, r0_a1, r0_b1, r0_c1, r0_d1, k04, k26, k37, root_flags, &m);
         cur_h = cur_h.wrapping_add(1);
     }
 

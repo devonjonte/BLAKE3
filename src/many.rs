@@ -208,9 +208,33 @@ fn packed_rem_serial_limit(platform: Platform) -> usize {
     }
 }
 
+/// Contiguous fixed-length single-block messages routed directly through
+/// `ffi_packed` truncated/XOF kernels (`16`, `32`, `48`, `56`, or `64` B).
+#[inline]
+pub(crate) fn packed_trunc_or_xof(len: usize, slot: usize) -> bool {
+    matches!(len, 16 | 32 | 48 | 56 | 64) && slot == len
+}
+
+/// On x86-64 below AVX-512 (`AVX2` / `SSE41`), `output8`/`sse41` + `TRUNC_TILE`
+/// beats `packed64` for 64-byte truncated digests (`13.02` vs `13.50 ns/comp`
+/// on Zen 3); on AVX-512 (`-36.9%`), NEON (`-14.1%`), SME2, and MVE (`hash_packed_mve`
+/// in `ffi_cortex_m`) — and for XOF outputs everywhere — `packed64` wins cleanly.
+#[inline]
+fn use_packed_for_trunc(len: usize, slot: usize, platform: Platform) -> bool {
+    if !packed_trunc_or_xof(len, slot) {
+        return false;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if len == BLOCK_LEN && !matches!(platform, Platform::AVX512 { .. }) {
+        return false;
+    }
+    let _ = platform;
+    true
+}
+
 /// `outputs[i] = hash(input[i * slot..][..len])[..OUT]` (`OUT` in `{16, 20, 24}`)
 /// for every message, writing truncated digests directly from the packed SIMD
-/// kernels when `packed(len, slot)` holds.
+/// kernels when `use_packed_for_trunc(len, slot, platform)` holds.
 pub(crate) fn hash_many_trunc_on<const OUT: usize>(
     input: &[u8],
     len: usize,
@@ -230,7 +254,7 @@ pub(crate) fn hash_many_trunc_on<const OUT: usize>(
         }
         return;
     }
-    if packed(len, slot) {
+    if use_packed_for_trunc(len, slot, platform) {
         let done = crate::ffi_packed::hash_packed_groups::<OUT>(input, len, key, flags, outputs, platform);
         let rem = outputs.len() - done;
         if rem > 0 {
@@ -309,7 +333,7 @@ fn hash_many_xof_on<const OUT: usize>(input: &[u8], len: usize, slot: usize, key
         }
         return;
     }
-    if packed(len, slot) {
+    if packed_trunc_or_xof(len, slot) {
         let done = crate::ffi_packed::hash_packed_groups::<OUT>(input, len, key, flags, outputs, platform);
         for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
             *dst = hash_serial_xof_on::<OUT>(msg, key, flags, platform);

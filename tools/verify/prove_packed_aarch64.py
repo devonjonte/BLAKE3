@@ -158,7 +158,7 @@ def main():
     neon_obj = assemble("blake3_packed_neon_aarch64.S")
 
     cases = 0
-    for nbytes in (16, 32, 48, 56):
+    for nbytes in (16, 32, 48, 56, 64):
         name = f"blake3_servil_sme2_packed{nbytes}"
         for mode_label, out_stride, mode_bit in OUT_MODES:
             for groups in (0, 1, 2):
@@ -169,7 +169,7 @@ def main():
                     f"PROVED {name:32s} {mode_label} groups={groups} ({16 * groups:2d} symbolic lanes, "
                     f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
                 )
-    for nbytes in (16, 32, 48, 56):
+    for nbytes in (16, 32, 48, 56, 64):
         name = f"blake3_servil_neon_p11_packed{nbytes}"
         for mode_label, out_stride, mode_bit in OUT_MODES:
             for groups in (0, 1, 2):

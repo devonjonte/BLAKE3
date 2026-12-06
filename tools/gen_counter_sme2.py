@@ -59,25 +59,28 @@ CW_PTR = "x26"
 CW_REG = "w27"
 GRP_REG = "x28"
 
-# Stack frame layout (336 B, 16-byte aligned):
+# Stack frame layout (384 B, 16-byte aligned):
 F_TMPL = 0     # 64 B: scalar template words 0..15 (slot CW_PTR updated per int lane)
 F_W0 = 64      # 72 B: counter mode = lane 16+17 digests (64 B); find mode = 18 diff words (72 B)
 F_MAXG = 136   #  8 B: find mode max_groups
 F_C16 = 144    #  4 B: lane 16 counter (base + 16)
 F_C17 = 148    #  4 B: lane 17 counter (base + 17)
-F_D8 = 160     # 64 B: saved d8..d15
-F_X19 = 224    # 96 B: saved x19..x30 (x29 at 224 + 80 = 304)
-FRAME = 336
+F_R0 = 160     # 64 B: hoisted S0[0..15] for n_words == 4 (<= 252 for ldp w)
+F_D8 = 224     # 64 B: saved d8..d15
+F_X19 = 288    # 96 B: saved x19..x30 (x29 at 288 + 80 = 368)
+FRAME = 384
 
 
 def sme2_rounds_insns(n_words):
-    """7 zero-word-pruned SME2 rounds over z0..z15 using message words z16..z(16+n_words-1)."""
+    """7 zero-word-pruned SME2 rounds over z0..z15 using message words z16..z(16+n_words-1).
+    When n_words == 4, Round-0 Cols 2 & 3 (m4..7 == 0) are precomputed in ZA2/ZA3."""
     L = []
     for r in range(7):
         sched = SCHEDULE[r]
         for quads, base in ((COLS, 0), (DIAGS, 8)):
+            active_quads = quads[:2] if (n_words == 4 and r == 0 and base == 0) else quads
             cols = [(ai, bi, ci, di, sched[base + k], sched[base + k + 1])
-                    for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2))]
+                    for (ai, bi, ci, di), k in zip(active_quads, range(0, 2 * len(active_quads), 2))]
             for a, b, _, _, _, _ in cols:
                 L.append(f"add z{a}.s, z{a}.s, z{b}.s")
             for a, _, _, _, mx, _ in cols:
@@ -113,21 +116,26 @@ def int_lane_insns(n_words, ctr_off, mode, out_off):
         f"ldr {INT_M}, [sp, #{ctr_off}]",
         f"str {INT_M}, [{CW_PTR}]",
     ]
-    for i in range(0, 8, 2):
-        L.append(f"ldp {s[i]}, {s[i + 1]}, [{KEY_REG}, #{4 * i}]")
-    for i in range(4):
-        L.append(f"mov {s[8 + i]}, #{IV[i] & 0xffff}")
-        L.append(f"movk {s[8 + i]}, #{IV[i] >> 16}, lsl #16")
-    L.append(f"mov {s[12]}, #0")
-    L.append(f"mov {s[13]}, #0")
-    L.append(f"lsr {s[14]}, {FL_REG}, #8")
-    L.append(f"and {s[14]}, {s[14]}, #0xff")
-    L.append(f"and {s[15]}, {FL_REG}, #0xff")
+    if n_words == 4:
+        for i in range(0, 16, 2):
+            L.append(f"ldp {s[i]}, {s[i + 1]}, [sp, #{F_R0 + 4 * i}]")
+    else:
+        for i in range(0, 8, 2):
+            L.append(f"ldp {s[i]}, {s[i + 1]}, [{KEY_REG}, #{4 * i}]")
+        for i in range(4):
+            L.append(f"mov {s[8 + i]}, #{IV[i] & 0xffff}")
+            L.append(f"movk {s[8 + i]}, #{IV[i] >> 16}, lsl #16")
+        L.append(f"mov {s[12]}, #0")
+        L.append(f"mov {s[13]}, #0")
+        L.append(f"lsr {s[14]}, {FL_REG}, #8")
+        L.append(f"and {s[14]}, {s[14]}, #0xff")
+        L.append(f"and {s[15]}, {FL_REG}, #0xff")
     for r in range(7):
         for quads, base in ((COLS, 0), (DIAGS, 8)):
+            active_quads = quads[:2] if (n_words == 4 and r == 0 and base == 0) else quads
             for half in (0, 1):
                 rot1, rot2 = (16, 12) if half == 0 else (8, 7)
-                for (ai, bi, ci, di), q in zip(quads, range(4)):
+                for (ai, bi, ci, di), q in zip(active_quads, range(len(active_quads))):
                     a, b, c, d = s[ai], s[bi], s[ci], s[di]
                     word = SCHEDULE[r][base + 2 * q + half]
                     if word < n_words:
@@ -264,19 +272,84 @@ def emit_kernel(name, n_words, mode):
     e("mov w14, #8")
     e("mov w15, #12")
 
-    # Load IV[0..3] once into ZA2 rows 0..3.
-    for i in range(4):
-        e(f"mov w8, #{IV[i] & 0xffff}")
-        e(f"movk w8, #{IV[i] >> 16}, lsl #16")
-        e(f"dup z{16 + i}.s, w8")
-    e("mov za2h.s[w12, 0:3], { z16.s - z19.s }")
+    if n_words == 4:
+        # Precompute hoisted S0[0..15] (Cols 2 & 3 finished) into [sp, #F_R0]
+        # AND into ZA3[0..7] (S0[0..7]) / ZA2[0..7] (S0[8..15]).
+        # Col 0 & 1 initial words:
+        for i, off in ((0, 0), (1, 4), (4, 16), (5, 20)):
+            e(f"ldr w8, [{KEY_REG}, #{off}]")
+            e(f"str w8, [sp, #{F_R0 + 4 * i}]")
+        for i in (0, 1):
+            e(f"mov w8, #{IV[i] & 0xffff}")
+            e(f"movk w8, #{IV[i] >> 16}, lsl #16")
+            e(f"str w8, [sp, #{F_R0 + 4 * (8 + i)}]")
+        e(f"stp wzr, wzr, [sp, #{F_R0 + 48}]")
+        # Col 2 (2, 6, 10, 14) with m4 = m5 = 0, d_init = block_len:
+        e(f"ldr w8, [{KEY_REG}, #8]")
+        e(f"ldr w9, [{KEY_REG}, #24]")
+        e("add w8, w8, w9")
+        e(f"lsr w10, {FL_REG}, #8")
+        e("and w10, w10, #0xff")
+        e("eor w10, w10, w8")
+        e("ror w10, w10, #16")
+        e(f"mov w11, #{IV[2] & 0xffff}")
+        e(f"movk w11, #{IV[2] >> 16}, lsl #16")
+        e("add w11, w11, w10")
+        e("eor w9, w9, w11")
+        e("ror w9, w9, #12")
+        e("add w8, w8, w9")
+        e("eor w10, w10, w8")
+        e("ror w10, w10, #8")
+        e("add w11, w11, w10")
+        e("eor w9, w9, w11")
+        e("ror w9, w9, #7")
+        e(f"str w8, [sp, #{F_R0 + 8}]")
+        e(f"str w9, [sp, #{F_R0 + 24}]")
+        e(f"str w11, [sp, #{F_R0 + 40}]")
+        e(f"str w10, [sp, #{F_R0 + 56}]")
+        # Col 3 (3, 7, 11, 15) with m6 = m7 = 0, d_init = flags:
+        e(f"ldr w8, [{KEY_REG}, #12]")
+        e(f"ldr w9, [{KEY_REG}, #28]")
+        e("add w8, w8, w9")
+        e(f"and w10, {FL_REG}, #0xff")
+        e("eor w10, w10, w8")
+        e("ror w10, w10, #16")
+        e(f"mov w11, #{IV[3] & 0xffff}")
+        e(f"movk w11, #{IV[3] >> 16}, lsl #16")
+        e("add w11, w11, w10")
+        e("eor w9, w9, w11")
+        e("ror w9, w9, #12")
+        e("add w8, w8, w9")
+        e("eor w10, w10, w8")
+        e("ror w10, w10, #8")
+        e("add w11, w11, w10")
+        e("eor w9, w9, w11")
+        e("ror w9, w9, #7")
+        e(f"str w8, [sp, #{F_R0 + 12}]")
+        e(f"str w9, [sp, #{F_R0 + 28}]")
+        e(f"str w11, [sp, #{F_R0 + 44}]")
+        e(f"str w10, [sp, #{F_R0 + 60}]")
+        for i in range(16):
+            e(f"ldr w8, [sp, #{F_R0 + 4 * i}]")
+            e(f"dup z{16 + i}.s, w8")
+        e("mov za3h.s[w12, 0:3], { z16.s - z19.s }")
+        e("mov za3h.s[w13, 0:3], { z20.s - z23.s }")
+        e("mov za2h.s[w12, 0:3], { z24.s - z27.s }")
+        e("mov za2h.s[w13, 0:3], { z28.s - z31.s }")
+    else:
+        # Load IV[0..3] once into ZA2 rows 0..3.
+        for i in range(4):
+            e(f"mov w8, #{IV[i] & 0xffff}")
+            e(f"movk w8, #{IV[i] >> 16}, lsl #16")
+            e(f"dup z{16 + i}.s, w8")
+        e("mov za2h.s[w12, 0:3], { z16.s - z19.s }")
 
-    # Load key[0..7] once into ZA3 rows 0..7.
-    for i in range(8):
-        e(f"ldr w8, [{KEY_REG}, #{4 * i}]")
-        e(f"dup z{16 + i}.s, w8")
-    e("mov za3h.s[w12, 0:3], { z16.s - z19.s }")
-    e("mov za3h.s[w13, 0:3], { z20.s - z23.s }")
+        # Load key[0..7] once into ZA3 rows 0..7.
+        for i in range(8):
+            e(f"ldr w8, [{KEY_REG}, #{4 * i}]")
+            e(f"dup z{16 + i}.s, w8")
+        e("mov za3h.s[w12, 0:3], { z16.s - z19.s }")
+        e("mov za3h.s[w13, 0:3], { z20.s - z23.s }")
 
     # Broadcast active template words 0..n_words-1 once into ZA0.
     for q in range(n_quads):
@@ -306,13 +379,16 @@ def emit_kernel(name, n_words, mode):
     e("mov { z0.s - z3.s }, za3h.s[w12, 0:3]")
     e("mov { z4.s - z7.s }, za3h.s[w13, 0:3]")
     e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
-    e("mov z12.s, #0")
-    e("mov z13.s, #0")
-    e(f"lsr w8, {FL_REG}, #8")
-    e("and w8, w8, #0xff")
-    e("dup z14.s, w8")
-    e(f"and w8, {FL_REG}, #0xff")
-    e("dup z15.s, w8")
+    if n_words == 4:
+        e("mov { z12.s - z15.s }, za2h.s[w13, 0:3]")
+    else:
+        e("mov z12.s, #0")
+        e("mov z13.s, #0")
+        e(f"lsr w8, {FL_REG}, #8")
+        e("and w8, w8, #0xff")
+        e("dup z14.s, w8")
+        e(f"and w8, {FL_REG}, #0xff")
+        e("dup z15.s, w8")
     for q in range(n_quads):
         lo = 16 + 4 * q
         e(f"mov {{ z{lo}.s - z{lo + 3}.s }}, za0h.s[{ZA_SELS[q]}, 0:3]")

@@ -52,37 +52,68 @@ L_blake3_servil_sme2_pairs16_trunc16_za_ok:
     mov w13, #4
     mov w14, #8
     mov w15, #12
-    mov w8, #58983
-    movk w8, #27145, lsl #16
+    lsr x9, x3, #32
+    ldr w8, [x2, #0]
+    ldr w10, [x2, #16]
+    ldr w11, [x1, #0]
+    add w8, w8, w10
+    add w8, w8, w11
+    ror w16, w8, #16
+    mov w17, #58983
+    movk w17, #27145, lsl #16
+    add w17, w17, w16
+    eor w10, w10, w17
+    ror w10, w10, #12
+    ldr w11, [x1, #4]
+    add w8, w8, w10
+    add w8, w8, w11
+    eor w16, w16, w8
+    ror w16, w16, #8
+    add w17, w17, w16
+    eor w10, w10, w17
+    ror w10, w10, #7
     dup z16.s, w8
-    mov w8, #44677
-    movk w8, #47975, lsl #16
+    dup z20.s, w10
+    dup z24.s, w17
+    dup z28.s, w16
+    ldr w8, [x2, #4]
+    ldr w10, [x2, #20]
+    ldr w11, [x1, #8]
+    add w8, w8, w10
+    add w8, w8, w11
+    ror w16, w8, #16
+    mov w17, #44677
+    movk w17, #47975, lsl #16
+    add w17, w17, w16
+    eor w10, w10, w17
+    ror w10, w10, #12
     dup z17.s, w8
+    dup z21.s, w10
+    dup z25.s, w17
+    dup z29.s, w16
+    ldr w8, [x2, #8]
+    ldr w10, [x2, #24]
+    add w8, w8, w10
+    dup z18.s, w8
+    dup z22.s, w10
+    ldr w8, [x2, #12]
+    ldr w10, [x2, #28]
+    add w8, w8, w10
+    dup z19.s, w8
+    dup z23.s, w10
     mov w8, #62322
     movk w8, #15470, lsl #16
-    dup z18.s, w8
+    dup z26.s, w8
     mov w8, #62778
     movk w8, #42319, lsl #16
-    dup z19.s, w8
-    mov za2h.s[w12, 0:3], { z16.s - z19.s }
-    ldr w8, [x2, #0]
-    dup z16.s, w8
-    ldr w8, [x2, #4]
-    dup z17.s, w8
-    ldr w8, [x2, #8]
-    dup z18.s, w8
-    ldr w8, [x2, #12]
-    dup z19.s, w8
-    ldr w8, [x2, #16]
-    dup z20.s, w8
-    ldr w8, [x2, #20]
-    dup z21.s, w8
-    ldr w8, [x2, #24]
-    dup z22.s, w8
-    ldr w8, [x2, #28]
-    dup z23.s, w8
+    dup z27.s, w8
+    mov w8, #48
+    dup z30.s, w8
+    dup z31.s, w9
     mov za3h.s[w12, 0:3], { z16.s - z19.s }
     mov za3h.s[w13, 0:3], { z20.s - z23.s }
+    mov za2h.s[w12, 0:3], { z24.s - z27.s }
+    mov za2h.s[w13, 0:3], { z28.s - z31.s }
     ldr w8, [x1, #0]
     dup z16.s, w8
     ldr w8, [x1, #4]
@@ -90,7 +121,6 @@ L_blake3_servil_sme2_pairs16_trunc16_za_ok:
     ldr w8, [x1, #8]
     dup z18.s, w8
     index z19.s, w3, #1
-    lsr x9, x3, #32
     ld1w { za0h.s[w12, 0] }, p1/z, [x0]
     add x8, x0, #32
     ld1w { za0h.s[w12, 1] }, p1/z, [x8]
@@ -126,53 +156,33 @@ L_blake3_servil_sme2_pairs16_trunc16_loop:
     mov { z0.s - z3.s }, za3h.s[w12, 0:3]
     mov { z4.s - z7.s }, za3h.s[w13, 0:3]
     mov { z8.s - z11.s }, za2h.s[w12, 0:3]
-    mov z12.s, #0
-    mov z13.s, #0
-    mov z14.s, #48
-    dup z15.s, w9
+    mov { z12.s - z15.s }, za2h.s[w13, 0:3]
     mov { z20.s - z23.s }, za0v.s[w12, 0:3]
     mov { z24.s - z27.s }, za0v.s[w13, 0:3]
     add x0, x0, #512
     cmp x5, #1
     b.eq L_blake3_servil_sme2_pairs16_trunc16_last
-    add z0.s, z0.s, z4.s
-    add z1.s, z1.s, z5.s
-    add z2.s, z2.s, z6.s
-    add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z16.s
-    add z1.s, z1.s, z18.s
     add z2.s, z2.s, z20.s
     add z3.s, z3.s, z22.s
-    xar z12.s, z12.s, z0.s, #16
-    xar z13.s, z13.s, z1.s, #16
     xar z14.s, z14.s, z2.s, #16
     xar z15.s, z15.s, z3.s, #16
-    add z8.s, z8.s, z12.s
-    add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #12
-    xar z5.s, z5.s, z9.s, #12
     xar z6.s, z6.s, z10.s, #12
     xar z7.s, z7.s, z11.s, #12
     ld1w { za0h.s[w12, 0] }, p1/z, [x0]
-    add z0.s, z0.s, z4.s
     add z1.s, z1.s, z5.s
     add z2.s, z2.s, z6.s
     add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z17.s
     add z1.s, z1.s, z19.s
     add z2.s, z2.s, z21.s
     add z3.s, z3.s, z23.s
-    xar z12.s, z12.s, z0.s, #8
     xar z13.s, z13.s, z1.s, #8
     xar z14.s, z14.s, z2.s, #8
     xar z15.s, z15.s, z3.s, #8
-    add z8.s, z8.s, z12.s
     add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #7
     xar z5.s, z5.s, z9.s, #7
     xar z6.s, z6.s, z10.s, #7
     xar z7.s, z7.s, z11.s, #7
@@ -700,43 +710,26 @@ L_blake3_servil_sme2_pairs16_trunc16_loop:
     xar z4.s, z4.s, z9.s, #7
     b L_blake3_servil_sme2_pairs16_trunc16_ff
 L_blake3_servil_sme2_pairs16_trunc16_last:
-    add z0.s, z0.s, z4.s
-    add z1.s, z1.s, z5.s
-    add z2.s, z2.s, z6.s
-    add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z16.s
-    add z1.s, z1.s, z18.s
     add z2.s, z2.s, z20.s
     add z3.s, z3.s, z22.s
-    xar z12.s, z12.s, z0.s, #16
-    xar z13.s, z13.s, z1.s, #16
     xar z14.s, z14.s, z2.s, #16
     xar z15.s, z15.s, z3.s, #16
-    add z8.s, z8.s, z12.s
-    add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #12
-    xar z5.s, z5.s, z9.s, #12
     xar z6.s, z6.s, z10.s, #12
     xar z7.s, z7.s, z11.s, #12
-    add z0.s, z0.s, z4.s
     add z1.s, z1.s, z5.s
     add z2.s, z2.s, z6.s
     add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z17.s
     add z1.s, z1.s, z19.s
     add z2.s, z2.s, z21.s
     add z3.s, z3.s, z23.s
-    xar z12.s, z12.s, z0.s, #8
     xar z13.s, z13.s, z1.s, #8
     xar z14.s, z14.s, z2.s, #8
     xar z15.s, z15.s, z3.s, #8
-    add z8.s, z8.s, z12.s
     add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #7
     xar z5.s, z5.s, z9.s, #7
     xar z6.s, z6.s, z10.s, #7
     xar z7.s, z7.s, z11.s, #7
@@ -1326,37 +1319,68 @@ L_blake3_servil_sme2_pairs20_trunc20_za_ok:
     mov w13, #4
     mov w14, #8
     mov w15, #12
-    mov w8, #58983
-    movk w8, #27145, lsl #16
+    lsr x9, x3, #32
+    ldr w8, [x2, #0]
+    ldr w10, [x2, #16]
+    ldr w11, [x1, #0]
+    add w8, w8, w10
+    add w8, w8, w11
+    ror w16, w8, #16
+    mov w17, #58983
+    movk w17, #27145, lsl #16
+    add w17, w17, w16
+    eor w10, w10, w17
+    ror w10, w10, #12
+    ldr w11, [x1, #4]
+    add w8, w8, w10
+    add w8, w8, w11
+    eor w16, w16, w8
+    ror w16, w16, #8
+    add w17, w17, w16
+    eor w10, w10, w17
+    ror w10, w10, #7
     dup z16.s, w8
-    mov w8, #44677
-    movk w8, #47975, lsl #16
+    dup z20.s, w10
+    dup z24.s, w17
+    dup z28.s, w16
+    ldr w8, [x2, #4]
+    ldr w10, [x2, #20]
+    ldr w11, [x1, #8]
+    add w8, w8, w10
+    add w8, w8, w11
+    ror w16, w8, #16
+    mov w17, #44677
+    movk w17, #47975, lsl #16
+    add w17, w17, w16
+    eor w10, w10, w17
+    ror w10, w10, #12
     dup z17.s, w8
+    dup z21.s, w10
+    dup z25.s, w17
+    dup z29.s, w16
+    ldr w8, [x2, #8]
+    ldr w10, [x2, #24]
+    add w8, w8, w10
+    dup z18.s, w8
+    dup z22.s, w10
+    ldr w8, [x2, #12]
+    ldr w10, [x2, #28]
+    add w8, w8, w10
+    dup z19.s, w8
+    dup z23.s, w10
     mov w8, #62322
     movk w8, #15470, lsl #16
-    dup z18.s, w8
+    dup z26.s, w8
     mov w8, #62778
     movk w8, #42319, lsl #16
-    dup z19.s, w8
-    mov za2h.s[w12, 0:3], { z16.s - z19.s }
-    ldr w8, [x2, #0]
-    dup z16.s, w8
-    ldr w8, [x2, #4]
-    dup z17.s, w8
-    ldr w8, [x2, #8]
-    dup z18.s, w8
-    ldr w8, [x2, #12]
-    dup z19.s, w8
-    ldr w8, [x2, #16]
-    dup z20.s, w8
-    ldr w8, [x2, #20]
-    dup z21.s, w8
-    ldr w8, [x2, #24]
-    dup z22.s, w8
-    ldr w8, [x2, #28]
-    dup z23.s, w8
+    dup z27.s, w8
+    mov w8, #56
+    dup z30.s, w8
+    dup z31.s, w9
     mov za3h.s[w12, 0:3], { z16.s - z19.s }
     mov za3h.s[w13, 0:3], { z20.s - z23.s }
+    mov za2h.s[w12, 0:3], { z24.s - z27.s }
+    mov za2h.s[w13, 0:3], { z28.s - z31.s }
     ldr w8, [x1, #0]
     dup z16.s, w8
     ldr w8, [x1, #4]
@@ -1364,7 +1388,6 @@ L_blake3_servil_sme2_pairs20_trunc20_za_ok:
     ldr w8, [x1, #8]
     dup z18.s, w8
     index z19.s, w3, #1
-    lsr x9, x3, #32
     ld1w { za0h.s[w12, 0] }, p1/z, [x0]
     add x8, x0, #40
     ld1w { za0h.s[w12, 1] }, p1/z, [x8]
@@ -1400,54 +1423,34 @@ L_blake3_servil_sme2_pairs20_trunc20_loop:
     mov { z0.s - z3.s }, za3h.s[w12, 0:3]
     mov { z4.s - z7.s }, za3h.s[w13, 0:3]
     mov { z8.s - z11.s }, za2h.s[w12, 0:3]
-    mov z12.s, #0
-    mov z13.s, #0
-    mov z14.s, #56
-    dup z15.s, w9
+    mov { z12.s - z15.s }, za2h.s[w13, 0:3]
     mov { z20.s - z23.s }, za0v.s[w12, 0:3]
     mov { z24.s - z27.s }, za0v.s[w13, 0:3]
     mov { z28.s - z31.s }, za0v.s[w14, 0:3]
     add x0, x0, #640
     cmp x5, #1
     b.eq L_blake3_servil_sme2_pairs20_trunc20_last
-    add z0.s, z0.s, z4.s
-    add z1.s, z1.s, z5.s
-    add z2.s, z2.s, z6.s
-    add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z16.s
-    add z1.s, z1.s, z18.s
     add z2.s, z2.s, z20.s
     add z3.s, z3.s, z22.s
-    xar z12.s, z12.s, z0.s, #16
-    xar z13.s, z13.s, z1.s, #16
     xar z14.s, z14.s, z2.s, #16
     xar z15.s, z15.s, z3.s, #16
-    add z8.s, z8.s, z12.s
-    add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #12
-    xar z5.s, z5.s, z9.s, #12
     xar z6.s, z6.s, z10.s, #12
     xar z7.s, z7.s, z11.s, #12
     ld1w { za0h.s[w12, 0] }, p1/z, [x0]
-    add z0.s, z0.s, z4.s
     add z1.s, z1.s, z5.s
     add z2.s, z2.s, z6.s
     add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z17.s
     add z1.s, z1.s, z19.s
     add z2.s, z2.s, z21.s
     add z3.s, z3.s, z23.s
-    xar z12.s, z12.s, z0.s, #8
     xar z13.s, z13.s, z1.s, #8
     xar z14.s, z14.s, z2.s, #8
     xar z15.s, z15.s, z3.s, #8
-    add z8.s, z8.s, z12.s
     add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #7
     xar z5.s, z5.s, z9.s, #7
     xar z6.s, z6.s, z10.s, #7
     xar z7.s, z7.s, z11.s, #7
@@ -1989,43 +1992,26 @@ L_blake3_servil_sme2_pairs20_trunc20_loop:
     xar z4.s, z4.s, z9.s, #7
     b L_blake3_servil_sme2_pairs20_trunc20_ff
 L_blake3_servil_sme2_pairs20_trunc20_last:
-    add z0.s, z0.s, z4.s
-    add z1.s, z1.s, z5.s
-    add z2.s, z2.s, z6.s
-    add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z16.s
-    add z1.s, z1.s, z18.s
     add z2.s, z2.s, z20.s
     add z3.s, z3.s, z22.s
-    xar z12.s, z12.s, z0.s, #16
-    xar z13.s, z13.s, z1.s, #16
     xar z14.s, z14.s, z2.s, #16
     xar z15.s, z15.s, z3.s, #16
-    add z8.s, z8.s, z12.s
-    add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #12
-    xar z5.s, z5.s, z9.s, #12
     xar z6.s, z6.s, z10.s, #12
     xar z7.s, z7.s, z11.s, #12
-    add z0.s, z0.s, z4.s
     add z1.s, z1.s, z5.s
     add z2.s, z2.s, z6.s
     add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z17.s
     add z1.s, z1.s, z19.s
     add z2.s, z2.s, z21.s
     add z3.s, z3.s, z23.s
-    xar z12.s, z12.s, z0.s, #8
     xar z13.s, z13.s, z1.s, #8
     xar z14.s, z14.s, z2.s, #8
     xar z15.s, z15.s, z3.s, #8
-    add z8.s, z8.s, z12.s
     add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #7
     xar z5.s, z5.s, z9.s, #7
     xar z6.s, z6.s, z10.s, #7
     xar z7.s, z7.s, z11.s, #7
@@ -2648,37 +2634,68 @@ L_blake3_servil_sme2_pairs24_trunc24_za_ok:
     mov w13, #4
     mov w14, #8
     mov w15, #12
-    mov w8, #58983
-    movk w8, #27145, lsl #16
+    lsr x9, x3, #32
+    ldr w8, [x2, #0]
+    ldr w10, [x2, #16]
+    ldr w11, [x1, #0]
+    add w8, w8, w10
+    add w8, w8, w11
+    ror w16, w8, #16
+    mov w17, #58983
+    movk w17, #27145, lsl #16
+    add w17, w17, w16
+    eor w10, w10, w17
+    ror w10, w10, #12
+    ldr w11, [x1, #4]
+    add w8, w8, w10
+    add w8, w8, w11
+    eor w16, w16, w8
+    ror w16, w16, #8
+    add w17, w17, w16
+    eor w10, w10, w17
+    ror w10, w10, #7
     dup z16.s, w8
-    mov w8, #44677
-    movk w8, #47975, lsl #16
+    dup z20.s, w10
+    dup z24.s, w17
+    dup z28.s, w16
+    ldr w8, [x2, #4]
+    ldr w10, [x2, #20]
+    ldr w11, [x1, #8]
+    add w8, w8, w10
+    add w8, w8, w11
+    ror w16, w8, #16
+    mov w17, #44677
+    movk w17, #47975, lsl #16
+    add w17, w17, w16
+    eor w10, w10, w17
+    ror w10, w10, #12
     dup z17.s, w8
+    dup z21.s, w10
+    dup z25.s, w17
+    dup z29.s, w16
+    ldr w8, [x2, #8]
+    ldr w10, [x2, #24]
+    add w8, w8, w10
+    dup z18.s, w8
+    dup z22.s, w10
+    ldr w8, [x2, #12]
+    ldr w10, [x2, #28]
+    add w8, w8, w10
+    dup z19.s, w8
+    dup z23.s, w10
     mov w8, #62322
     movk w8, #15470, lsl #16
-    dup z18.s, w8
+    dup z26.s, w8
     mov w8, #62778
     movk w8, #42319, lsl #16
-    dup z19.s, w8
-    mov za2h.s[w12, 0:3], { z16.s - z19.s }
-    ldr w8, [x2, #0]
-    dup z16.s, w8
-    ldr w8, [x2, #4]
-    dup z17.s, w8
-    ldr w8, [x2, #8]
-    dup z18.s, w8
-    ldr w8, [x2, #12]
-    dup z19.s, w8
-    ldr w8, [x2, #16]
-    dup z20.s, w8
-    ldr w8, [x2, #20]
-    dup z21.s, w8
-    ldr w8, [x2, #24]
-    dup z22.s, w8
-    ldr w8, [x2, #28]
-    dup z23.s, w8
+    dup z27.s, w8
+    mov w8, #64
+    dup z30.s, w8
+    dup z31.s, w9
     mov za3h.s[w12, 0:3], { z16.s - z19.s }
     mov za3h.s[w13, 0:3], { z20.s - z23.s }
+    mov za2h.s[w12, 0:3], { z24.s - z27.s }
+    mov za2h.s[w13, 0:3], { z28.s - z31.s }
     ldr w8, [x1, #0]
     dup z16.s, w8
     ldr w8, [x1, #4]
@@ -2686,7 +2703,6 @@ L_blake3_servil_sme2_pairs24_trunc24_za_ok:
     ldr w8, [x1, #8]
     dup z18.s, w8
     index z19.s, w3, #1
-    lsr x9, x3, #32
     ld1w { za0h.s[w12, 0] }, p1/z, [x0]
     add x8, x0, #48
     ld1w { za0h.s[w12, 1] }, p1/z, [x8]
@@ -2722,54 +2738,34 @@ L_blake3_servil_sme2_pairs24_trunc24_loop:
     mov { z0.s - z3.s }, za3h.s[w12, 0:3]
     mov { z4.s - z7.s }, za3h.s[w13, 0:3]
     mov { z8.s - z11.s }, za2h.s[w12, 0:3]
-    mov z12.s, #0
-    mov z13.s, #0
-    mov z14.s, #64
-    dup z15.s, w9
+    mov { z12.s - z15.s }, za2h.s[w13, 0:3]
     mov { z20.s - z23.s }, za0v.s[w12, 0:3]
     mov { z24.s - z27.s }, za0v.s[w13, 0:3]
     mov { z28.s - z31.s }, za0v.s[w14, 0:3]
     add x0, x0, #768
     cmp x5, #1
     b.eq L_blake3_servil_sme2_pairs24_trunc24_last
-    add z0.s, z0.s, z4.s
-    add z1.s, z1.s, z5.s
-    add z2.s, z2.s, z6.s
-    add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z16.s
-    add z1.s, z1.s, z18.s
     add z2.s, z2.s, z20.s
     add z3.s, z3.s, z22.s
-    xar z12.s, z12.s, z0.s, #16
-    xar z13.s, z13.s, z1.s, #16
     xar z14.s, z14.s, z2.s, #16
     xar z15.s, z15.s, z3.s, #16
-    add z8.s, z8.s, z12.s
-    add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #12
-    xar z5.s, z5.s, z9.s, #12
     xar z6.s, z6.s, z10.s, #12
     xar z7.s, z7.s, z11.s, #12
     ld1w { za0h.s[w12, 0] }, p1/z, [x0]
-    add z0.s, z0.s, z4.s
     add z1.s, z1.s, z5.s
     add z2.s, z2.s, z6.s
     add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z17.s
     add z1.s, z1.s, z19.s
     add z2.s, z2.s, z21.s
     add z3.s, z3.s, z23.s
-    xar z12.s, z12.s, z0.s, #8
     xar z13.s, z13.s, z1.s, #8
     xar z14.s, z14.s, z2.s, #8
     xar z15.s, z15.s, z3.s, #8
-    add z8.s, z8.s, z12.s
     add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #7
     xar z5.s, z5.s, z9.s, #7
     xar z6.s, z6.s, z10.s, #7
     xar z7.s, z7.s, z11.s, #7
@@ -3325,43 +3321,26 @@ L_blake3_servil_sme2_pairs24_trunc24_loop:
     xar z4.s, z4.s, z9.s, #7
     b L_blake3_servil_sme2_pairs24_trunc24_ff
 L_blake3_servil_sme2_pairs24_trunc24_last:
-    add z0.s, z0.s, z4.s
-    add z1.s, z1.s, z5.s
-    add z2.s, z2.s, z6.s
-    add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z16.s
-    add z1.s, z1.s, z18.s
     add z2.s, z2.s, z20.s
     add z3.s, z3.s, z22.s
-    xar z12.s, z12.s, z0.s, #16
-    xar z13.s, z13.s, z1.s, #16
     xar z14.s, z14.s, z2.s, #16
     xar z15.s, z15.s, z3.s, #16
-    add z8.s, z8.s, z12.s
-    add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #12
-    xar z5.s, z5.s, z9.s, #12
     xar z6.s, z6.s, z10.s, #12
     xar z7.s, z7.s, z11.s, #12
-    add z0.s, z0.s, z4.s
     add z1.s, z1.s, z5.s
     add z2.s, z2.s, z6.s
     add z3.s, z3.s, z7.s
-    add z0.s, z0.s, z17.s
     add z1.s, z1.s, z19.s
     add z2.s, z2.s, z21.s
     add z3.s, z3.s, z23.s
-    xar z12.s, z12.s, z0.s, #8
     xar z13.s, z13.s, z1.s, #8
     xar z14.s, z14.s, z2.s, #8
     xar z15.s, z15.s, z3.s, #8
-    add z8.s, z8.s, z12.s
     add z9.s, z9.s, z13.s
     add z10.s, z10.s, z14.s
     add z11.s, z11.s, z15.s
-    xar z4.s, z4.s, z8.s, #7
     xar z5.s, z5.s, z9.s, #7
     xar z6.s, z6.s, z10.s, #7
     xar z7.s, z7.s, z11.s, #7
