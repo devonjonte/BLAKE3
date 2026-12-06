@@ -669,19 +669,14 @@ pub(crate) fn hash_wots_otk48_3ary_trunc16_on(
     if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
         let pfx_w = prefix_words(prefix);
         let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
-        let mut out10 = [[0u8; 16]; 10];
+        let mut out = [0u8; 16];
         // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `endpoints` holds
-        // 48 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `out10` holds 160 B.
+        // 48 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `out` holds 16 B.
         unsafe {
-            ffi_neon::blake3_servil_neon_otk48_3ary_trunc16(endpoints.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, out10.as_mut_ptr().cast());
+            ffi_neon::blake3_servil_neon_otk48_3ary_trunc16(endpoints.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, out.as_mut_ptr());
         }
         crate::ran_kernel(ffi_neon::blake3_servil_neon_otk48_3ary_trunc16 as *const ());
-        // out10[0..3] = b6[0..3], out10[3..10] = b16[9..16]
-        let b6_3 = compress_triple_16_scalar(prefix, 1, 3, &out10[3], &out10[4], &out10[5], key, flags, platform);
-        let b6_4 = compress_triple_16_scalar(prefix, 1, 4, &out10[6], &out10[7], &out10[8], key, flags, platform);
-        let b2_0 = compress_triple_16_scalar(prefix, 2, 0, &out10[0], &out10[1], &out10[2], key, flags, platform);
-        let b2_1 = compress_triple_16_scalar(prefix, 2, 1, &b6_3, &b6_4, &out10[9], key, flags, platform);
-        return crate::merkle_path::hash_merkle_path_16_on(prefix, 3, 0, &b2_0, &[b2_1], key, flags, platform);
+        return out;
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -730,18 +725,17 @@ pub(crate) fn hash_hcommit16_3ary_trunc16_on(
     let h0 = prefix[3];
     #[cfg(target_arch = "aarch64")]
     if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
+        let _ = h0;
         let pfx_w = prefix_words(prefix);
         let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
-        let mut b6 = [[0u8; 16]; 6];
+        let mut out = [0u8; 16];
         // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `roots` holds
-        // 16 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `b6` holds 96 B.
+        // 16 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `out` holds 16 B.
         unsafe {
-            ffi_neon::blake3_servil_neon_fold16_3ary_trunc16(roots.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, b6.as_mut_ptr().cast());
+            ffi_neon::blake3_servil_neon_fold16_3ary_trunc16(roots.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, out.as_mut_ptr());
         }
         crate::ran_kernel(ffi_neon::blake3_servil_neon_fold16_3ary_trunc16 as *const ());
-        let b2_0 = compress_triple_16_scalar(prefix, h0.wrapping_add(1), 0, &b6[0], &b6[1], &b6[2], key, flags, platform);
-        let b2_1 = compress_triple_16_scalar(prefix, h0.wrapping_add(1), 1, &b6[3], &b6[4], &b6[5], key, flags, platform);
-        return crate::merkle_path::hash_merkle_path_16_on(prefix, h0.wrapping_add(2), 0, &b2_0, &[b2_1], key, flags, platform);
+        return out;
     }
 
     #[cfg(target_arch = "x86_64")]

@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Generate c/blake3_otk48_3ary_neon_aarch64.S: on-core AArch64 NEON+scalar p11 64-byte
-3-ary Merkle folders for BLINCS-128-q10A (PID = 0x5F), ZERO `smstart` (keeps Apple M6 at 4.65 GHz!).
+"""Generate c/blake3_otk48_3ary_neon_aarch64.S: complete, zero-Rust-tail on-core AArch64
+NEON+scalar 3-ary 64-byte Merkle folders for BLINCS-128-q10A (PID = 0x5F), ZERO `smstart`
+(keeps Apple M6 at 4.65 GHz!):
 
-Exports two entry points sharing ONE `L_p11_64_step` subroutine (`8` dual-quad NEON + `3` scalar):
-  1. blake3_servil_neon_otk48_3ary_trunc16(endpoints, prefix, key, rflags, out6):
-       Wave 1 (p11, 11/11 full): h=0 u=0..10 (endpoints[0..33]) -> b16[0..10]
-       Wave 2 (p11, 8/11 causal): h=0 u=11..15 (endpoints[33..48]) + h=1 u=0..2 (b16[0..9]) -> b16[11..15], b6[0..2]
-       Writes [b6[0], b6[1], b6[2], b16[9], b16[10], b16[11], b16[12], b16[13], b16[14], b16[15]]?
-       Even cleaner: writes 10 x 16 B (`160 B`): out[0..3] = b6[0..3], out[3..10] = b16[9..16]
-       so caller runs ONLY the 5 scalar blocks:
-         h=1 u=3 (b16[9..12] -> b6[3]), h=1 u=4 (b16[12..15] -> b6[4]),
-         h=2 u=0 (b6[0..3] -> b2[0]), h=2 u=1 (b6[3], b6[4], b16[15] -> b2[1]),
-         h=3 u=0 (b2[0], b2[1] -> out16)!
-  2. blake3_servil_neon_fold16_3ary_trunc16(roots, prefix, key, rflags, out6):
-       Wave 1 (p11, 5 live lanes: Q0 = u=0..3, SC0 = u=4, zero over-read past roots[15]):
-       Writes out6[0..5] = b6[0..5], out6[5] = roots[15] (`96 B`) so caller runs ONLY 3 scalar blocks!
+1. `blake3_servil_neon_otk48_3ary_trunc16(endpoints, prefix, key, rflags, out16)`:
+     Full 48 -> 16 -> 6 -> 2 -> 1 (24 compressions) in ONE FFI call:
+       - Wave 1 (`L_otk3_p11_64_step`, 11/11): h=0 u=0..10 -> b16[0..10]
+       - Wave 2 (`L_otk3_q8_64_step`, 8/8 dual-quad NEON, 0 dummy scalar!):
+           h=0 u=11..15 + h=1 u=0..2 -> b16[11..15], b6[0..2]
+       - Tail (5 in-asm scalar calls `L_otk3_sc1_step`):
+           h=1 u=3,4 -> b6[3..5]; h=2 u=0,1 -> b2[0..2]; h=3 u=0 (48 B) -> out16!
+
+2. `blake3_servil_neon_fold16_3ary_trunc16(roots, prefix, key, rflags, out16)`:
+     Full 16 -> 6 -> 2 -> 1 (8 compressions, starting at `prefix[3]`) in ONE FFI call:
+       - Wave 1 (`L_otk3_q4_sc1_64_step`, 5/5 exact: Q0 u=0..3 + SC0 u=4, 0 dummy lanes!)
+       - Tail (3 in-asm scalar calls `L_otk3_sc1_step`):
+           h+1 u=0,1 -> b2[0..2]; h+2 u=0 (48 B) -> out16!
 
 x18 untouched; d8-d15 and x19-x30 preserved.
 
@@ -37,7 +38,7 @@ ROT8_TABLE = [1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12]
 
 SC_REGS = [f"w{i}" for i in list(range(6, 18)) + list(range(19, 23))]
 
-# Stack layout (16-byte aligned, 1,504 B):
+# Stack layout (16-byte aligned, 1,600 B):
 F_SC = 0          # 192 B: 3 x 64 B scalar lanes m0..m15 (max w off 188 <= 252)
 F_IVT = 192       # 16 B: scalar IV0..IV3 (max ldp w off 200 <= 252)
 F_KSC = 208       # 32 B: scalar [k0+k4..k3+k7, k4..k7] (max ldp w off 232 <= 252)
@@ -50,8 +51,9 @@ F_DSPILL = 640    # 64 B: Quad 1 spilled d row
 F_MSG0 = 704      # 256 B: Quad 0 transposed m0..m15 (16 x q)
 F_MSG1 = 960      # 256 B: Quad 1 transposed m0..m15 (16 x q)
 F_B16 = 1216      # 256 B: 16 x 16 B height-0 outputs
-F_SCR = 1472      # 32 B: scratch [pfx0_h0, pfx1, pfx2, pfx0_h1, ...]
-FRAME_SIZE = 1504
+F_B6 = 1472       # 96 B: 6 x 16 B height-1 outputs (or b2 in slots 0..2)
+F_B2 = 1568       # 32 B: 2 x 16 B height-2 outputs
+FRAME_SIZE = 1600
 
 assert F_KSC + 24 <= 252
 assert F_D8 + 48 <= 504
@@ -256,7 +258,7 @@ def neon_quad_r0_cols(base_reg, spill_d, msg_base):
     return out
 
 
-def scalar_one_step_64(slot):
+def scalar_one_step(slot, len_src="#64"):
     s = SC_REGS
     m_off = F_SC + 64 * slot
     L = []
@@ -265,7 +267,7 @@ def scalar_one_step_64(slot):
         e(f"ldp {s[i]}, {s[i + 1]}, [sp, #{F_KSC + 4 * i}]")
     e(f"ldp {s[8]}, {s[9]}, [sp, #{F_IVT}]")
     e(f"ldp {s[10]}, {s[11]}, [sp, #{F_IVT + 8}]")
-    e(f"mov {s[14]}, #64")
+    e(f"mov {s[14]}, {len_src}")
     e(f"mov {s[15]}, w28")
 
     for col in range(4):
@@ -361,25 +363,18 @@ def emit_common_init(L, key_reg):
 
 
 def emit_pack_quad_triples(L, msg_base, lanes):
-    """Pack 4 triples into F_MSG{0,1}:
-    `lanes` is a list of 4 tuples `(pfx0_reg, u_imm, base_ptr_reg, byte_off)`.
-    Assumes pfx1 is in w26, pfx2 is in w27!"""
     e = lambda inst: L.append(f"    {inst}")
-    # m0: 4 x pfx0
     for idx, (p0r, _, _, _) in enumerate(lanes):
         e(f"ins v0.s[{idx}], {p0r}")
     e(f"str q0, [sp, #{msg_base + 0}]")
-    # m1, m2: broadcast pfx1, pfx2
     e("dup v1.4s, w26")
     e("dup v2.4s, w27")
     e(f"str q1, [sp, #{msg_base + 16}]")
     e(f"str q2, [sp, #{msg_base + 32}]")
-    # m3: 4 x u_imm
     for idx, (_, u, _, _) in enumerate(lanes):
         e(f"mov w7, #{u}")
         e(f"ins v3.s[{idx}], w7")
     e(f"str q3, [sp, #{msg_base + 48}]")
-    # Child c0, c1, c2 (3 x transpose4x4)
     for child in range(3):
         for idx, (_, _, base_r, off) in enumerate(lanes):
             e(f"ldr q{idx}, [{base_r}, #{off + 16 * child}]")
@@ -389,7 +384,6 @@ def emit_pack_quad_triples(L, msg_base, lanes):
 
 
 def emit_pack_scalar_triple(L, slot, pfx0_reg, u_imm, base_ptr_reg, byte_off):
-    """Pack 1 triple (64 B) into F_SC + 64 * slot (pfx1 in w26, pfx2 in w27)."""
     e = lambda inst: L.append(f"    {inst}")
     off = F_SC + 64 * slot
     e(f"mov w7, #{u_imm}")
@@ -403,8 +397,35 @@ def emit_pack_scalar_triple(L, slot, pfx0_reg, u_imm, base_ptr_reg, byte_off):
     e(f"str q2, [sp, #{off + 48}]")
 
 
+def emit_pack_scalar_triple_parts(L, slot, pfx0_reg, u_imm, p0, o0, p1, o1, p2, o2):
+    e = lambda inst: L.append(f"    {inst}")
+    off = F_SC + 64 * slot
+    e(f"mov w7, #{u_imm}")
+    e(f"stp {pfx0_reg}, w26, [sp, #{off + 0}]")
+    e(f"stp w27, w7, [sp, #{off + 8}]")
+    e(f"ldr q0, [{p0}, #{o0}]")
+    e(f"ldr q1, [{p1}, #{o1}]")
+    e(f"ldr q2, [{p2}, #{o2}]")
+    e(f"str q0, [sp, #{off + 16}]")
+    e(f"str q1, [sp, #{off + 32}]")
+    e(f"str q2, [sp, #{off + 48}]")
+
+
+def emit_pack_scalar_pair48(L, pfx0_reg, p0, o0, p1, o1):
+    """Pack final 48 B root pair into F_SC slot 0 with m12..15 = 0."""
+    e = lambda inst: L.append(f"    {inst}")
+    e("mov w7, #0")
+    e(f"stp {pfx0_reg}, w26, [sp, #{F_SC + 0}]")
+    e(f"stp w27, w7, [sp, #{F_SC + 8}]")
+    e(f"ldr q0, [{p0}, #{o0}]")
+    e(f"ldr q1, [{p1}, #{o1}]")
+    e("movi v2.16b, #0")
+    e(f"str q0, [sp, #{F_SC + 16}]")
+    e(f"str q1, [sp, #{F_SC + 32}]")
+    e(f"str q2, [sp, #{F_SC + 48}]")
+
+
 def emit_store_quad_out(L, msg_base, dests):
-    """Transpose 4 digest words from [sp + msg_base + 0..64) into 4 x 16 B digests and store to `dests` [(ptr_reg, off), ...]."""
     e = lambda inst: L.append(f"    {inst}")
     for w in range(4):
         e(f"ldr q{w}, [sp, #{msg_base + 16 * w}]")
@@ -414,6 +435,8 @@ def emit_store_quad_out(L, msg_base, dests):
 
 
 def emit_prologue(L):
+    """Preserve regs, load x24=input, x25=out16, w28=rflags, w26=pfx1, w27=pfx2,
+    w0=pfx0(h0), w1=pfx0(h0+1), w3=pfx0(h0+2), w4=pfx0(h0+3)."""
     e = lambda inst: L.append(f"    {inst}")
     e(f"sub sp, sp, #{FRAME_SIZE}")
     for i, r in enumerate(range(19, 31, 2)):
@@ -421,17 +444,16 @@ def emit_prologue(L):
     e(f"add x29, sp, #{F_X19 + 16 * 5}")
     for i, r in enumerate(range(8, 16, 2)):
         e(f"stp d{r}, d{r + 1}, [sp, #{F_D8 + 16 * i}]")
-    # Save args: x24 = input, x25 = out, w28 = rflags; load pfx[0..2] into w20(h0), w26(pfx1), w27(pfx2)
     e("mov x24, x0")
     e("mov x25, x4")
     e("mov w28, w3")
     e("ldp w0, w26, [x1, #0]")
     e("ldr w27, [x1, #8]")
-    e("movz w7, #0x0100, lsl #16")
-    e("add w1, w0, w7")  # w1 = pfx0 with h+1 in byte 3
-    e(f"str w0, [sp, #{F_SCR}]")
-    e(f"str w1, [sp, #{F_SCR + 4}]")
     emit_common_init(L, "x2")
+    e("movz w7, #0x0100, lsl #16")
+    e("add w1, w0, w7")  # h0 + 1
+    e("add w3, w1, w7")  # h0 + 2
+    e("add w4, w3, w7")  # h0 + 3
 
 
 def emit_epilogue(L):
@@ -444,15 +466,7 @@ def emit_epilogue(L):
     e("ret")
 
 
-def emit_file():
-    L = [
-        "/* Generated by tools/gen_otk48_3ary_neon.py -- do not edit by hand. */",
-        ".text",
-        "",
-        # ---- Shared 11-lane 64 B p11 subroutine (preserves x0..x5, x24..x28, x29, x30, v31) ----
-        ".p2align 4",
-        "L_otk3_p11_64_step:",
-    ]
+def emit_neon_dual_quad():
     neon = []
     neon.extend(neon_quad_r0_cols(0, False, F_MSG0))
     neon.extend(neon_quad_r0_cols(16, True, F_MSG1))
@@ -468,18 +482,61 @@ def emit_file():
     for w in range(4):
         neon.append(f"    eor v{16 + w}.16b, v{16 + w}.16b, v{24 + w}.16b")
         neon.append(f"    str q{16 + w}, [sp, #{F_MSG1 + 16 * w}]")
+    return neon
 
-    scalar = []
+
+def emit_neon_q0():
+    neon = []
+    neon.extend(neon_quad_r0_cols(0, False, F_MSG0))
+    for r in range(7):
+        sched = SCHEDULE[r]
+        halves = ((DIAGS, 8),) if r == 0 else ((COLS, 0), (DIAGS, 8))
+        for quads, base in halves:
+            neon.extend(neon_quad_half_step(0, False, quads, sched, base, F_MSG0))
+    for w in range(4):
+        neon.append(f"    eor v{w}.16b, v{w}.16b, v{8 + w}.16b")
+        neon.append(f"    str q{w}, [sp, #{F_MSG0 + 16 * w}]")
+    return neon
+
+
+def emit_file():
+    L = [
+        "/* Generated by tools/gen_otk48_3ary_neon.py -- do not edit by hand. */",
+        ".text",
+        "",
+        # 1. 11-lane p11 (8 NEON + 3 scalar): preserves x0..x5, x24..x28, x29, x30, v31
+        ".p2align 4",
+        "L_otk3_p11_64_step:",
+    ]
+    scalar3 = []
     for slot in range(3):
-        scalar.extend(scalar_one_step_64(slot))
-    L.extend(interleave(neon, scalar))
+        scalar3.extend(scalar_one_step(slot, "#64"))
+    L.extend(interleave(emit_neon_dual_quad(), scalar3))
     L.append("    ret")
     L.append("")
 
-    # ---- Entry 1: blake3_servil_neon_otk48_3ary_trunc16 ----
-    # Outputs 10 x 16 B (`160 B`) to out10:
-    #   out10[0..3]  = b6[0..3]   (h=1, u=0..2)
-    #   out10[3..10] = b16[9..16] (h=0, u=9..15)
+    # 2. 8-lane dual-quad NEON ONLY (0 dummy scalar!): preserves x0..x5, x24..x28, x29, x30, v31
+    L.append(".p2align 4")
+    L.append("L_otk3_q8_64_step:")
+    L.extend(emit_neon_dual_quad())
+    L.append("    ret")
+    L.append("")
+
+    # 3. 5-lane Q0 + SC0 exact (for H_COMMIT h=0 u=0..4, 0 dummy lanes!): preserves x0..x5, x24..x28, x29, x30, v31
+    L.append(".p2align 4")
+    L.append("L_otk3_q4_sc1_64_step:")
+    L.extend(interleave(emit_neon_q0(), scalar_one_step(0, "#64")))
+    L.append("    ret")
+    L.append("")
+
+    # 4. 1-lane in-register scalar (slot 0, block_len in w5): preserves x0..x5, x24..x28, x29, x30, v31
+    L.append(".p2align 4")
+    L.append("L_otk3_sc1_step:")
+    L.extend(scalar_one_step(0, "w5"))
+    L.append("    ret")
+    L.append("")
+
+    # ---- Entry 1: blake3_servil_neon_otk48_3ary_trunc16 (complete 48 -> 1 in ONE call!) ----
     L.extend([
         ".globl _blake3_servil_neon_otk48_3ary_trunc16",
         ".globl blake3_servil_neon_otk48_3ary_trunc16",
@@ -489,11 +546,9 @@ def emit_file():
     ])
     e = lambda inst: L.append(f"    {inst}")
     emit_prologue(L)
-    e(f"ldr w0, [sp, #{F_SCR}]")      # w0 = pfx0(h=0)
-    e(f"ldr w1, [sp, #{F_SCR + 4}]")  # w1 = pfx0(h=1)
-    e(f"add x2, sp, #{F_B16}")        # x2 = &b16[0]
+    e(f"add x2, sp, #{F_B16}")  # x2 = &b16[0]
 
-    # Wave 1 (11/11 full): h=0 u=0..10 (endpoints[0..33]) -> b16[0..10]
+    # Wave 1 (11/11 full): h=0 u=0..10 -> b16[0..10]
     emit_pack_quad_triples(L, F_MSG0, [("w0", u, "x24", 48 * u) for u in range(0, 4)])
     emit_pack_quad_triples(L, F_MSG1, [("w0", u, "x24", 48 * u) for u in range(4, 8)])
     for s, u in enumerate((8, 9, 10)):
@@ -505,11 +560,9 @@ def emit_file():
         e(f"ldr q0, [sp, #{F_SC + 64 * s}]")
         e(f"str q0, [x2, #{16 * u}]")
 
-    # Wave 2 (8/11 causal!):
-    #   Q0: h=0 u=11..14 (endpoints[33..45]) -> out10[5..9] (b16[11..14])
-    #   Q1: h=0 u=15 (endpoints[45..48]) -> out10[9] (b16[15]),
-    #       h=1 u=0,1,2 (b16[0..9]) -> out10[0..3] (b6[0..3])!
-    #   SC0..2: dummy (safe zero-overread inputs from b16[0..3])
+    # Wave 2 (8/8 dual-quad NEON ONLY, 0 dummy scalar!):
+    #   Q0: h=0 u=11..14 -> b16[11..14]
+    #   Q1: h=0 u=15 -> b16[15]; h=1 u=0..2 -> b6[0..2]
     emit_pack_quad_triples(L, F_MSG0, [("w0", u, "x24", 48 * u) for u in range(11, 15)])
     emit_pack_quad_triples(L, F_MSG1, [
         ("w0", 15, "x24", 48 * 15),
@@ -517,24 +570,44 @@ def emit_file():
         ("w1", 1, "x2", 48),
         ("w1", 2, "x2", 96),
     ])
-    for s in range(3):
-        emit_pack_scalar_triple(L, s, "w1", 0, "x2", 0)
-    e("bl L_otk3_p11_64_step")
-    # Copy b16[9..11] -> out10[3..5]
-    e("ldr q0, [x2, #144]")
-    e("ldr q1, [x2, #160]")
-    e("str q0, [x25, #48]")
-    e("str q1, [x25, #64]")
-    # Store Q0 (b16[11..14]) -> out10[5..9] (offsets 80, 96, 112, 128)
-    emit_store_quad_out(L, F_MSG0, [("x25", 80), ("x25", 96), ("x25", 112), ("x25", 128)])
-    # Store Q1 (b16[15], b6[0], b6[1], b6[2]) -> out10[9] (144), out10[0..3] (0, 16, 32)
-    emit_store_quad_out(L, F_MSG1, [("x25", 144), ("x25", 0), ("x25", 16), ("x25", 32)])
+    e("bl L_otk3_q8_64_step")
+    emit_store_quad_out(L, F_MSG0, [("x2", 16 * u) for u in range(11, 15)])
+    e(f"add x0, sp, #{F_B6}")  # reuse x0 = &b6[0] (w0/h=0 no longer needed!)
+    emit_store_quad_out(L, F_MSG1, [("x2", 16 * 15), ("x0", 0), ("x0", 16), ("x0", 32)])
 
+    # Scalar tail (5 fast in-asm scalar calls, w5 = 64 then 48):
+    e("mov w5, #64")
+    # 1) h=1 u=3 (b16[9..12]) -> b6[3]
+    emit_pack_scalar_triple(L, 0, "w1", 3, "x2", 16 * 9)
+    e("bl L_otk3_sc1_step")
+    e(f"ldr q0, [sp, #{F_SC}]")
+    e("str q0, [x0, #48]")
+    # 2) h=1 u=4 (b16[12..15]) -> b6[4]
+    emit_pack_scalar_triple(L, 0, "w1", 4, "x2", 16 * 12)
+    e("bl L_otk3_sc1_step")
+    e(f"ldr q0, [sp, #{F_SC}]")
+    e("str q0, [x0, #64]")
+    # 3) h=2 u=0 (b6[0..3]) -> b2[0]
+    emit_pack_scalar_triple(L, 0, "w3", 0, "x0", 0)
+    e("bl L_otk3_sc1_step")
+    e(f"add x1, sp, #{F_B2}")  # reuse x1 = &b2[0] (w1/h=1 no longer needed!)
+    e(f"ldr q0, [sp, #{F_SC}]")
+    e("str q0, [x1, #0]")
+    # 4) h=2 u=1 (b6[3], b6[4], b16[15]) -> b2[1]
+    emit_pack_scalar_triple_parts(L, 0, "w3", 1, "x0", 48, "x0", 64, "x2", 16 * 15)
+    e("bl L_otk3_sc1_step")
+    e(f"ldr q0, [sp, #{F_SC}]")
+    e("str q0, [x1, #16]")
+    # 5) h=3 u=0 (48 B pair b2[0], b2[1]) -> out16!
+    e("mov w5, #48")
+    emit_pack_scalar_pair48(L, "w4", "x1", 0, "x1", 16)
+    e("bl L_otk3_sc1_step")
+    e(f"ldr q0, [sp, #{F_SC}]")
+    e("str q0, [x25, #0]")
     emit_epilogue(L)
     L.append("")
 
-    # ---- Entry 2: blake3_servil_neon_fold16_3ary_trunc16 ----
-    # Folds 16 x 16 B roots -> out6[0..6] (`96 B`: 5 triples + promoted roots[15], zero over-read!).
+    # ---- Entry 2: blake3_servil_neon_fold16_3ary_trunc16 (complete 16 -> 1 in ONE call!) ----
     L.extend([
         ".globl _blake3_servil_neon_fold16_3ary_trunc16",
         ".globl blake3_servil_neon_fold16_3ary_trunc16",
@@ -543,27 +616,34 @@ def emit_file():
         "blake3_servil_neon_fold16_3ary_trunc16:",
     ])
     emit_prologue(L)
-    e(f"ldr w0, [sp, #{F_SCR}]")  # w0 = pfx0(h=0)
-    # Q0 = u=0..3 (roots[0..12]), Q1 = u=4 (roots[12..15]) + 3 dummies from roots[0..3], SC0..2 = dummies
+    # Wave 1 (5/5 exact: Q0 = u=0..3 + SC0 = u=4, ZERO dummy lanes!) -> b6[0..5]
     emit_pack_quad_triples(L, F_MSG0, [("w0", u, "x24", 48 * u) for u in range(0, 4)])
-    emit_pack_quad_triples(L, F_MSG1, [
-        ("w0", 4, "x24", 48 * 4),
-        ("w0", 0, "x24", 0),
-        ("w0", 0, "x24", 0),
-        ("w0", 0, "x24", 0),
-    ])
-    for s in range(3):
-        emit_pack_scalar_triple(L, s, "w0", 0, "x24", 0)
-    e("bl L_otk3_p11_64_step")
-    emit_store_quad_out(L, F_MSG0, [("x25", 0), ("x25", 16), ("x25", 32), ("x25", 48)])
-    # Extract lane 0 of Q1 (u = 4) -> out6[4] (offset 64)
-    for w in range(4):
-        e(f"ldr q{w}, [sp, #{F_MSG1 + 16 * w}]")
-    emit_transpose4x4(L, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
-    e("str q8, [x25, #64]")
-    # Promoted roots[15] -> out6[5] (offset 80)
-    e("ldr q0, [x24, #240]")
-    e("str q0, [x25, #80]")
+    emit_pack_scalar_triple(L, 0, "w0", 4, "x24", 48 * 4)
+    e("bl L_otk3_q4_sc1_64_step")
+    e(f"add x0, sp, #{F_B6}")  # x0 = &b6[0]
+    emit_store_quad_out(L, F_MSG0, [("x0", 0), ("x0", 16), ("x0", 32), ("x0", 48)])
+    e(f"ldr q0, [sp, #{F_SC}]")
+    e("str q0, [x0, #64]")
+
+    # Scalar tail (3 fast in-asm scalar calls):
+    e("mov w5, #64")
+    e(f"add x2, sp, #{F_B2}")  # x2 = &b2[0]
+    # 1) h+1 u=0 (b6[0..3]) -> b2[0]
+    emit_pack_scalar_triple(L, 0, "w1", 0, "x0", 0)
+    e("bl L_otk3_sc1_step")
+    e(f"ldr q0, [sp, #{F_SC}]")
+    e("str q0, [x2, #0]")
+    # 2) h+1 u=1 (b6[3], b6[4], roots[15]) -> b2[1]
+    emit_pack_scalar_triple_parts(L, 0, "w1", 1, "x0", 48, "x0", 64, "x24", 240)
+    e("bl L_otk3_sc1_step")
+    e(f"ldr q0, [sp, #{F_SC}]")
+    e("str q0, [x2, #16]")
+    # 3) h+2 u=0 (48 B pair b2[0], b2[1]) -> out16!
+    e("mov w5, #48")
+    emit_pack_scalar_pair48(L, "w3", "x2", 0, "x2", 16)
+    e("bl L_otk3_sc1_step")
+    e(f"ldr q0, [sp, #{F_SC}]")
+    e("str q0, [x25, #0]")
     emit_epilogue(L)
     L.append("")
     L.append("#if defined(__ELF__) && defined(__linux__)")
