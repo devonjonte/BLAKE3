@@ -11,9 +11,11 @@
 use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
 
 /// Minimum pairs remainder routed through the 11-lane NEON pairs kernel
-/// (overlapping in-place when `done > 0`, padded stack tail when `done == 0`).
+/// (overlapping in-place when `done > 0`, padded stack tail when `done == 0`;
+/// 6 lets WOTS_OTK L=48 `h=2` (6 pairs) and 0x5B `h_commit` (6 pairs) run in
+/// 1 p11 call while keeping 4-pair batches on 4-lane NEON).
 #[cfg(target_arch = "aarch64")]
-const NEON_PAIRS_PAD_MIN: usize = 7;
+const NEON_PAIRS_PAD_MIN: usize = 6;
 /// Minimum pairs remainder padded into 8-lane AVX2 on x86-64 (`N = 1..=2`
 /// stay serial for lone batches on AVX2 and `!wide` AVX-512; measured on EPYC
 /// 9255 / Ice Lake / Zen 3 at `-22%..-56%` faster for `3..=7` pairs).
@@ -613,7 +615,7 @@ pub(crate) unsafe fn call_sme2_pairs24(children: *const u8, prefix: *const u32, 
 
 /// Fold `48` 16-byte Winternitz chain endpoints into a single 16-byte WOTS public key
 /// (`48 -> 24 -> 12 -> 6 -> 3 -> 2 -> 1`, odd promotion at `h = 4`) via a single fused
-/// on-core NEON+scalar kernel on AArch64 (or portable `hash_pairs_16` elsewhere).
+/// AVX-512 kernel on x86-64 (or fast p11 `hash_pairs_16` on AArch64 / portable elsewhere).
 pub(crate) fn hash_wots_otk48_trunc16_on(
     endpoints: &[[u8; 16]; 48],
     prefix: &[u8; 12],
@@ -621,32 +623,18 @@ pub(crate) fn hash_wots_otk48_trunc16_on(
     flags: u8,
     platform: Platform,
 ) -> [u8; 16] {
-    #[cfg(target_arch = "aarch64")]
-    if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
-        let pfx_w = prefix_words(prefix);
-        let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
-        let mut out = [0u8; 16];
-        // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `endpoints` holds
-        // 48 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `out` holds 16 B.
-        unsafe {
-            ffi_neon::blake3_servil_neon_otk48_trunc16(endpoints.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, out.as_mut_ptr());
-        }
-        crate::ran_kernel(ffi_neon::blake3_servil_neon_otk48_trunc16 as *const ());
-        return out;
-    }
-
     #[cfg(target_arch = "x86_64")]
     if matches!(platform, Platform::AVX512 { .. }) {
         let pfx_w = prefix_words(prefix);
         let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
-        let mut out = [0u8; 16];
+        let mut b3 = [[0u8; 16]; 3];
         // Sound: `Platform::AVX512` verified AVX-512F+VL; `endpoints` holds
-        // 48 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `out` holds 16 B.
+        // 48 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `b3` holds 48 B.
         unsafe {
-            ffi_x86::blake3_servil_avx512_otk48_trunc16(endpoints.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, out.as_mut_ptr());
+            ffi_x86::blake3_servil_avx512_otk48_trunc16(endpoints.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, b3.as_mut_ptr().cast());
         }
         crate::ran_kernel(ffi_x86::blake3_servil_avx512_otk48_trunc16 as *const ());
-        return out;
+        return crate::merkle_path::hash_merkle_path_16_on(prefix, 4, 0, &b3[0], &b3[1..3], key, flags, platform);
     }
 
     let mut pfx = *prefix;
@@ -854,13 +842,6 @@ mod ffi_neon {
             node_pfx: *const u32,
             key: *const u32,
             g_idx: *const u32,
-            rflags: u32,
-            out: *mut u8,
-        );
-        pub(super) fn blake3_servil_neon_otk48_trunc16(
-            endpoints: *const u8,
-            prefix: *const u32,
-            key: *const u32,
             rflags: u32,
             out: *mut u8,
         );
@@ -1240,11 +1221,6 @@ mod tests {
                 if matches!(Platform::detect(), Platform::AVX512 { .. }) {
                     let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                     assert!(ran.contains(&(ffi_x86::blake3_servil_avx512_otk48_trunc16 as *const () as usize)));
-                }
-                #[cfg(target_arch = "aarch64")]
-                {
-                    let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                    assert!(ran.contains(&(ffi_neon::blake3_servil_neon_otk48_trunc16 as *const () as usize)));
                 }
             }
         }

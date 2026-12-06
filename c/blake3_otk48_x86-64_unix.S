@@ -22,7 +22,13 @@ blake3_servil_avx512_otk48_trunc16:
     mov rbp, rsp
 .cfi_def_cfa_register rbp
     and rsp, -64
-    sub rsp, 1024
+    sub rsp, 1088
+    mov r10d, dword ptr [rsi + 0]
+    mov dword ptr [rsp + 1064], r10d
+    mov eax, dword ptr [rsi + 4]
+    mov dword ptr [rsp + 1068], eax
+    mov eax, dword ptr [rsi + 8]
+    mov dword ptr [rsp + 1072], eax
     vpbroadcastd zmm25, dword ptr [rsi + 0]
     vpbroadcastd zmm26, dword ptr [rsi + 4]
     vpbroadcastd zmm27, dword ptr [rsi + 8]
@@ -32,6 +38,47 @@ blake3_servil_avx512_otk48_trunc16:
     mov eax, 48
     vpbroadcastd zmm30, eax
     vpbroadcastd zmm31, ecx
+    mov eax, dword ptr [rdx + 4]
+    mov ecx, dword ptr [rdx + 20]
+    add eax, ecx
+    add eax, dword ptr [rsp + 1072]
+    mov r11d, eax
+    ror r11d, 16
+    mov esi, 3144134277
+    add esi, r11d
+    xor ecx, esi
+    ror ecx, 12
+    mov dword ptr [rsp + 1024], eax
+    mov dword ptr [rsp + 1028], ecx
+    mov dword ptr [rsp + 1032], esi
+    mov dword ptr [rsp + 1036], r11d
+    mov eax, dword ptr [rdx + 8]
+    add eax, dword ptr [rdx + 24]
+    mov dword ptr [rsp + 1040], eax
+    mov eax, dword ptr [rdx + 12]
+    add eax, dword ptr [rdx + 28]
+    mov dword ptr [rsp + 1044], eax
+    mov eax, dword ptr [rdx]
+    mov ecx, dword ptr [rdx + 16]
+    add eax, ecx
+    add eax, r10d
+    mov r11d, eax
+    ror r11d, 16
+    mov esi, 1779033703
+    add esi, r11d
+    xor ecx, esi
+    ror ecx, 12
+    add eax, ecx
+    add eax, dword ptr [rsp + 1068]
+    xor r11d, eax
+    ror r11d, 8
+    add esi, r11d
+    xor ecx, esi
+    ror ecx, 7
+    mov dword ptr [rsp + 1048], eax
+    mov dword ptr [rsp + 1052], ecx
+    mov dword ptr [rsp + 1056], esi
+    mov dword ptr [rsp + 1060], r11d
     vmovdqa32 zmm24, zmm29
     mov r9, rdi
     call .L_otk48_load16_and_hash
@@ -72,6 +119,28 @@ blake3_servil_avx512_otk48_trunc16:
     vmovdqa32 zmmword ptr [rsp + 256], zmm16
     vmovdqa32 zmmword ptr [rsp + 320], zmm17
     vpaddd zmm25, zmm25, zmm28
+    add r10d, 0x01000000
+    mov eax, dword ptr [rdx]
+    mov ecx, dword ptr [rdx + 16]
+    add eax, ecx
+    add eax, r10d
+    mov r11d, eax
+    ror r11d, 16
+    mov esi, 1779033703
+    add esi, r11d
+    xor ecx, esi
+    ror ecx, 12
+    add eax, ecx
+    add eax, dword ptr [rsp + 1068]
+    xor r11d, eax
+    ror r11d, 8
+    add esi, r11d
+    xor ecx, esi
+    ror ecx, 7
+    mov dword ptr [rsp + 1048], eax
+    mov dword ptr [rsp + 1052], ecx
+    mov dword ptr [rsp + 1056], esi
+    mov dword ptr [rsp + 1060], r11d
     vmovdqa32 zmm24, zmm29
     mov r9, rsp
     call .L_otk48_load16_and_hash
@@ -79,24 +148,60 @@ blake3_servil_avx512_otk48_trunc16:
     vmovdqa32 zmmword ptr [rsp + 576], zmm17
     vmovdqa32 zmmword ptr [rsp + 640], zmm18
     vpaddd zmm25, zmm25, zmm28
+    add r10d, 0x01000000
+    mov eax, dword ptr [rdx]
+    mov ecx, dword ptr [rdx + 16]
+    add eax, ecx
+    add eax, r10d
+    mov r11d, eax
+    ror r11d, 16
+    mov esi, 1779033703
+    add esi, r11d
+    xor ecx, esi
+    ror ecx, 12
+    add eax, ecx
+    add eax, dword ptr [rsp + 1068]
+    xor r11d, eax
+    ror r11d, 8
+    add esi, r11d
+    xor ecx, esi
+    ror ecx, 7
+    mov dword ptr [rsp + 1048], eax
+    mov dword ptr [rsp + 1052], ecx
+    mov dword ptr [rsp + 1056], esi
+    mov dword ptr [rsp + 1060], r11d
     lea r9, [rsp + 512]
     call .L_otk48_load16_and_hash
     vmovdqa32 zmmword ptr [rsp + 0], zmm16
     vmovdqa32 zmmword ptr [rsp + 64], zmm17
     vpaddd zmm25, zmm25, zmm28
+    add r10d, 0x01000000
+    mov eax, dword ptr [rdx]
+    mov ecx, dword ptr [rdx + 16]
+    add eax, ecx
+    add eax, r10d
+    mov r11d, eax
+    ror r11d, 16
+    mov esi, 1779033703
+    add esi, r11d
+    xor ecx, esi
+    ror ecx, 12
+    add eax, ecx
+    add eax, dword ptr [rsp + 1068]
+    xor r11d, eax
+    ror r11d, 8
+    add esi, r11d
+    xor ecx, esi
+    ror ecx, 7
+    mov dword ptr [rsp + 1048], eax
+    mov dword ptr [rsp + 1052], ecx
+    mov dword ptr [rsp + 1056], esi
+    mov dword ptr [rsp + 1060], r11d
     mov r9, rsp
     call .L_otk48_load16_and_hash
-    vmovdqa32 zmmword ptr [rsp + 512], zmm16
-    vpaddd zmm25, zmm25, zmm28
-    lea r9, [rsp + 512]
-    call .L_otk48_load16_and_hash
-    vmovdqu32 xmmword ptr [rsp + 0], xmm16
-    vmovdqu32 xmm0, xmmword ptr [rsp + 544]
-    vmovdqu32 xmmword ptr [rsp + 16], xmm0
-    vpaddd zmm25, zmm25, zmm28
-    mov r9, rsp
-    call .L_otk48_load16_and_hash
-    vmovdqu32 xmmword ptr [r8], xmm16
+    vmovdqu32 ymmword ptr [r8 + 0], ymm16
+    vextracti32x4 xmm0, zmm16, 2
+    vmovdqu32 xmmword ptr [r8 + 32], xmm0
     vzeroupper
     mov rsp, rbp
     pop rbp
@@ -138,73 +243,54 @@ blake3_servil_avx512_otk48_trunc16:
     vpunpcklqdq zmm22, zmm1, zmm3
     vpunpckhqdq zmm23, zmm1, zmm3
 .L_otk48_hash16:
-    vpbroadcastd zmm0, dword ptr [rdx + 0]
-    vpbroadcastd zmm1, dword ptr [rdx + 4]
-    vpbroadcastd zmm2, dword ptr [rdx + 8]
-    vpbroadcastd zmm3, dword ptr [rdx + 12]
-    vpbroadcastd zmm4, dword ptr [rdx + 16]
-    vpbroadcastd zmm5, dword ptr [rdx + 20]
+    vpbroadcastd zmm0, dword ptr [rsp + 1056]
+    vpbroadcastd zmm4, dword ptr [rsp + 1060]
+    vpbroadcastd zmm8, dword ptr [rsp + 1064]
+    vpbroadcastd zmm12, dword ptr [rsp + 1068]
+    vpbroadcastd zmm1, dword ptr [rsp + 1032]
+    vpbroadcastd zmm5, dword ptr [rsp + 1036]
+    vpbroadcastd zmm9, dword ptr [rsp + 1040]
+    vpbroadcastd zmm13, dword ptr [rsp + 1044]
+    vpbroadcastd zmm2, dword ptr [rsp + 1048]
+    vpbroadcastd zmm3, dword ptr [rsp + 1052]
     vpbroadcastd zmm6, dword ptr [rdx + 24]
     vpbroadcastd zmm7, dword ptr [rdx + 28]
-    vpbroadcastd zmm8, dword ptr [rip + .L_otk_iv + 0]
-    vpbroadcastd zmm9, dword ptr [rip + .L_otk_iv + 4]
     vpbroadcastd zmm10, dword ptr [rip + .L_otk_iv + 8]
     vpbroadcastd zmm11, dword ptr [rip + .L_otk_iv + 12]
     vmovdqa32 zmm14, zmm30
     vmovdqa32 zmm15, zmm31
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm0, zmm0, zmm25
-    vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm1, zmm1, zmm27
-    vpaddd zmm2, zmm2, zmm6
     vpaddd zmm2, zmm2, zmm16
-    vpaddd zmm3, zmm3, zmm7
     vpaddd zmm3, zmm3, zmm18
-    vprord zmm12, zmm0, 16
-    vprord zmm13, zmm1, 16
     vpxord zmm14, zmm14, zmm2
+    vpxord zmm15, zmm15, zmm3
     vprord zmm14, zmm14, 16
-    vpxord zmm15, zmm15, zmm3
     vprord zmm15, zmm15, 16
-    vpaddd zmm8, zmm8, zmm12
-    vpaddd zmm9, zmm9, zmm13
     vpaddd zmm10, zmm10, zmm14
     vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vprord zmm4, zmm4, 12
-    vpxord zmm5, zmm5, zmm9
-    vprord zmm5, zmm5, 12
     vpxord zmm6, zmm6, zmm10
+    vpxord zmm7, zmm7, zmm11
     vprord zmm6, zmm6, 12
-    vpxord zmm7, zmm7, zmm11
     vprord zmm7, zmm7, 12
-    vpaddd zmm0, zmm0, zmm4
-    vpaddd zmm0, zmm0, zmm26
     vpaddd zmm1, zmm1, zmm5
-    vpaddd zmm1, zmm1, zmm24
     vpaddd zmm2, zmm2, zmm6
-    vpaddd zmm2, zmm2, zmm17
     vpaddd zmm3, zmm3, zmm7
+    vpaddd zmm1, zmm1, zmm24
+    vpaddd zmm2, zmm2, zmm17
     vpaddd zmm3, zmm3, zmm19
-    vpxord zmm12, zmm12, zmm0
-    vprord zmm12, zmm12, 8
     vpxord zmm13, zmm13, zmm1
-    vprord zmm13, zmm13, 8
     vpxord zmm14, zmm14, zmm2
-    vprord zmm14, zmm14, 8
     vpxord zmm15, zmm15, zmm3
+    vprord zmm13, zmm13, 8
+    vprord zmm14, zmm14, 8
     vprord zmm15, zmm15, 8
-    vpaddd zmm8, zmm8, zmm12
     vpaddd zmm9, zmm9, zmm13
     vpaddd zmm10, zmm10, zmm14
     vpaddd zmm11, zmm11, zmm15
-    vpxord zmm4, zmm4, zmm8
-    vprord zmm4, zmm4, 7
     vpxord zmm5, zmm5, zmm9
-    vprord zmm5, zmm5, 7
     vpxord zmm6, zmm6, zmm10
-    vprord zmm6, zmm6, 7
     vpxord zmm7, zmm7, zmm11
+    vprord zmm5, zmm5, 7
+    vprord zmm6, zmm6, 7
     vprord zmm7, zmm7, 7
     vpaddd zmm0, zmm0, zmm5
     vpaddd zmm0, zmm0, zmm20

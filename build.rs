@@ -327,7 +327,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("c/blake3_packed_neon_aarch64.S", "packed_neon"),
             ("c/blake3_pairs_neon_aarch64.S", "pairs_neon"),
             ("c/blake3_fors_neon_aarch64.S", "fors_neon"),
-            ("c/blake3_otk48_neon_aarch64.S", "otk48_neon"),
             ("c/blake3_counter_neon_aarch64.S", "counter_neon"),
             ("c/blake3_chain_neon_aarch64.S", "chain_neon"),
             ("c/blake3_sme2_aarch64.S", "sme2"),

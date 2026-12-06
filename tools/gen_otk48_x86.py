@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generate c/blake3_otk48_x86-64_unix.S: compact (~2.2 KiB .text, L0 uop-cache hot!)
-fused AVX-512 WOTS_OTK L=48 Merkle folder (`48 -> 24 -> 12 -> 6 -> 3 -> 2 -> 1`,
-single odd promotion at h=4) for `blake3_servil_avx512_otk48_trunc16`.
+fused AVX-512 WOTS_OTK L=48 Merkle folder (`h = 0..=3`: `48 -> 24 -> 12 -> 6 -> 3`)
+with scalar Round-0 hoisting (`Col 0 + Col 1 half-1 + k2+k6 + k3+k7` hoisted!).
+Caller finishes `h = 4, 5` (`3 -> 2 -> 1`) via fast scalar `hash_merkle_path_16_on`.
 
 System V x86-64 ABI:
   fn blake3_servil_avx512_otk48_trunc16(
@@ -9,7 +10,7 @@ System V x86-64 ABI:
       prefix:    *const u32,  // rsi: 3 x u32 (12 B WOTS_OTK_NODE prefix, h=0 in byte 3)
       key:       *const u32,  // rdx: 8 x u32 key words
       rflags:    u32,         // ecx: root flags
-      out:       *mut u8,     // r8:  16 B output WOTS public key
+      out3:      *mut u8,     // r8:  48 B output (3 height-3 nodes)
   )
 
     python3 tools/gen_otk48_x86.py > c/blake3_otk48_x86-64_unix.S
@@ -27,9 +28,6 @@ SCHEDULE = [
 ]
 COLS = [(0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15)]
 DIAGS = [(0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)]
-
-# Exact u_index order matching `emit_avx512_load_pairs(16)` + `transpose4x4`:
-# For p in 0..4, quad q in 0..4 holds pair `u = 4*p + q` -> lane `4*q + p`!
 U_LANE_PERM = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
 
 MSG_REG = {
@@ -47,6 +45,16 @@ MSG_REG = {
     11: "zmm23",
 }
 
+# Stack layout (64-byte aligned, 1,088 B):
+#   [rsp + 0..512)    : F_A
+#   [rsp + 512..1024) : F_B
+#   [rsp + 1024..1048): hoisted [s1, s5, s9, s13, k2+k6, k3+k7]
+#   [rsp + 1048..1064): hoisted Col 0 [s0, s4, s8, s12] for current level h
+#   [rsp + 1064..1076): prefix[0..2]
+H_S1 = 1024
+H_S0 = 1048
+H_PFX = 1064
+
 
 def transpose4x4(a, b, c, d, t0, t1, t2, t3):
     return [
@@ -61,7 +69,7 @@ def transpose4x4(a, b, c, d, t0, t1, t2, t3):
     ]
 
 
-def emit_half_round(L, quads, sched, base, r0_zero_d12_13=False):
+def emit_half_round(L, quads, sched, base):
     e = lambda s: L.append(f"    {s}")
     for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
         mx = sched[base + k]
@@ -70,12 +78,8 @@ def emit_half_round(L, quads, sched, base, r0_zero_d12_13=False):
         if mx < 12:
             e(f"vpaddd {a}, {a}, {MSG_REG[mx]}")
     for (ai, _, _, di) in quads:
-        a, d = f"zmm{ai}", f"zmm{di}"
-        if r0_zero_d12_13 and di in (12, 13):
-            e(f"vprord {d}, {a}, 16")
-        else:
-            e(f"vpxord {d}, {d}, {a}")
-            e(f"vprord {d}, {d}, 16")
+        e(f"vpxord zmm{di}, zmm{di}, zmm{ai}")
+        e(f"vprord zmm{di}, zmm{di}, 16")
     for (_, _, ci, di) in quads:
         e(f"vpaddd zmm{ci}, zmm{ci}, zmm{di}")
     for (_, bi, ci, _) in quads:
@@ -121,17 +125,22 @@ def emit_file():
     ]
     e = lambda s: L.append(f"    {s}")
 
-    # 64-byte aligned 1,024 B stack scratch: F_A = [rsp + 0..512), F_B = [rsp + 512..1024).
     e("push rbp")
     L.append(".cfi_def_cfa_offset 16")
     L.append(".cfi_offset rbp, -16")
     e("mov rbp, rsp")
     L.append(".cfi_def_cfa_register rbp")
     e("and rsp, -64")
-    e("sub rsp, 1024")
+    e("sub rsp, 1088")
 
-    # Constant registers across all 6 levels:
-    # rdx = key, r8 = out, zmm25..27 = prefix[0..2], zmm28 = 0x01000000, zmm29 = U_BASE, zmm30 = 48, zmm31 = rflags.
+    # Save prefix[0..2] and broadcast constants.
+    e("mov r10d, dword ptr [rsi + 0]")
+    e(f"mov dword ptr [rsp + {H_PFX + 0}], r10d")
+    e("mov eax, dword ptr [rsi + 4]")
+    e(f"mov dword ptr [rsp + {H_PFX + 4}], eax")
+    e("mov eax, dword ptr [rsi + 8]")
+    e(f"mov dword ptr [rsp + {H_PFX + 8}], eax")
+
     e("vpbroadcastd zmm25, dword ptr [rsi + 0]")
     e("vpbroadcastd zmm26, dword ptr [rsi + 4]")
     e("vpbroadcastd zmm27, dword ptr [rsi + 8]")
@@ -142,7 +151,53 @@ def emit_file():
     e("vpbroadcastd zmm30, eax")
     e("vpbroadcastd zmm31, ecx")
 
-    # ---- h = 0 Group 0: pairs 0..15 from [rdi + 0..512) -> F_A[0..256) ----
+    # Precompute Col 1 half-1 + k2+k6 + k3+k7 ONCE for ALL 4 levels!
+    e("mov eax, dword ptr [rdx + 4]")
+    e("mov ecx, dword ptr [rdx + 20]")
+    e("add eax, ecx")
+    e(f"add eax, dword ptr [rsp + {H_PFX + 8}]")
+    e("mov r11d, eax")
+    e("ror r11d, 16")
+    e(f"mov esi, {IV[1]}")
+    e("add esi, r11d")
+    e("xor ecx, esi")
+    e("ror ecx, 12")
+    e(f"mov dword ptr [rsp + {H_S1 + 0}], eax")
+    e(f"mov dword ptr [rsp + {H_S1 + 4}], ecx")
+    e(f"mov dword ptr [rsp + {H_S1 + 8}], esi")
+    e(f"mov dword ptr [rsp + {H_S1 + 12}], r11d")
+    e("mov eax, dword ptr [rdx + 8]")
+    e("add eax, dword ptr [rdx + 24]")
+    e(f"mov dword ptr [rsp + {H_S1 + 16}], eax")
+    e("mov eax, dword ptr [rdx + 12]")
+    e("add eax, dword ptr [rdx + 28]")
+    e(f"mov dword ptr [rsp + {H_S1 + 20}], eax")
+
+    def emit_hoist_c0():
+        e("mov eax, dword ptr [rdx]")
+        e("mov ecx, dword ptr [rdx + 16]")
+        e("add eax, ecx")
+        e("add eax, r10d")
+        e("mov r11d, eax")
+        e("ror r11d, 16")
+        e(f"mov esi, {IV[0]}")
+        e("add esi, r11d")
+        e("xor ecx, esi")
+        e("ror ecx, 12")
+        e("add eax, ecx")
+        e(f"add eax, dword ptr [rsp + {H_PFX + 4}]")
+        e("xor r11d, eax")
+        e("ror r11d, 8")
+        e("add esi, r11d")
+        e("xor ecx, esi")
+        e("ror ecx, 7")
+        e(f"mov dword ptr [rsp + {H_S0 + 0}], eax")
+        e(f"mov dword ptr [rsp + {H_S0 + 4}], ecx")
+        e(f"mov dword ptr [rsp + {H_S0 + 8}], esi")
+        e(f"mov dword ptr [rsp + {H_S0 + 12}], r11d")
+
+    # ---- h = 0 (Group 0: pairs 0..15; Group 1: pairs 16..23) ----
+    emit_hoist_c0()
     e("vmovdqa32 zmm24, zmm29")
     e("mov r9, rdi")
     e("call .L_otk48_load16_and_hash")
@@ -151,7 +206,6 @@ def emit_file():
     e("vmovdqa32 zmmword ptr [rsp + 128], zmm18")
     e("vmovdqa32 zmmword ptr [rsp + 192], zmm19")
 
-    # ---- h = 0 Group 1: pairs 16..23 from [rdi + 512..768) ONLY (no OOB read!) -> F_A[256..384) ----
     e("vmovdqa32 zmm24, zmmword ptr [rip + .L_otk_u_hi8]")
     for p in range(2):
         e(f"vmovdqu32 zmm0, zmmword ptr [rdi + {512 + 128 * p}]")
@@ -168,8 +222,10 @@ def emit_file():
     e("vmovdqa32 zmmword ptr [rsp + 256], zmm16")
     e("vmovdqa32 zmmword ptr [rsp + 320], zmm17")
 
-    # ---- h = 1: 24 -> 12 from F_A[0..384) -> F_B[0..192) ----
+    # ---- h = 1: 24 -> 12 from F_A -> F_B ----
     e("vpaddd zmm25, zmm25, zmm28")
+    e("add r10d, 0x01000000")
+    emit_hoist_c0()
     e("vmovdqa32 zmm24, zmm29")
     e("mov r9, rsp")
     e("call .L_otk48_load16_and_hash")
@@ -177,32 +233,24 @@ def emit_file():
     e("vmovdqa32 zmmword ptr [rsp + 576], zmm17")
     e("vmovdqa32 zmmword ptr [rsp + 640], zmm18")
 
-    # ---- h = 2: 12 -> 6 from F_B[0..192) -> F_A[0..96) ----
+    # ---- h = 2: 12 -> 6 from F_B -> F_A ----
     e("vpaddd zmm25, zmm25, zmm28")
+    e("add r10d, 0x01000000")
+    emit_hoist_c0()
     e("lea r9, [rsp + 512]")
     e("call .L_otk48_load16_and_hash")
     e("vmovdqa32 zmmword ptr [rsp + 0], zmm16")
     e("vmovdqa32 zmmword ptr [rsp + 64], zmm17")
 
-    # ---- h = 3: 6 -> 3 from F_A[0..96) -> F_B[0..48) ----
+    # ---- h = 3: 6 -> 3 from F_A -> [r8 + 0..48) ----
     e("vpaddd zmm25, zmm25, zmm28")
+    e("add r10d, 0x01000000")
+    emit_hoist_c0()
     e("mov r9, rsp")
     e("call .L_otk48_load16_and_hash")
-    e("vmovdqa32 zmmword ptr [rsp + 512], zmm16")
-
-    # ---- h = 4: 3 -> 2 (hash F_B[0..32) -> F_A[0..16); promote F_B[32..48) -> F_A[16..32)) ----
-    e("vpaddd zmm25, zmm25, zmm28")
-    e("lea r9, [rsp + 512]")
-    e("call .L_otk48_load16_and_hash")
-    e("vmovdqu32 xmmword ptr [rsp + 0], xmm16")
-    e("vmovdqu32 xmm0, xmmword ptr [rsp + 544]")
-    e("vmovdqu32 xmmword ptr [rsp + 16], xmm0")
-
-    # ---- h = 5: 2 -> 1 (hash F_A[0..32) -> [r8]) ----
-    e("vpaddd zmm25, zmm25, zmm28")
-    e("mov r9, rsp")
-    e("call .L_otk48_load16_and_hash")
-    e("vmovdqu32 xmmword ptr [r8], xmm16")
+    e("vmovdqu32 ymmword ptr [r8 + 0], ymm16")
+    e("vextracti32x4 xmm0, zmm16, 2")
+    e("vmovdqu32 xmmword ptr [r8 + 32], xmm0")
 
     e("vzeroupper")
     e("mov rsp, rbp")
@@ -211,7 +259,8 @@ def emit_file():
     L.append(".cfi_restore rbp")
     e("ret")
 
-    # ---- Compact L0-cache-hot subroutine: load 16 pairs from [r9] + hash + inverse transpose ----
+    # ---- Compact hoisted subroutine ----
+    # Note: inside `call`, `rsp` is decremented by 8, so stack offsets are `+ 8`!
     L.append(".p2align 4")
     L.append(".L_otk48_load16_and_hash:")
     for p in range(4):
@@ -223,16 +272,63 @@ def emit_file():
     L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm0", "zmm1", "zmm2", "zmm3"))
 
     L.append(".L_otk48_hash16:")
-    for i in range(8):
-        e(f"vpbroadcastd zmm{i}, dword ptr [rdx + {4 * i}]")
-    for i in range(4):
-        e(f"vpbroadcastd zmm{8 + i}, dword ptr [rip + .L_otk_iv + {4 * i}]")
+    e(f"vpbroadcastd zmm0, dword ptr [rsp + {H_S0 + 8 + 0}]")
+    e(f"vpbroadcastd zmm4, dword ptr [rsp + {H_S0 + 8 + 4}]")
+    e(f"vpbroadcastd zmm8, dword ptr [rsp + {H_S0 + 8 + 8}]")
+    e(f"vpbroadcastd zmm12, dword ptr [rsp + {H_S0 + 8 + 12}]")
+    e(f"vpbroadcastd zmm1, dword ptr [rsp + {H_S1 + 8 + 0}]")
+    e(f"vpbroadcastd zmm5, dword ptr [rsp + {H_S1 + 8 + 4}]")
+    e(f"vpbroadcastd zmm9, dword ptr [rsp + {H_S1 + 8 + 8}]")
+    e(f"vpbroadcastd zmm13, dword ptr [rsp + {H_S1 + 8 + 12}]")
+    e(f"vpbroadcastd zmm2, dword ptr [rsp + {H_S1 + 8 + 16}]")
+    e(f"vpbroadcastd zmm3, dword ptr [rsp + {H_S1 + 8 + 20}]")
+    e("vpbroadcastd zmm6, dword ptr [rdx + 24]")
+    e("vpbroadcastd zmm7, dword ptr [rdx + 28]")
+    e("vpbroadcastd zmm10, dword ptr [rip + .L_otk_iv + 8]")
+    e("vpbroadcastd zmm11, dword ptr [rip + .L_otk_iv + 12]")
     e("vmovdqa32 zmm14, zmm30")
     e("vmovdqa32 zmm15, zmm31")
 
-    for r in range(7):
-        emit_half_round(L, COLS, SCHEDULE[r], 0, r0_zero_d12_13=(r == 0))
-        emit_half_round(L, DIAGS, SCHEDULE[r], 8, r0_zero_d12_13=False)
+    # Round 0 Cols (hoisted: only Col 2/3 half-1 + Col 1/2/3 half-2!)
+    e("vpaddd zmm2, zmm2, zmm16")
+    e("vpaddd zmm3, zmm3, zmm18")
+    e("vpxord zmm14, zmm14, zmm2")
+    e("vpxord zmm15, zmm15, zmm3")
+    e("vprord zmm14, zmm14, 16")
+    e("vprord zmm15, zmm15, 16")
+    e("vpaddd zmm10, zmm10, zmm14")
+    e("vpaddd zmm11, zmm11, zmm15")
+    e("vpxord zmm6, zmm6, zmm10")
+    e("vpxord zmm7, zmm7, zmm11")
+    e("vprord zmm6, zmm6, 12")
+    e("vprord zmm7, zmm7, 12")
+
+    e("vpaddd zmm1, zmm1, zmm5")
+    e("vpaddd zmm2, zmm2, zmm6")
+    e("vpaddd zmm3, zmm3, zmm7")
+    e("vpaddd zmm1, zmm1, zmm24")
+    e("vpaddd zmm2, zmm2, zmm17")
+    e("vpaddd zmm3, zmm3, zmm19")
+    e("vpxord zmm13, zmm13, zmm1")
+    e("vpxord zmm14, zmm14, zmm2")
+    e("vpxord zmm15, zmm15, zmm3")
+    e("vprord zmm13, zmm13, 8")
+    e("vprord zmm14, zmm14, 8")
+    e("vprord zmm15, zmm15, 8")
+    e("vpaddd zmm9, zmm9, zmm13")
+    e("vpaddd zmm10, zmm10, zmm14")
+    e("vpaddd zmm11, zmm11, zmm15")
+    e("vpxord zmm5, zmm5, zmm9")
+    e("vpxord zmm6, zmm6, zmm10")
+    e("vpxord zmm7, zmm7, zmm11")
+    e("vprord zmm5, zmm5, 7")
+    e("vprord zmm6, zmm6, 7")
+    e("vprord zmm7, zmm7, 7")
+
+    emit_half_round(L, DIAGS, SCHEDULE[0], 8)
+    for r in range(1, 7):
+        emit_half_round(L, COLS, SCHEDULE[r], 0)
+        emit_half_round(L, DIAGS, SCHEDULE[r], 8)
 
     for w in range(4):
         e(f"vpxord zmm{16 + w}, zmm{w}, zmm{8 + w}")

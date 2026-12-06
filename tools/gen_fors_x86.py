@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Generate c/blake3_fors_x86-64_unix.S: fused 16-lane AVX-512 FORS SoA (k=16, a=10)
-verifier kernel `blake3_servil_avx512_fors_soa_16x10`.
-
-Computes all 16 FORS tree roots from level-major (SoA) strip layout
-`[11 x 256 B = 2,816 B]` in a single FFI call with ZERO stack frame, ZERO spills,
-ZERO branches inside lane math, and ZERO cross-lane shuffles in the 10-level loop.
+verifier kernel `blake3_servil_avx512_fors_soa_16x10` with scalar Round-0 hoisting
+(Col 0 + Col 1 half-1 + k2+k6 + k3+k7 hoisted in scalar GPRs!).
 
 System V x86-64 ABI:
   fn blake3_servil_avx512_fors_soa_16x10(
@@ -32,9 +29,6 @@ SCHEDULE = [
 ]
 COLS = [(0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15)]
 DIAGS = [(0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)]
-
-# Exact lane permutation produced by in-lane transpose4x4 on 4 x ZMM (16 x 16 B):
-# lane (4*q + p) holds FORS tree r = 4*p + q.
 LANE_PERM = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
 
 MSG_REG = {
@@ -66,7 +60,115 @@ def transpose4x4(a, b, c, d, t0, t1, t2, t3):
     ]
 
 
-def emit_half_round(L, quads, sched, base, nwords, r0_zero_d12_13=False):
+def emit_hoist_col0(L, pfx0_reg, pfx1_mem, key_reg):
+    """Compute Round-0 Column 0 (v0, v4, v8, v12) in scalar GPRs (clobbers eax, ecx, rdx, esi)
+    and broadcast directly into zmm0, zmm4, zmm8, zmm12!"""
+    e = lambda s: L.append(f"    {s}")
+    e(f"mov eax, dword ptr [{key_reg}]")
+    e(f"mov ecx, dword ptr [{key_reg} + 16]")
+    e("add eax, ecx")
+    e(f"add eax, {pfx0_reg}")
+    e("mov edx, eax")
+    e("ror edx, 16")
+    e(f"mov esi, {IV[0]}")
+    e("add esi, edx")
+    e("xor ecx, esi")
+    e("ror ecx, 12")
+    e("add eax, ecx")
+    e(f"add eax, dword ptr [{pfx1_mem}]")
+    e("xor edx, eax")
+    e("ror edx, 8")
+    e("add esi, edx")
+    e("xor ecx, esi")
+    e("ror ecx, 7")
+    e("vpbroadcastd zmm0, eax")
+    e("vpbroadcastd zmm4, ecx")
+    e("vpbroadcastd zmm8, esi")
+    e("vpbroadcastd zmm12, edx")
+
+
+def emit_hoist_col1_half1(L, pfx2_mem, key_reg, stack_off):
+    """Precompute Round-0 Column 1 half-1 (s1, s5, s9, s13) + k2+k6 + k3+k7 into [rsp + stack_off..+24]."""
+    e = lambda s: L.append(f"    {s}")
+    e(f"mov eax, dword ptr [{key_reg} + 4]")
+    e(f"mov ecx, dword ptr [{key_reg} + 20]")
+    e("add eax, ecx")
+    e(f"add eax, dword ptr [{pfx2_mem}]")
+    e("mov edx, eax")
+    e("ror edx, 16")
+    e(f"mov esi, {IV[1]}")
+    e("add esi, edx")
+    e("xor ecx, esi")
+    e("ror ecx, 12")
+    e(f"mov dword ptr [rsp + {stack_off + 0}], eax")
+    e(f"mov dword ptr [rsp + {stack_off + 4}], ecx")
+    e(f"mov dword ptr [rsp + {stack_off + 8}], esi")
+    e(f"mov dword ptr [rsp + {stack_off + 12}], edx")
+    e(f"mov eax, dword ptr [{key_reg} + 8]")
+    e(f"add eax, dword ptr [{key_reg} + 24]")
+    e(f"mov dword ptr [rsp + {stack_off + 16}], eax")
+    e(f"mov eax, dword ptr [{key_reg} + 12]")
+    e(f"add eax, dword ptr [{key_reg} + 28]")
+    e(f"mov dword ptr [rsp + {stack_off + 20}], eax")
+
+
+def emit_r0_cols_hoisted(L, stack_off, in_len_reg):
+    """Complete Round 0 Columns using precomputed Col 0 (zmm0,4,8,12) and
+    [rsp + stack_off] = [s1, s5, s9, s13, k2+k6, k3+k7]."""
+    e = lambda s: L.append(f"    {s}")
+    # Load Col 1 (half-1 done!), Col 2 & 3 (k+k+4 done!)
+    e(f"vpbroadcastd zmm1, dword ptr [rsp + {stack_off + 0}]")
+    e(f"vpbroadcastd zmm5, dword ptr [rsp + {stack_off + 4}]")
+    e(f"vpbroadcastd zmm9, dword ptr [rsp + {stack_off + 8}]")
+    e(f"vpbroadcastd zmm13, dword ptr [rsp + {stack_off + 12}]")
+    e(f"vpbroadcastd zmm2, dword ptr [rsp + {stack_off + 16}]")
+    e(f"vpbroadcastd zmm3, dword ptr [rsp + {stack_off + 20}]")
+    e("vpbroadcastd zmm6, dword ptr [r8 + 24]")
+    e("vpbroadcastd zmm7, dword ptr [r8 + 28]")
+    e("vpbroadcastd zmm10, dword ptr [rip + .L_fors_iv + 8]")
+    e("vpbroadcastd zmm11, dword ptr [rip + .L_fors_iv + 12]")
+    e(f"vmovdqa32 zmm14, {in_len_reg}")
+    e("vmovdqa32 zmm15, zmm31")
+
+    # Half-1 for Col 2 (m4 = zmm16) and Col 3 (m6 = zmm18) ONLY!
+    e("vpaddd zmm2, zmm2, zmm16")
+    e("vpaddd zmm3, zmm3, zmm18")
+    e("vpxord zmm14, zmm14, zmm2")
+    e("vpxord zmm15, zmm15, zmm3")
+    e("vprord zmm14, zmm14, 16")
+    e("vprord zmm15, zmm15, 16")
+    e("vpaddd zmm10, zmm10, zmm14")
+    e("vpaddd zmm11, zmm11, zmm15")
+    e("vpxord zmm6, zmm6, zmm10")
+    e("vpxord zmm7, zmm7, zmm11")
+    e("vprord zmm6, zmm6, 12")
+    e("vprord zmm7, zmm7, 12")
+
+    # Half-2 for Col 1 (m3 = zmm24), Col 2 (m5 = zmm17), Col 3 (m7 = zmm19)!
+    e("vpaddd zmm1, zmm1, zmm5")
+    e("vpaddd zmm2, zmm2, zmm6")
+    e("vpaddd zmm3, zmm3, zmm7")
+    e("vpaddd zmm1, zmm1, zmm24")
+    e("vpaddd zmm2, zmm2, zmm17")
+    e("vpaddd zmm3, zmm3, zmm19")
+    e("vpxord zmm13, zmm13, zmm1")
+    e("vpxord zmm14, zmm14, zmm2")
+    e("vpxord zmm15, zmm15, zmm3")
+    e("vprord zmm13, zmm13, 8")
+    e("vprord zmm14, zmm14, 8")
+    e("vprord zmm15, zmm15, 8")
+    e("vpaddd zmm9, zmm9, zmm13")
+    e("vpaddd zmm10, zmm10, zmm14")
+    e("vpaddd zmm11, zmm11, zmm15")
+    e("vpxord zmm5, zmm5, zmm9")
+    e("vpxord zmm6, zmm6, zmm10")
+    e("vpxord zmm7, zmm7, zmm11")
+    e("vprord zmm5, zmm5, 7")
+    e("vprord zmm6, zmm6, 7")
+    e("vprord zmm7, zmm7, 7")
+
+
+def emit_half_round(L, quads, sched, base, nwords):
     e = lambda s: L.append(f"    {s}")
     for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
         mx = sched[base + k]
@@ -75,12 +177,8 @@ def emit_half_round(L, quads, sched, base, nwords, r0_zero_d12_13=False):
         if mx < nwords:
             e(f"vpaddd {a}, {a}, {MSG_REG[mx]}")
     for (ai, _, _, di) in quads:
-        a, d = f"zmm{ai}", f"zmm{di}"
-        if r0_zero_d12_13 and di in (12, 13):
-            e(f"vprord {d}, {a}, 16")
-        else:
-            e(f"vpxord {d}, {d}, {a}")
-            e(f"vprord {d}, {d}, 16")
+        e(f"vpxord zmm{di}, zmm{di}, zmm{ai}")
+        e(f"vprord zmm{di}, zmm{di}, 16")
     for (_, _, ci, di) in quads:
         e(f"vpaddd zmm{ci}, zmm{ci}, zmm{di}")
     for (_, bi, ci, _) in quads:
@@ -103,10 +201,11 @@ def emit_half_round(L, quads, sched, base, nwords, r0_zero_d12_13=False):
         e(f"vprord zmm{bi}, zmm{bi}, 7")
 
 
-def emit_compress_7rounds(L, nwords):
-    for r in range(7):
-        emit_half_round(L, COLS, SCHEDULE[r], 0, nwords, r0_zero_d12_13=(r == 0))
-        emit_half_round(L, DIAGS, SCHEDULE[r], 8, nwords, r0_zero_d12_13=False)
+def emit_remaining_rounds(L, nwords):
+    emit_half_round(L, DIAGS, SCHEDULE[0], 8, nwords)
+    for r in range(1, 7):
+        emit_half_round(L, COLS, SCHEDULE[r], 0, nwords)
+        emit_half_round(L, DIAGS, SCHEDULE[r], 8, nwords)
 
 
 def emit_file():
@@ -132,19 +231,31 @@ def emit_file():
     ]
     e = lambda s: L.append(f"    {s}")
 
-    # Load 7th argument `out` before touching anything; 0 B stack frame!
+    # Tiny 48-byte stack frame for hoisted scalar Round-0 words + saved node_pfx0/1/2.
+    # [rsp + 0..24): hoisted [s1, s5, s9, s13, k2+k6, k3+k7]
+    # [rsp + 24..36): node_pfx[0..3]
+    # [rsp + 40]: out pointer
     e("mov r10, qword ptr [rsp + 8]")
+    e("sub rsp, 48")
+    L.append(".cfi_def_cfa_offset 56")
+    e("mov qword ptr [rsp + 40], r10")
+
+    # Save node_pfx[0..2] onto stack before clobbering rdx/rsi!
+    e("mov eax, dword ptr [rdx + 0]")
+    e("mov dword ptr [rsp + 24], eax")
+    e("mov eax, dword ptr [rdx + 4]")
+    e("mov dword ptr [rsp + 28], eax")
+    e("mov eax, dword ptr [rdx + 8]")
+    e("mov dword ptr [rsp + 32], eax")
 
     # Build g_vec[r] = (r << 10) | x_r and permute into transpose4x4 lane order P.
     e("vpmovzxwd zmm24, ymmword ptr [rcx]")
     e("vpaddd zmm24, zmm24, zmmword ptr [rip + .L_fors_tree_base]")
     e("vmovdqa32 zmm0, zmmword ptr [rip + .L_fors_lane_perm]")
     e("vpermd zmm24, zmm0, zmm24")
-
-    # Constant rflags in zmm31 across all 11 levels.
     e("vpbroadcastd zmm31, r9d")
 
-    # ---- Level 0: FORS_LEAF (32 B input: leaf_pfx(12) || g(4) || secret(16)) ----
+    # ---- Level 0: FORS_LEAF (32 B input) ----
     e("vmovdqu32 zmm16, zmmword ptr [rdi + 0]")
     e("vmovdqu32 zmm17, zmmword ptr [rdi + 64]")
     e("vmovdqu32 zmm18, zmmword ptr [rdi + 128]")
@@ -154,36 +265,40 @@ def emit_file():
     e("vpbroadcastd zmm25, dword ptr [rsi + 0]")
     e("vpbroadcastd zmm26, dword ptr [rsi + 4]")
     e("vpbroadcastd zmm27, dword ptr [rsi + 8]")
-
-    for i in range(8):
-        e(f"vpbroadcastd zmm{i}, dword ptr [r8 + {4 * i}]")
-    for i in range(4):
-        e(f"vpbroadcastd zmm{8 + i}, dword ptr [rip + .L_fors_iv + {4 * i}]")
+    e("mov r9d, dword ptr [rsi + 0]")
+    e("mov r10d, dword ptr [rsi + 4]")
+    e("mov r11d, dword ptr [rsi + 8]")
+    e("mov dword ptr [rsp + 36], r10d")
     e("mov eax, 32")
-    e("vpbroadcastd zmm14, eax")
-    e("vmovdqa32 zmm15, zmm31")
+    e("vpbroadcastd zmm30, eax")
 
-    emit_compress_7rounds(L, nwords=8)
+    # Hoist Col 1 half-1 + k2+k6 + k3+k7 using leaf_pfx[2] at [rsi + 8], then Col 0!
+    emit_hoist_col1_half1(L, "rsi + 8", "r8", 0)
+    emit_hoist_col0(L, "r9d", "rsp + 36", "r8")
+    emit_r0_cols_hoisted(L, 0, "zmm30")
+    emit_remaining_rounds(L, nwords=8)
 
-    # cur[0..4] = v[0..4] ^ v[8..12] (stays transposed in lane order P!)
     for w in range(4):
         e(f"vpxord zmm{16 + w}, zmm{w}, zmm{8 + w}")
 
-    # ---- Levels h = 0..9: FORS NODE (48 B input: node_pfx_h(12) || u(4) || left(16) || right(16)) ----
+    # ---- Levels h = 0..9: FORS NODE (48 B input) ----
     e("add rdi, 256")
-    e("vpbroadcastd zmm25, dword ptr [rdx + 0]")
-    e("vpbroadcastd zmm26, dword ptr [rdx + 4]")
-    e("vpbroadcastd zmm27, dword ptr [rdx + 8]")
+    e("vpbroadcastd zmm25, dword ptr [rsp + 24]")
+    e("vpbroadcastd zmm26, dword ptr [rsp + 28]")
+    e("vpbroadcastd zmm27, dword ptr [rsp + 32]")
     e("mov eax, 0x01000000")
     e("vpbroadcastd zmm28, eax")
     e("mov eax, 1")
     e("vpbroadcastd zmm29, eax")
     e("mov eax, 48")
     e("vpbroadcastd zmm30, eax")
+
+    # Precompute node Col 1 half-1 + k2+k6 + k3+k7 ONCE for ALL 10 levels!
+    emit_hoist_col1_half1(L, "rsp + 32", "r8", 0)
+    e("mov r9d, dword ptr [rsp + 24]")   # running node_pfx[0] | (h << 24)
     e("mov r11d, 10")
 
     L.append(".L_fors_level_loop:")
-    # Load sibling strip (256 B) and transpose in-place into lane order P.
     e("vmovdqu32 zmm20, zmmword ptr [rdi + 0]")
     e("vmovdqu32 zmm21, zmmword ptr [rdi + 64]")
     e("vmovdqu32 zmm22, zmmword ptr [rdi + 128]")
@@ -191,39 +306,35 @@ def emit_file():
     L.extend(transpose4x4("zmm20", "zmm21", "zmm22", "zmm23", "zmm0", "zmm1", "zmm2", "zmm3"))
     e("add rdi, 256")
 
-    # k1 = (g >> h) & 1; g_vec >>= 1 so zmm24 = u = g >> (h + 1).
     e("vptestmd k1, zmm24, zmm29")
     e("vpsrld zmm24, zmm24, 1")
-
-    # Branchless conditional swap under k1: zmm16..19 = left, zmm20..23 = right.
     for w in range(4):
         e(f"vmovdqa32 zmm0, zmm{16 + w}")
         e(f"vmovdqa32 zmm{16 + w}{{k1}}, zmm{20 + w}")
         e(f"vmovdqa32 zmm{20 + w}{{k1}}, zmm0")
 
-    for i in range(8):
-        e(f"vpbroadcastd zmm{i}, dword ptr [r8 + {4 * i}]")
-    for i in range(4):
-        e(f"vpbroadcastd zmm{8 + i}, dword ptr [rip + .L_fors_iv + {4 * i}]")
-    e("vmovdqa32 zmm14, zmm30")
-    e("vmovdqa32 zmm15, zmm31")
-
-    emit_compress_7rounds(L, nwords=12)
+    # Scalar-hoisted Col 0 for this level h + precomputed Col 1 half-1 & k2+k6/k3+k7!
+    emit_hoist_col0(L, "r9d", "rsp + 28", "r8")
+    emit_r0_cols_hoisted(L, 0, "zmm30")
+    emit_remaining_rounds(L, nwords=12)
 
     for w in range(4):
         e(f"vpxord zmm{16 + w}, zmm{w}, zmm{8 + w}")
 
     e("vpaddd zmm25, zmm25, zmm28")
+    e("add r9d, 0x01000000")
     e("dec r11d")
     e("jnz .L_fors_level_loop")
 
-    # Inverse-transpose cur0..cur3 back to linear tree order [0..15] and store 256 B.
     L.extend(transpose4x4("zmm16", "zmm17", "zmm18", "zmm19", "zmm0", "zmm1", "zmm2", "zmm3"))
+    e("mov r10, qword ptr [rsp + 40]")
     e("vmovdqu32 zmmword ptr [r10 + 0], zmm16")
     e("vmovdqu32 zmmword ptr [r10 + 64], zmm17")
     e("vmovdqu32 zmmword ptr [r10 + 128], zmm18")
     e("vmovdqu32 zmmword ptr [r10 + 192], zmm19")
     e("vzeroupper")
+    e("add rsp, 48")
+    L.append(".cfi_def_cfa_offset 8")
     e("ret")
     L.append(".cfi_endproc")
     L.append(".size blake3_servil_avx512_fors_soa_16x10, .-blake3_servil_avx512_fors_soa_16x10")
