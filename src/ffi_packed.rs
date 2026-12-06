@@ -621,11 +621,15 @@ mod tests {
 
         for (idx, len) in [16usize, 32, 48, 56].into_iter().enumerate() {
             #[cfg(target_arch = "aarch64")]
-            let below_group = if matches!(platform, Platform::NEON { .. }) { NEON_PACKED_PAD_MIN - 1 } else { group_len - 1 };
+            let eff_group = if matches!(platform, Platform::SME2 { .. }) && len <= 48 { 19 } else { group_len };
+            #[cfg(not(target_arch = "aarch64"))]
+            let eff_group = group_len;
+            #[cfg(target_arch = "aarch64")]
+            let below_group = if matches!(platform, Platform::NEON { .. }) { NEON_PACKED_PAD_MIN - 1 } else { eff_group - 1 };
             #[cfg(target_arch = "x86_64")]
             let below_group = X86_PACKED_PAD_MIN - 1;
             #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-            let below_group = group_len - 1;
+            let below_group = eff_group - 1;
             #[cfg(target_arch = "x86_64")]
             let x32_entry = [
                 ffi_x86::blake3_servil_avx512_packed16_x32 as *const () as usize,
@@ -633,7 +637,7 @@ mod tests {
                 ffi_x86::blake3_servil_avx512_packed48_x32 as *const () as usize,
                 ffi_x86::blake3_servil_avx512_packed56_x32 as *const () as usize,
             ][idx];
-            for (count, reached) in [(group_len, true), (2 * group_len, true), (below_group, false)] {
+            for (count, reached) in [(eff_group, true), (2 * eff_group, true), (below_group, false)] {
                 let mut input = std::vec![0u8; count * len];
                 for (i, b) in input.iter_mut().enumerate() {
                     *b = (i.wrapping_mul(17) ^ 0x33).to_le_bytes()[0];

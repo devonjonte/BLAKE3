@@ -863,8 +863,12 @@ mod tests {
             #[cfg(target_arch = "arm")]
             Platform::CortexM { .. } => return,
         };
-        let children16 = std::vec![[0x3cu8; 16]; 2 * group_len];
-        let mut out16 = std::vec![[0u8; 16]; group_len];
+        #[cfg(target_arch = "aarch64")]
+        let group_len16 = if matches!(platform, Platform::SME2 { .. }) { 19 } else { group_len };
+        #[cfg(not(target_arch = "aarch64"))]
+        let group_len16 = group_len;
+        let children16 = std::vec![[0x3cu8; 16]; 2 * group_len16];
+        let mut out16 = std::vec![[0u8; 16]; group_len16];
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
         hash_pairs_16_trunc16_on(&prefix, 17, &children16, &crate::IV, 0, &mut out16, platform);
         let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
