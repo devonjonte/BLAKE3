@@ -623,6 +623,20 @@ pub(crate) fn hash_wots_otk48_trunc16_on(
     flags: u8,
     platform: Platform,
 ) -> [u8; 16] {
+    #[cfg(target_arch = "aarch64")]
+    if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
+        let pfx_w = prefix_words(prefix);
+        let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+        let mut out = [0u8; 16];
+        // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `endpoints` holds
+        // 48 * 16 B, `pfx_w` holds 3 u32s, `key` holds 8 u32s, `out` holds 16 B.
+        unsafe {
+            ffi_neon::blake3_servil_neon_otk48_trunc16(endpoints.as_ptr().cast(), pfx_w.as_ptr(), key.as_ptr(), root_flags, out.as_mut_ptr());
+        }
+        crate::ran_kernel(ffi_neon::blake3_servil_neon_otk48_trunc16 as *const ());
+        return out;
+    }
+
     #[cfg(target_arch = "x86_64")]
     if matches!(platform, Platform::AVX512 { .. }) {
         let pfx_w = prefix_words(prefix);
@@ -842,6 +856,13 @@ mod ffi_neon {
             node_pfx: *const u32,
             key: *const u32,
             g_idx: *const u32,
+            rflags: u32,
+            out: *mut u8,
+        );
+        pub(super) fn blake3_servil_neon_otk48_trunc16(
+            endpoints: *const u8,
+            prefix: *const u32,
+            key: *const u32,
             rflags: u32,
             out: *mut u8,
         );
@@ -1221,6 +1242,11 @@ mod tests {
                 if matches!(Platform::detect(), Platform::AVX512 { .. }) {
                     let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                     assert!(ran.contains(&(ffi_x86::blake3_servil_avx512_otk48_trunc16 as *const () as usize)));
+                }
+                #[cfg(target_arch = "aarch64")]
+                {
+                    let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                    assert!(ran.contains(&(ffi_neon::blake3_servil_neon_otk48_trunc16 as *const () as usize)));
                 }
             }
         }
