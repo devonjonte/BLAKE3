@@ -698,13 +698,14 @@ pub(crate) fn hash_wots_otk48_3ary_trunc16_on(
     // Portable fallback via Packed<64>:
     let mut msgs64 = [[0u8; 64]; 16];
     let mut b16 = [[0u8; 16]; 16];
-    for (u, dst) in msgs64.iter_mut().enumerate() {
+    for (u, dst) in (0u32..16).zip(msgs64.iter_mut()) {
+        let base = usize::try_from(u).unwrap_or(0) * 3;
         dst[..12].copy_from_slice(prefix);
         dst[3] = 0;
-        dst[12..16].copy_from_slice(&(u as u32).to_le_bytes());
-        dst[16..32].copy_from_slice(&endpoints[3 * u]);
-        dst[32..48].copy_from_slice(&endpoints[3 * u + 1]);
-        dst[48..64].copy_from_slice(&endpoints[3 * u + 2]);
+        dst[12..16].copy_from_slice(&u.to_le_bytes());
+        dst[16..32].copy_from_slice(&endpoints[base]);
+        dst[32..48].copy_from_slice(&endpoints[base + 1]);
+        dst[48..64].copy_from_slice(&endpoints[base + 2]);
     }
     crate::many::hash_many_trunc_on::<16>(msgs64.as_flattened(), 64, 64, key, flags, &mut b16, platform);
     let mut pfx1 = *prefix;
@@ -756,13 +757,14 @@ pub(crate) fn hash_hcommit16_3ary_trunc16_on(
 
     let mut msgs64 = [[0u8; 64]; 5];
     let mut b6 = [[0u8; 16]; 6];
-    for (u, dst) in msgs64.iter_mut().enumerate() {
+    for (u, dst) in (0u32..5).zip(msgs64.iter_mut()) {
+        let base = usize::try_from(u).unwrap_or(0) * 3;
         dst[..12].copy_from_slice(prefix);
         dst[3] = h0;
-        dst[12..16].copy_from_slice(&(u as u32).to_le_bytes());
-        dst[16..32].copy_from_slice(&roots[3 * u]);
-        dst[32..48].copy_from_slice(&roots[3 * u + 1]);
-        dst[48..64].copy_from_slice(&roots[3 * u + 2]);
+        dst[12..16].copy_from_slice(&u.to_le_bytes());
+        dst[16..32].copy_from_slice(&roots[base]);
+        dst[32..48].copy_from_slice(&roots[base + 1]);
+        dst[48..64].copy_from_slice(&roots[base + 2]);
     }
     crate::many::hash_many_trunc_on::<16>(msgs64.as_flattened(), 64, 64, key, flags, &mut b6[..5], platform);
     b6[5] = roots[15];
@@ -907,8 +909,8 @@ pub(crate) fn hash_fors_soa_16x10_trunc16_on(
 
     // Portable batched 16-lane fallback (NEON / AVX2 / MVE / scalar):
     let mut b32 = [[0u8; 32]; 16];
-    for (r, &x_r) in indices.iter().enumerate() {
-        let g = ((r as u32) << 10) | u32::from(x_r);
+    for (r_u32, (r, &x_r)) in (0u32..16).zip(indices.iter().enumerate()) {
+        let g = (r_u32 << 10) | u32::from(x_r);
         let dst = &mut b32[r];
         dst[..12].copy_from_slice(leaf_pfx);
         dst[12..16].copy_from_slice(&g.to_le_bytes());
@@ -922,13 +924,13 @@ pub(crate) fn hash_fors_soa_16x10_trunc16_on(
     for h in 0..10u8 {
         pfx[3] = h;
         let strip_off = (usize::from(h) + 1) * 256;
-        for (r, &x_r) in indices.iter().enumerate() {
-            let x = usize::from(x_r);
-            let u = ((r << 10) | x) >> (usize::from(h) + 1);
+        for (r_u32, (r, &x_r)) in (0u32..16).zip(indices.iter().enumerate()) {
+            let x = u32::from(x_r);
+            let u = ((r_u32 << 10) | x) >> (u32::from(h) + 1);
             let sib = &fors_soa[strip_off + r * 16..strip_off + (r + 1) * 16];
             let dst = &mut b48[r];
             dst[..12].copy_from_slice(&pfx);
-            dst[12..16].copy_from_slice(&(u as u32).to_le_bytes());
+            dst[12..16].copy_from_slice(&u.to_le_bytes());
             if ((x >> h) & 1) == 0 {
                 dst[16..32].copy_from_slice(&cur[r]);
                 dst[32..48].copy_from_slice(sib);
@@ -1427,12 +1429,6 @@ mod tests {
     #[test]
     fn otk48_3ary_and_hcommit16_3ary_match_scalar_reference() {
         crate::initialize();
-        let key_bytes: [u8; 32] = core::array::from_fn(|i| (i * 29 + 3) as u8);
-        let otk_pfx: [u8; 12] = [0x5F, 0x08, 0x02, 0x00, 0x44, 0x33, 0x22, 0x11, 0x05, 0x00, 0x00, 0x00];
-        let hc_pfx: [u8; 12] = [0x5F, 0x0A, 0x00, 0x00, 0x99, 0x88, 0x77, 0x66, 0x01, 0x00, 0x00, 0x00];
-        let endpoints: [[u8; 16]; 48] = core::array::from_fn(|i| core::array::from_fn(|j| ((i * 53 + j * 13 + 7) & 0xFF) as u8));
-        let roots: [[u8; 16]; 16] = core::array::from_fn(|i| core::array::from_fn(|j| ((i * 41 + j * 17 + 19) & 0xFF) as u8));
-
         let fold_ref = |mode: Mode<'_>, pfx: &[u8; 12], init: &[[u8; 16]]| -> [u8; 16] {
             let mut cur = init.to_vec();
             let mut h = pfx[3];
@@ -1473,26 +1469,108 @@ mod tests {
             }
         };
 
-        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("otk48-3ary-ctx")] {
-            let want_otk = fold_ref(mode, &otk_pfx, &endpoints);
-            let want_hc = fold_ref(mode, &hc_pfx, &roots);
-            for tree in [crate::throughput::TreeHasher::new(mode), crate::throughput::TreeHasher::new(mode).on_this_core()] {
-                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                let got_otk = tree.hash_wots_otk48_3ary_trunc16(&endpoints, &otk_pfx);
-                assert_eq!(got_otk, want_otk, "otk48_3ary mismatch");
-                let got_hc = tree.hash_hcommit16_3ary_trunc16(&roots, &hc_pfx);
-                assert_eq!(got_hc, want_hc, "hcommit16_3ary mismatch");
-                #[cfg(target_arch = "x86_64")]
-                if matches!(Platform::detect(), Platform::AVX512 { .. }) {
-                    let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                    assert!(ran.contains(&(ffi_x86::blake3_servil_avx512_otk48_3ary_trunc16 as *const () as usize)));
-                    assert!(ran.contains(&(ffi_x86::blake3_servil_avx512_fold16_3ary_trunc16 as *const () as usize)));
+        // 1. Edge cases (all-0x00, all-0xFF) + 64 pseudorandom trials across all 3 modes & arbitrary start heights.
+        let mut rng = 0x5f_3a_71_9c_2b_4d_8e_11u64;
+        let mut next_byte = || -> u8 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 24) as u8
+        };
+        for trial in 0..66usize {
+            let mut key_bytes = [0u8; 32];
+            let mut otk_pfx = [0u8; 12];
+            let mut hc_pfx = [0u8; 12];
+            let mut endpoints = [[0u8; 16]; 48];
+            let mut roots = [[0u8; 16]; 16];
+            if trial == 0 {
+                otk_pfx[0] = 0x5F;
+                hc_pfx[0] = 0x5F;
+            } else if trial == 1 {
+                key_bytes.fill(0xFF);
+                otk_pfx.fill(0xFF);
+                otk_pfx[3] = 0x00;
+                hc_pfx.fill(0xFF);
+                hc_pfx[3] = 0x00;
+                for e in &mut endpoints { e.fill(0xFF); }
+                for r in &mut roots { r.fill(0xFF); }
+            } else {
+                for b in &mut key_bytes { *b = next_byte(); }
+                for b in &mut otk_pfx { *b = next_byte(); }
+                otk_pfx[3] = 0; // WOTS_OTK starts at h = 0
+                for b in &mut hc_pfx { *b = next_byte(); }
+                hc_pfx[3] = match trial {
+                    2 => 0xFE,
+                    3 => 0xFF,
+                    _ => (trial % 4) as u8,
+                }; // test arbitrary & wrapping start heights!
+                for e in &mut endpoints { for b in e { *b = next_byte(); } }
+                for r in &mut roots { for b in r { *b = next_byte(); } }
+            }
+            let all_modes = [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("otk48-3ary-ctx")];
+            let modes = if trial < 4 { &all_modes[..] } else { &all_modes[1..2] };
+            for &mode in modes {
+                let want_otk = fold_ref(mode, &otk_pfx, &endpoints);
+                let want_hc = fold_ref(mode, &hc_pfx, &roots);
+                for tree in [crate::throughput::TreeHasher::new(mode), crate::throughput::TreeHasher::new(mode).on_this_core()] {
+                    crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                    let got_otk = tree.hash_wots_otk48_3ary_trunc16(&endpoints, &otk_pfx);
+                    assert_eq!(got_otk, want_otk, "otk48_3ary mismatch trial={trial}");
+                    let got_hc = tree.hash_hcommit16_3ary_trunc16(&roots, &hc_pfx);
+                    assert_eq!(got_hc, want_hc, "hcommit16_3ary mismatch trial={trial}");
+                    if trial == 0 {
+                        #[cfg(target_arch = "x86_64")]
+                        if matches!(Platform::detect(), Platform::AVX512 { .. }) {
+                            let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                            assert!(ran.contains(&(ffi_x86::blake3_servil_avx512_otk48_3ary_trunc16 as *const () as usize)));
+                            assert!(ran.contains(&(ffi_x86::blake3_servil_avx512_fold16_3ary_trunc16 as *const () as usize)));
+                        }
+                        #[cfg(target_arch = "aarch64")]
+                        {
+                            let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                            assert!(ran.contains(&(ffi_neon::blake3_servil_neon_otk48_3ary_trunc16 as *const () as usize)));
+                            assert!(ran.contains(&(ffi_neon::blake3_servil_neon_fold16_3ary_trunc16 as *const () as usize)));
+                        }
+                    }
                 }
-                #[cfg(target_arch = "aarch64")]
-                {
-                    let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                    assert!(ran.contains(&(ffi_neon::blake3_servil_neon_otk48_3ary_trunc16 as *const () as usize)));
-                    assert!(ran.contains(&(ffi_neon::blake3_servil_neon_fold16_3ary_trunc16 as *const () as usize)));
+            }
+        }
+
+        // 2. Single-bit sensitivity across EVERY one of the 48 WOTS endpoints and 16 FORS roots (incl. promoted [15]!).
+        let key_bytes: [u8; 32] = core::array::from_fn(|i| (i * 19 + 5) as u8);
+        let otk_pfx: [u8; 12] = [0x5F, 0x08, 0x03, 0x00, 1, 2, 3, 4, 5, 6, 7, 8];
+        let hc_pfx: [u8; 12] = [0x5F, 0x0A, 0x00, 0x00, 9, 8, 7, 6, 5, 4, 3, 2];
+        let base_ep: [[u8; 16]; 48] = core::array::from_fn(|i| core::array::from_fn(|j| ((i * 37 + j * 11) & 0xFF) as u8));
+        let base_rt: [[u8; 16]; 16] = core::array::from_fn(|i| core::array::from_fn(|j| ((i * 29 + j * 13) & 0xFF) as u8));
+        let tree = crate::throughput::TreeHasher::new(Mode::Keyed(&key_bytes)).on_this_core();
+        let base_otk = tree.hash_wots_otk48_3ary_trunc16(&base_ep, &otk_pfx);
+        for idx in 0..48 {
+            let mut ep = base_ep;
+            ep[idx][idx % 16] ^= 1 << (idx % 8);
+            let got = tree.hash_wots_otk48_3ary_trunc16(&ep, &otk_pfx);
+            assert_ne!(got, base_otk, "endpoint {idx} did not affect otk48_3ary output");
+            assert_eq!(got, fold_ref(Mode::Keyed(&key_bytes), &otk_pfx, &ep));
+        }
+        let base_hc = tree.hash_hcommit16_3ary_trunc16(&base_rt, &hc_pfx);
+        for idx in 0..16 {
+            let mut rt = base_rt;
+            rt[idx][idx] ^= 0x80;
+            let got = tree.hash_hcommit16_3ary_trunc16(&rt, &hc_pfx);
+            assert_ne!(got, base_hc, "root {idx} did not affect hcommit16_3ary output");
+            assert_eq!(got, fold_ref(Mode::Keyed(&key_bytes), &hc_pfx, &rt));
+        }
+
+        // 3. Direct `Prepared` `[[u8; 64]]` parity across counts 0..=67 (covering serial, AVX2, AVX-512 x16/x32, NEON p11, SME2 x16).
+        let msgs64: std::vec::Vec<[u8; 64]> = (0..67usize)
+            .map(|i| core::array::from_fn(|j| ((i * 43 + j * 7 + 3) & 0xFF) as u8))
+            .collect();
+        for &count in &[0usize, 1, 2, 3, 4, 5, 7, 8, 11, 15, 16, 17, 24, 31, 32, 33, 48, 64, 67] {
+            let mut got = std::vec![[0u8; 16]; count];
+            for t in [crate::throughput::TreeHasher::new(Mode::Keyed(&key_bytes)), crate::throughput::TreeHasher::new(Mode::Keyed(&key_bytes)).on_this_core()] {
+                t.hash_many_trunc16(&msgs64[..count], &mut got);
+                for i in 0..count {
+                    let want: [u8; 16] = blake3::keyed_hash(&key_bytes, &msgs64[i]).as_bytes()[..16].try_into().unwrap();
+                    assert_eq!(got[i], want, "Prepared [[u8; 64]] mismatch count={count} i={i}");
                 }
             }
         }
