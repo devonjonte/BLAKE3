@@ -12,9 +12,10 @@ use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
 
 /// Minimum pairs remainder routed through the 11-lane NEON pairs kernel
 /// (overlapping in-place when `done > 0`, padded stack tail when `done == 0`;
-/// measured `-6.8%` faster at `n = 7` on AmpereOne vs `hash_many` fallback).
+/// lowered to 4 so WOTS_OTK L=48 `h = 2` (`6` pairs) runs in 1 NEON call
+/// instead of 6 serial scalar compressions on Apple Silicon).
 #[cfg(target_arch = "aarch64")]
-const NEON_PAIRS_PAD_MIN: usize = 7;
+const NEON_PAIRS_PAD_MIN: usize = 4;
 /// Minimum pairs remainder padded into 8-lane AVX2 on x86-64 (`N = 1..=2`
 /// stay serial for lone batches on AVX2 and `!wide` AVX-512; measured on EPYC
 /// 9255 / Ice Lake / Zen 3 at `-22%..-56%` faster for `3..=7` pairs).
@@ -203,20 +204,22 @@ fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
     let mut done = 0usize;
 
     #[cfg(target_arch = "aarch64")]
-    let _turn = crate::platform::Sme2Turn::take(platform, out.len() >= 16);
+    let lanes = if N == 16 { 19 } else { 16 };
+    #[cfg(target_arch = "aarch64")]
+    let _turn = crate::platform::Sme2Turn::take(platform, out.len() >= lanes);
     #[cfg(target_arch = "aarch64")]
     let platform = _turn.platform();
 
     #[cfg(target_arch = "aarch64")]
     if matches!(platform, Platform::SME2 { .. }) {
-        let groups = out.len() / 16;
+        let groups = out.len() / lanes;
         if groups > 0 {
             let kernel = sme2_pairs_kernel::<N>();
             // Sound: `Platform::SME2` verified SME2 support and `_turn` holds
-            // the SME2 turn; `children` holds at least `32 * groups` `N`-byte
-            // items and `out` holds at least `16 * groups` `N`-byte slots. The
-            // kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming
-            // state and writes `out` only when returning 16.
+            // the SME2 turn; `children` holds at least `2 * lanes * groups`
+            // `N`-byte items and `out` holds at least `lanes * groups` `N`-byte
+            // slots. The kernel verifies SVL == 16 via `rdsvl` before touching
+            // ZA/streaming state and writes `out` only when returning 16.
             let svl = unsafe {
                 kernel(
                     children.as_ptr().cast(),
@@ -229,7 +232,7 @@ fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
             };
             if svl == 16 {
                 crate::ran_kernel(kernel as *const ());
-                done += groups * 16;
+                done += groups * lanes;
             }
         }
     }
@@ -596,9 +599,99 @@ pub(crate) unsafe fn call_sme2_pairs24(children: *const u8, prefix: *const u32, 
     unsafe { ffi_sme2::blake3_servil_sme2_pairs24_trunc24(children, prefix, key, start_and_flags, out, groups) }
 }
 
+/// Verify 16 level-major (`SoA`) FORS trees of height `a = 10` (`11 * 256 = 2,816 B`)
+/// in a single fused SME2 session on Apple Silicon (or batched 16-lane SIMD on x86-64 /
+/// NEON / scalar elsewhere), writing the 16 16-byte tree roots into `out_roots`.
+pub(crate) fn hash_fors_soa_16x10_trunc16_on(
+    fors_soa: &[u8; 2_816],
+    leaf_pfx: &[u8; 12],
+    node_pfx: &[u8; 12],
+    indices: &[u16; 16],
+    key: &CVWords,
+    flags: u8,
+    out_roots: &mut [[u8; 16]; 16],
+    platform: Platform,
+) {
+    #[cfg(target_arch = "aarch64")]
+    if matches!(platform, Platform::SME2 { .. }) {
+        let mut g_idx = [0u32; 16];
+        for (r, &x_r) in indices.iter().enumerate() {
+            g_idx[r] = ((r as u32) << 10) | u32::from(x_r);
+        }
+        let leaf_w = prefix_words(leaf_pfx);
+        let node_w = prefix_words(node_pfx);
+        let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
+        let turn = crate::platform::Sme2Turn::take(platform, true);
+        if matches!(turn.platform(), Platform::SME2 { .. }) {
+            // Sound: `Platform::SME2` verified SME2 support; `fors_soa` is 2,816 B,
+            // prefixes are 3 u32s, key is 8 u32s, `g_idx` is 16 u32s, `out_roots` is 256 B.
+            let svl = unsafe {
+                ffi_sme2::blake3_servil_sme2_fors_soa_16x10(
+                    fors_soa.as_ptr(),
+                    leaf_w.as_ptr(),
+                    node_w.as_ptr(),
+                    key.as_ptr(),
+                    g_idx.as_ptr(),
+                    root_flags,
+                    out_roots.as_mut_ptr().cast(),
+                )
+            };
+            if svl == 16 {
+                crate::ran_kernel(ffi_sme2::blake3_servil_sme2_fors_soa_16x10 as *const ());
+                return;
+            }
+        }
+    }
+
+    // Portable batched 16-lane fallback (hits 16-lane AVX-512 on Zen 5 / NEON / MVE / scalar):
+    let mut b32 = [[0u8; 32]; 16];
+    for (r, &x_r) in indices.iter().enumerate() {
+        let g = ((r as u32) << 10) | u32::from(x_r);
+        let dst = &mut b32[r];
+        dst[..12].copy_from_slice(leaf_pfx);
+        dst[12..16].copy_from_slice(&g.to_le_bytes());
+        dst[16..32].copy_from_slice(&fors_soa[r * 16..(r + 1) * 16]);
+    }
+    crate::many::hash_many_trunc_on::<16>(b32.as_flattened(), 32, 32, key, flags, out_roots, platform);
+
+    let mut b48 = [[0u8; 48]; 16];
+    let mut cur = *out_roots;
+    let mut pfx = *node_pfx;
+    for h in 0..10u8 {
+        pfx[3] = h;
+        let strip_off = (usize::from(h) + 1) * 256;
+        for (r, &x_r) in indices.iter().enumerate() {
+            let x = usize::from(x_r);
+            let u = ((r << 10) | x) >> (usize::from(h) + 1);
+            let sib = &fors_soa[strip_off + r * 16..strip_off + (r + 1) * 16];
+            let dst = &mut b48[r];
+            dst[..12].copy_from_slice(&pfx);
+            dst[12..16].copy_from_slice(&(u as u32).to_le_bytes());
+            if ((x >> h) & 1) == 0 {
+                dst[16..32].copy_from_slice(&cur[r]);
+                dst[32..48].copy_from_slice(sib);
+            } else {
+                dst[16..32].copy_from_slice(sib);
+                dst[32..48].copy_from_slice(&cur[r]);
+            }
+        }
+        crate::many::hash_many_trunc_on::<16>(b48.as_flattened(), 48, 48, key, flags, &mut cur, platform);
+    }
+    *out_roots = cur;
+}
+
 #[cfg(target_arch = "aarch64")]
 mod ffi_sme2 {
     unsafe extern "C" {
+        pub(super) fn blake3_servil_sme2_fors_soa_16x10(
+            fors_soa: *const u8,
+            leaf_pfx: *const u32,
+            node_pfx: *const u32,
+            key: *const u32,
+            indices: *const u32,
+            flags: u32,
+            out_roots: *mut u8,
+        ) -> u64;
         pub(super) fn blake3_servil_sme2_pairs16_trunc16(
             children: *const u8,
             prefix: *const u32,

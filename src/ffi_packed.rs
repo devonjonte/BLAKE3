@@ -224,7 +224,8 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
 
     #[cfg(target_arch = "aarch64")]
     if matches!(platform, Platform::SME2 { .. }) {
-        let groups = outputs.len() / 16;
+        let lanes = if len <= 48 { 19 } else { 16 };
+        let groups = outputs.len() / lanes;
         if groups > 0 {
             let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64) -> u64 = match len {
                 16 => ffi_sme2::blake3_servil_sme2_packed16,
@@ -235,18 +236,17 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
                 _ => unreachable!("asserted len in {{16, 32, 48, 56, 64}}"),
             };
             // Sound: `Platform::SME2` verified SME2 support; `input` holds at
-            // least `16 * groups * len` bytes and `outputs` holds at least
-            // `16 * groups` 32-byte slots. The kernel checks SVL == 16 via
+            // least `lanes * groups * len` bytes and `outputs` holds at least
+            // `lanes * groups` `OUT`-byte slots. The kernel checks SVL == 16 via
             // `rdsvl` before touching ZA/streaming state and returns the live
             // SVL; only when it returns 16 were the outputs written.
             let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64) };
             if svl == 16 {
                 crate::ran_kernel(kernel as *const ());
-                done += groups * 16;
+                done += groups * lanes;
             }
         }
-        // Any remaining messages (either SVL != 16 on Linux, < 16 messages,
-        // or the 11..15 tail after full SME2 groups) fall through to NEON 8+3.
+        // Any remaining messages fall through to NEON 8+3.
     }
 
     #[cfg(target_arch = "aarch64")]

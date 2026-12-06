@@ -740,7 +740,7 @@ pub(crate) fn sme2_sized(len: usize, slot: usize, count: usize) -> bool {
         return false;
     }
     if packed(len, slot) {
-        return count >= crate::SME2_SIZED_BATCH;
+        return count >= if len <= 48 { 19 } else { crate::SME2_SIZED_BATCH };
     }
     count >= crate::SME2_SIZED_BATCH
         || (len <= BLOCK_LEN && count >= ONE_BLOCK_PAD_MIN)
@@ -1085,9 +1085,9 @@ mod test {
     #[test]
     fn test_sme2_sized_exactly() {
         assert!(!sme2_sized(0, BLOCK_LEN, 16) && !sme2_sized(0, BLOCK_LEN, 15), "empty messages replicate one digest and never take SME2");
-        assert!(!sme2_sized(32, 32, 15) && sme2_sized(32, 32, 16), "packed 16/32/48-byte batches take SME2 only from 16");
-        assert!(!sme2_sized(16, 16, 11) && sme2_sized(16, 16, 16));
-        assert!(!sme2_sized(48, 48, 15) && sme2_sized(48, 48, 16));
+        assert!(!sme2_sized(32, 32, 18) && sme2_sized(32, 32, 19), "packed 16/32/48-byte batches take 19-lane SME2 from 19");
+        assert!(!sme2_sized(16, 16, 18) && sme2_sized(16, 16, 19));
+        assert!(!sme2_sized(48, 48, 18) && sme2_sized(48, 48, 19));
         assert!(sme2_sized(BLOCK_LEN, BLOCK_LEN, 11) && !sme2_sized(BLOCK_LEN, BLOCK_LEN, 10), "one-block messages from eleven");
         assert!(sme2_sized(1, BLOCK_LEN, 11) && !sme2_sized(1, BLOCK_LEN, 10), "a byte is a one-block message");
         assert!(sme2_sized(BLOCK_LEN + 1, 2 * BLOCK_LEN, 10) && !sme2_sized(BLOCK_LEN + 1, 2 * BLOCK_LEN, 9), "over a block, up to a chunk, from ten");

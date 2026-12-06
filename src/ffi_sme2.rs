@@ -1386,7 +1386,7 @@ mod test {
         let mut chunks_buf = std::vec![0u8; 18 * CHUNK_LEN];
         crate::test::paint_test_input(&mut chunks_buf);
         let chunk_ptrs: std::vec::Vec<*const u8> = (0..18).map(|i| chunks_buf[i * CHUNK_LEN..].as_ptr()).collect();
-        let mut out_18 = [[0u8; OUT_LEN]; 18];
+        let mut out_18 = [[0u8; OUT_LEN]; 19];
         let counters = [0u64];
         let chunk_flags = (crate::CHUNK_START as u32) << 8 | (crate::CHUNK_END as u32) << 16;
 
@@ -1785,7 +1785,7 @@ mod test {
         // Direct-load 16-lane SME2 16-byte Merkle pair-folding kernel.
         let pairs_prefix = [0x1122_3344u32, 0x5566_7788, 0x99aa_bbcc];
         let pairs_start_flags = u64::from(100u32) | (u64::from(packed_flags) << 32);
-        let mut pairs_out = [[0u8; 16]; 16];
+        let mut pairs_out = [[0u8; 16]; 19];
         assert_eq!(
             run_with_dormant_za([0, 0, 0, 0, 1, 0], false, &mut || unsafe {
                 crate::ffi_pairs::call_sme2_pairs(

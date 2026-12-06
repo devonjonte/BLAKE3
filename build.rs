@@ -329,6 +329,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("c/blake3_sme2_aarch64.S", "sme2"),
             ("c/blake3_packed_sme2_aarch64.S", "packed_sme2"),
             ("c/blake3_pairs_sme2_aarch64.S", "pairs_sme2"),
+            ("c/blake3_fors_sme2_aarch64.S", "fors_sme2"),
             ("c/blake3_counter_sme2_aarch64.S", "counter_sme2"),
             ("c/blake3_chain_sme2_aarch64.S", "chain_sme2"),
             ("c/blake3_sme2_hybrid_aarch64.S", "sme2_hybrid"),

@@ -1514,6 +1514,29 @@ impl TreeHasher {
         crate::many::hash_many_xof48_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
     }
 
+    /// Verify 16 level-major (`SoA`) FORS trees of height `a = 10` (`11 * 256 = 2,816 B`)
+    /// via a single fused SME2 session on Apple Silicon (or batched 16-lane SIMD elsewhere),
+    /// writing the 16 16-byte tree roots into `out_roots`.
+    pub fn hash_fors_soa_16x10_trunc16(
+        &self,
+        fors_soa: &[u8; 2_816],
+        leaf_pfx: &[u8; 12],
+        node_pfx: &[u8; 12],
+        indices: &[u16; 16],
+        out_roots: &mut [[u8; 16]; 16],
+    ) {
+        crate::ffi_pairs::hash_fors_soa_16x10_trunc16_on(
+            fors_soa,
+            leaf_pfx,
+            node_pfx,
+            indices,
+            self.domain.key(),
+            self.domain.flags(),
+            out_roots,
+            self.platform(),
+        );
+    }
+
     /// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent
     /// digests in this `TreeHasher`'s mode. See [`hash_pairs_16_trunc16`].
     ///
