@@ -430,6 +430,17 @@ mod test {
                 for (i, m) in s56.iter().enumerate() {
                     assert_eq!(out56[i], *crate::convenience::hash_with(mode, m).as_bytes());
                 }
+
+                let s64: Vec<[u8; 64]> = (0..count).map(|i| [(i as u8).wrapping_mul(13); 64]).collect();
+                let mut out64 = vec![[0u8; 32]; count];
+                let mut out64_t16 = vec![[0u8; 16]; count];
+                hash_many(mode, s64.as_slice(), &mut out64);
+                crate::throughput::TreeHasher::new(mode).on_this_core().hash_many_trunc16(s64.as_slice(), &mut out64_t16);
+                for (i, m) in s64.iter().enumerate() {
+                    let want = *crate::convenience::hash_with(mode, m).as_bytes();
+                    assert_eq!(out64[i], want);
+                    assert_eq!(out64_t16[i], want[..16]);
+                }
             }
         }
     }
