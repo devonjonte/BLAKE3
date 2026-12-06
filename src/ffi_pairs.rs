@@ -11,11 +11,9 @@
 use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
 
 /// Minimum pairs remainder routed through the 11-lane NEON pairs kernel
-/// (overlapping in-place when `done > 0`, padded stack tail when `done == 0`;
-/// lowered to 4 so WOTS_OTK L=48 `h = 2` (`6` pairs) runs in 1 NEON call
-/// instead of 6 serial scalar compressions on Apple Silicon).
+/// (overlapping in-place when `done > 0`, padded stack tail when `done == 0`).
 #[cfg(target_arch = "aarch64")]
-const NEON_PAIRS_PAD_MIN: usize = 4;
+const NEON_PAIRS_PAD_MIN: usize = 7;
 /// Minimum pairs remainder padded into 8-lane AVX2 on x86-64 (`N = 1..=2`
 /// stay serial for lone batches on AVX2 and `!wide` AVX-512; measured on EPYC
 /// 9255 / Ice Lake / Zen 3 at `-22%..-56%` faster for `3..=7` pairs).
@@ -620,7 +618,7 @@ pub(crate) fn hash_fors_soa_16x10_trunc16_on(
     platform: Platform,
 ) {
     #[cfg(target_arch = "aarch64")]
-    if matches!(platform, Platform::SME2 { .. }) {
+    if matches!(platform, Platform::NEON { .. } | Platform::SME2 { .. }) {
         let mut g_idx = [0u32; 16];
         for (r, &x_r) in indices.iter().enumerate() {
             g_idx[r] = ((r as u32) << 10) | u32::from(x_r);
@@ -628,26 +626,43 @@ pub(crate) fn hash_fors_soa_16x10_trunc16_on(
         let leaf_w = prefix_words(leaf_pfx);
         let node_w = prefix_words(node_pfx);
         let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT);
-        let turn = crate::platform::Sme2Turn::take(platform, true);
-        if matches!(turn.platform(), Platform::SME2 { .. }) {
-            // Sound: `Platform::SME2` verified SME2 support; `fors_soa` is 2,816 B,
-            // prefixes are 3 u32s, key is 8 u32s, `g_idx` is 16 u32s, `out_roots` is 256 B.
-            let svl = unsafe {
-                ffi_sme2::blake3_servil_sme2_fors_soa_16x10(
-                    fors_soa.as_ptr(),
-                    leaf_w.as_ptr(),
-                    node_w.as_ptr(),
-                    key.as_ptr(),
-                    g_idx.as_ptr(),
-                    root_flags,
-                    out_roots.as_mut_ptr().cast(),
-                )
-            };
-            if svl == 16 {
-                crate::ran_kernel(ffi_sme2::blake3_servil_sme2_fors_soa_16x10 as *const ());
-                return;
+        if matches!(platform, Platform::SME2 { .. }) {
+            let turn = crate::platform::Sme2Turn::take(platform, true);
+            if matches!(turn.platform(), Platform::SME2 { .. }) {
+                // Sound: `Platform::SME2` verified SME2 support; `fors_soa` is 2,816 B,
+                // prefixes are 3 u32s, key is 8 u32s, `g_idx` is 16 u32s, `out_roots` is 256 B.
+                let svl = unsafe {
+                    ffi_sme2::blake3_servil_sme2_fors_soa_16x10(
+                        fors_soa.as_ptr(),
+                        leaf_w.as_ptr(),
+                        node_w.as_ptr(),
+                        key.as_ptr(),
+                        g_idx.as_ptr(),
+                        root_flags,
+                        out_roots.as_mut_ptr().cast(),
+                    )
+                };
+                if svl == 16 {
+                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_fors_soa_16x10 as *const ());
+                    return;
+                }
             }
         }
+        // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `fors_soa` is 2,816 B,
+        // prefixes are 3 u32s, key is 8 u32s, `g_idx` is 16 u32s, `out_roots` is 256 B.
+        unsafe {
+            ffi_neon::blake3_servil_neon_fors_soa_16x10(
+                fors_soa.as_ptr(),
+                leaf_w.as_ptr(),
+                node_w.as_ptr(),
+                key.as_ptr(),
+                g_idx.as_ptr(),
+                root_flags,
+                out_roots.as_mut_ptr().cast(),
+            );
+        }
+        crate::ran_kernel(ffi_neon::blake3_servil_neon_fors_soa_16x10 as *const ());
+        return;
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -773,6 +788,15 @@ mod ffi_neon {
             prefix: *const u32,
             start_and_flags: u64,
             key: *const u32,
+            out: *mut u8,
+        );
+        pub(super) fn blake3_servil_neon_fors_soa_16x10(
+            fors_soa: *const u8,
+            leaf_pfx: *const u32,
+            node_pfx: *const u32,
+            key: *const u32,
+            g_idx: *const u32,
+            rflags: u32,
             out: *mut u8,
         );
     }
@@ -1051,56 +1075,57 @@ mod tests {
         ];
 
         for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("fors-soa-test-ctx")] {
-            let tree = crate::throughput::TreeHasher::new(mode);
-            for indices in &index_sets {
-                let mut got = [[0u8; 16]; 16];
-                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                tree.hash_fors_soa_16x10_trunc16(&fors_soa, &leaf_pfx, &node_pfx, indices, &mut got);
-                #[cfg(target_arch = "x86_64")]
-                if matches!(Platform::detect(), Platform::AVX512 { .. }) {
-                    let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                    assert!(
-                        ran.contains(&(ffi_x86::blake3_servil_avx512_fors_soa_16x10 as *const () as usize)),
-                        "AVX-512 host did not dispatch to blake3_servil_avx512_fors_soa_16x10"
-                    );
-                }
+            for tree in [crate::throughput::TreeHasher::new(mode), crate::throughput::TreeHasher::new(mode).on_this_core()] {
+                for indices in &index_sets {
+                    let mut got = [[0u8; 16]; 16];
+                    crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                    tree.hash_fors_soa_16x10_trunc16(&fors_soa, &leaf_pfx, &node_pfx, indices, &mut got);
+                    #[cfg(target_arch = "x86_64")]
+                    if matches!(Platform::detect(), Platform::AVX512 { .. }) {
+                        let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                        assert!(
+                            ran.contains(&(ffi_x86::blake3_servil_avx512_fors_soa_16x10 as *const () as usize)),
+                            "AVX-512 host did not dispatch to blake3_servil_avx512_fors_soa_16x10"
+                        );
+                    }
 
-                // Independent scalar reference via official `blake3` crate.
-                for (r, &x_r) in indices.iter().enumerate() {
-                    let g = ((r as u32) << 10) | u32::from(x_r);
-                    let mut m32 = [0u8; 32];
-                    m32[..12].copy_from_slice(&leaf_pfx);
-                    m32[12..16].copy_from_slice(&g.to_le_bytes());
-                    m32[16..32].copy_from_slice(&fors_soa[r * 16..(r + 1) * 16]);
-                    let mut cur: [u8; 16] = match mode {
-                        Mode::Plain => blake3::hash(&m32).as_bytes()[..16].try_into().unwrap(),
-                        Mode::Keyed(k) => blake3::keyed_hash(k, &m32).as_bytes()[..16].try_into().unwrap(),
-                        Mode::DeriveKey(ctx) => blake3::derive_key(ctx, &m32)[..16].try_into().unwrap(),
-                        Mode::DeriveKeyWith(_) => unreachable!(),
-                    };
-                    for h in 0..10u8 {
-                        let strip_off = (usize::from(h) + 1) * 256;
-                        let sib = &fors_soa[strip_off + r * 16..strip_off + (r + 1) * 16];
-                        let mut m48 = [0u8; 48];
-                        m48[..12].copy_from_slice(&node_pfx);
-                        m48[3] = h;
-                        let u = g >> (usize::from(h) + 1);
-                        m48[12..16].copy_from_slice(&u.to_le_bytes());
-                        if ((x_r >> h) & 1) == 0 {
-                            m48[16..32].copy_from_slice(&cur);
-                            m48[32..48].copy_from_slice(sib);
-                        } else {
-                            m48[16..32].copy_from_slice(sib);
-                            m48[32..48].copy_from_slice(&cur);
-                        }
-                        cur = match mode {
-                            Mode::Plain => blake3::hash(&m48).as_bytes()[..16].try_into().unwrap(),
-                            Mode::Keyed(k) => blake3::keyed_hash(k, &m48).as_bytes()[..16].try_into().unwrap(),
-                            Mode::DeriveKey(ctx) => blake3::derive_key(ctx, &m48)[..16].try_into().unwrap(),
+                    // Independent scalar reference via official `blake3` crate.
+                    for (r, &x_r) in indices.iter().enumerate() {
+                        let g = ((r as u32) << 10) | u32::from(x_r);
+                        let mut m32 = [0u8; 32];
+                        m32[..12].copy_from_slice(&leaf_pfx);
+                        m32[12..16].copy_from_slice(&g.to_le_bytes());
+                        m32[16..32].copy_from_slice(&fors_soa[r * 16..(r + 1) * 16]);
+                        let mut cur: [u8; 16] = match mode {
+                            Mode::Plain => blake3::hash(&m32).as_bytes()[..16].try_into().unwrap(),
+                            Mode::Keyed(k) => blake3::keyed_hash(k, &m32).as_bytes()[..16].try_into().unwrap(),
+                            Mode::DeriveKey(ctx) => blake3::derive_key(ctx, &m32)[..16].try_into().unwrap(),
                             Mode::DeriveKeyWith(_) => unreachable!(),
                         };
+                        for h in 0..10u8 {
+                            let strip_off = (usize::from(h) + 1) * 256;
+                            let sib = &fors_soa[strip_off + r * 16..strip_off + (r + 1) * 16];
+                            let mut m48 = [0u8; 48];
+                            m48[..12].copy_from_slice(&node_pfx);
+                            m48[3] = h;
+                            let u = g >> (usize::from(h) + 1);
+                            m48[12..16].copy_from_slice(&u.to_le_bytes());
+                            if ((x_r >> h) & 1) == 0 {
+                                m48[16..32].copy_from_slice(&cur);
+                                m48[32..48].copy_from_slice(sib);
+                            } else {
+                                m48[16..32].copy_from_slice(sib);
+                                m48[32..48].copy_from_slice(&cur);
+                            }
+                            cur = match mode {
+                                Mode::Plain => blake3::hash(&m48).as_bytes()[..16].try_into().unwrap(),
+                                Mode::Keyed(k) => blake3::keyed_hash(k, &m48).as_bytes()[..16].try_into().unwrap(),
+                                Mode::DeriveKey(ctx) => blake3::derive_key(ctx, &m48)[..16].try_into().unwrap(),
+                                Mode::DeriveKeyWith(_) => unreachable!(),
+                            };
+                        }
+                        assert_eq!(got[r], cur, "fors_soa_16x10 mismatch lane r={r} x_r={x_r}");
                     }
-                    assert_eq!(got[r], cur, "fors_soa_16x10 mismatch lane r={r} x_r={x_r}");
                 }
             }
         }
