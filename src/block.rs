@@ -321,7 +321,7 @@ macro_rules! impl_prepared_slice {
     };
 }
 
-impl_prepared_slice!(16, 32, 48, 56);
+impl_prepared_slice!(16, 32, 48, 56, 64);
 
 #[cfg(test)]
 mod test {
