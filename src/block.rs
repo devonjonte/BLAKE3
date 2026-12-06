@@ -188,10 +188,10 @@ impl<'a> Batch<'a> {
 
 /// The batch calls' input: messages of one length, prepared so that a
 /// call reads them as they are. [`Batch`] holds them in aligned blocks for any
-/// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, or 48) hold
+/// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, 48, or 64) hold
 /// fixed-width messages end to end (and `blake3-servil` implements `Prepared`
-/// for its owning `OwnedBatch` and `Packed<N>` types). Sealed: the crate's
-/// types and fixed-width byte-array slices alone.
+/// for its owning `OwnedBatch` and `Packed<N>` types). Guarded by an
+/// `unsafe` hidden supertrait so safe external code cannot implement it.
 pub trait Prepared: crate::__private::PreparedSealed {
     /// The messages' bytes, one every `slot` bytes.
     #[doc(hidden)]
@@ -323,7 +323,7 @@ macro_rules! impl_prepared_slice {
     };
 }
 
-impl_prepared_slice!(16, 32, 48);
+impl_prepared_slice!(16, 32, 48, 64);
 
 #[cfg(test)]
 mod test {
@@ -425,7 +425,36 @@ mod test {
                 for (i, m) in s48.iter().enumerate() {
                     assert_eq!(out48[i], *crate::convenience::hash_with(mode, m).as_bytes());
                 }
+
+                let s64: Vec<[u8; 64]> = (0..count).map(|i| [(i as u8).wrapping_mul(11); 64]).collect();
+                let mut out64 = vec![[0u8; 32]; count];
+                let mut out64_t16 = vec![[0u8; 16]; count];
+                hash_many(mode, s64.as_slice(), &mut out64);
+                crate::throughput::hash_many_trunc16(mode, s64.as_slice(), &mut out64_t16);
+                for (i, m) in s64.iter().enumerate() {
+                    let want = *crate::convenience::hash_with(mode, m).as_bytes();
+                    assert_eq!(out64[i], want);
+                    assert_eq!(out64_t16[i], want[..16]);
+                }
             }
+        }
+        // Verify odd-byte-aligned `[u8; 64]` slices (alignment 1) work cleanly.
+        let count = 17;
+        let mut raw = vec![0u8; 1 + count * 64];
+        for i in 0..count {
+            raw[1 + i * 64..1 + (i + 1) * 64].fill((i as u8).wrapping_mul(29).wrapping_add(3));
+        }
+        let (chunks, rem) = raw[1..].as_chunks::<64>();
+        assert!(rem.is_empty());
+        assert_eq!((chunks.as_ptr() as usize) & 1, 1);
+        let mut out = vec![[0u8; 32]; count];
+        let mut out_t16 = vec![[0u8; 16]; count];
+        hash_many(Mode::Plain, chunks, &mut out);
+        crate::throughput::hash_many_trunc16(Mode::Plain, chunks, &mut out_t16);
+        for i in 0..count {
+            let want = *crate::convenience::hash(&chunks[i]).as_bytes();
+            assert_eq!(out[i], want);
+            assert_eq!(out_t16[i], want[..16]);
         }
     }
 }

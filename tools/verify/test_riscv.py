@@ -133,31 +133,39 @@ class UniversalMemoryContractTests(unittest.TestCase):
     no writes to read-only regions, and no out-of-bounds accesses."""
 
     def test_all_four_isa_machines_reject_stack_access_below_live_sp(self):
-        # 1. AArch64
+        # 1. AArch64: accepts access at sp, rejects below sp with exact reason.
         m_arm = aarch64.Machine(
             {},
             {"stack": aarch64.Region("stack", 4096, True, None)},
         )
         m_arm.x["sp"] = aarch64.Ptr("stack", 2048)
-        with self.assertRaises(aarch64.Unproved):
+        self.assertIs(m_arm.access(aarch64.Ptr("stack", 2048), 8, True), m_arm.regions["stack"])
+        with self.assertRaisesRegex(aarch64.Unproved, "below live stack pointer"):
             m_arm.access(aarch64.Ptr("stack", 2040), 8, True)
 
-        # 2. x86-64 (default red_zone == 0)
+        # 2. x86-64: accepts access at rsp, rejects below rsp (red_zone=0),
+        #    and honors configured red_zone (accepts inside, rejects below).
         m_x86 = x86.Machine(
             {},
             {"stack": aarch64.Region("stack", 4096, True, None)},
         )
         m_x86.x["rsp"] = aarch64.Ptr("stack", 2048)
-        with self.assertRaises(aarch64.Unproved):
+        self.assertIs(m_x86.access(aarch64.Ptr("stack", 2048), 8, True), m_x86.regions["stack"])
+        with self.assertRaisesRegex(aarch64.Unproved, "below live stack pointer"):
             m_x86.access(aarch64.Ptr("stack", 2040), 8, True)
+        m_x86.red_zone = 128
+        self.assertIs(m_x86.access(aarch64.Ptr("stack", 2040), 8, True), m_x86.regions["stack"])
+        with self.assertRaisesRegex(aarch64.Unproved, "below live stack pointer"):
+            m_x86.access(aarch64.Ptr("stack", 2048 - 136), 8, True)
 
-        # 3. RISC-V (RV64I)
+        # 3. RISC-V (RV64I): accepts access at sp, rejects below sp with exact reason.
         m_rv = _rv_machine({})
         m_rv.x["sp"] = riscv64.Ptr("stack", 2048)
-        with self.assertRaises(riscv64.Unproved):
+        self.assertIs(m_rv.access(riscv64.Ptr("stack", 2048), 8, True), m_rv.regions["stack"])
+        with self.assertRaisesRegex(riscv64.Unproved, "below live stack pointer"):
             m_rv.access(riscv64.Ptr("stack", 2040), 8, True)
 
-        # 4. Arm Cortex-M (Thumb-2 / MVE)
+        # 4. Arm Cortex-M (Thumb-2 / MVE): accepts access at sp, rejects below sp.
         m_th = thumb.Machine(
             {},
             {
@@ -166,10 +174,40 @@ class UniversalMemoryContractTests(unittest.TestCase):
             },
         )
         m_th.r["sp"] = thumb.Ptr("stack", 2048)
-        with self.assertRaises(thumb.Unproved):
+        self.assertIs(m_th.access(thumb.Ptr("stack", 2048), 4, True), m_th.regions["stack"])
+        with self.assertRaisesRegex(thumb.Unproved, "below live stack pointer"):
             m_th.access(thumb.Ptr("stack", 2040), 4, True)
 
     def test_all_four_isa_machines_reject_readonly_write_and_oob(self):
+        # Direct contract tests for shared mem_contract.check_memory_access.
+        import mem_contract
+
+        class _P:
+            def __init__(self, r, o):
+                self.region, self.offset = r, o
+
+        class _R:
+            def __init__(self, name, size, writable, lo=0, align=1):
+                self.name, self.size, self.writable, self.lo, self.align = name, size, writable, lo, align
+
+        class _E(Exception):
+            pass
+
+        regs = {"stack": _R("stack", 64, True, align=8), "ro": _R("ro", 32, False, lo=4, align=4), "rw": _R("rw", 32, True, lo=4, align=4)}
+        sp = _P("stack", 32)
+        self.assertIs(mem_contract.check_memory_access(regs, sp, _P("stack", 32), 8, True, ptr_cls=_P, err_cls=_E, req_align=8), regs["stack"])
+        for bad_call in (
+            lambda: mem_contract.check_memory_access(regs, sp, _P("stack", 24), 8, True, ptr_cls=_P, err_cls=_E),
+            lambda: mem_contract.check_memory_access(regs, _P("rw", 0), _P("stack", 32), 8, True, ptr_cls=_P, err_cls=_E),
+            lambda: mem_contract.check_memory_access(regs, sp, _P("ro", 4), 4, True, ptr_cls=_P, err_cls=_E),
+            lambda: mem_contract.check_memory_access(regs, sp, _P("rw", 0), 4, False, ptr_cls=_P, err_cls=_E),
+            lambda: mem_contract.check_memory_access(regs, sp, _P("rw", 30), 4, False, ptr_cls=_P, err_cls=_E),
+            lambda: mem_contract.check_memory_access(regs, sp, _P("rw", 6), 4, False, ptr_cls=_P, err_cls=_E, req_align=4),
+            lambda: mem_contract.check_memory_access(regs, sp, _P("rw", "sym"), 4, False, ptr_cls=_P, err_cls=_E, require_concrete_offset=False, req_align=4),
+        ):
+            with self.assertRaises(_E):
+                bad_call()
+
         m_arm = aarch64.Machine({}, {"ro": aarch64.Region("ro", 32, False, None), "stack": aarch64.Region("stack", 64, True, None)})
         with self.assertRaises(aarch64.Unproved):
             m_arm.access(aarch64.Ptr("ro", 0), 4, True)

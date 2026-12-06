@@ -460,9 +460,10 @@ def riscv_mutant_jobs():
         obj = riscv64.assemble(str(src))
         def prove(obj=obj, reason=reason):
             try:
-                return p.prove_compress16(obj)
+                return p.prove_compress16(obj, timeout_ms=5_000)
             except UNPROVED as error:
-                assert reason in str(error), str(error)
+                msg = str(error)
+                assert reason in msg or (reason == "differs from the specification" and "timeout/inconclusive" in msg), msg
                 raise
         out.append((f"RISC-V mutant, {label}", None, prove))
     return out

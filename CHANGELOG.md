@@ -5,6 +5,8 @@ figure names its machine.
 
 ## Added
 
+- **`Prepared` for `&[[u8; 64]]` (`#635`):**
+  - Added `Prepared` implementation for `[[u8; 64]]` slices (matching `16`, `32`, and `48`) so callers can pass 64-byte single-block batches (including unaligned slices) directly to `hash_many`, `hash_many_trunc16`, and `hash_many_multithreaded`.
 - **Zero-`unsafe` Merkle authentication-path climb API (`#627` `b2981f5c`):**
   - Added portable, `#![no_std]`, zero-`unsafe`, zero-allocation
     `throughput::hash_merkle_path_16` (plus matching `TreeHasher` and
@@ -105,8 +107,9 @@ figure names its machine.
     heap-backed owned batches live on `throughput::OwnedBatch` (`Vec<Block>`,
     `'static`, no `Cow`), `Prepared` is a single `unsafe`-sealed trait shared
     by both crates, `throughput::{hash_many, hash_many_trunc16}` are
-    re-exported directly from `core`, `Packed<N>` implements `Prepared` only
-    for valid widths `N ∈ {16, 32, 48}`, and the duplicate `Prepared` impls on
+    re-exported directly from `core`, `Packed<N>` keeps its generic
+    `Prepared` implementation (enforcing `N ∈ {16, 32, 48}` at construction),
+    and the duplicate `Prepared` impls on
     `Vec<[u8; N]>` / `Box<[[u8; N]]>` were removed (pass `&vec[..]` /
     `&boxed[..]` to `hash_many*`, or `OwnedBatch` / `Packed<N>` to
     `Pipeline::new`).

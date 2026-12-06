@@ -1250,19 +1250,35 @@ pub mod __private {
     #[cfg(target_arch = "aarch64")]
     pub use crate::sme2::prepare_thread_scratch as prepare_sme2_scratch;
 
-    /// Sealing supertrait for [`crate::throughput::Prepared`], implemented by
-    /// `blake3-servil-core` and `blake3-servil`'s owning batch types alone.
+    /// Unsafe supertrait guarding [`crate::throughput::Prepared`].
+    ///
+    /// Safe external code cannot implement this trait (`E0200`). It is
+    /// `#[doc(hidden)]` and shared with `blake3-servil`'s owning batch types;
+    /// any `unsafe impl` must uphold every invariant below or memory safety
+    /// (including in `blake3-servil`'s multithreaded `Pipeline`) is violated.
     ///
     /// # Safety
     ///
-    /// Implementors must guarantee that [`crate::throughput::Prepared::bytes`],
+    /// Implementors must guarantee all of the following for
+    /// [`crate::throughput::Prepared::bytes`],
     /// [`crate::throughput::Prepared::message_len`], and
-    /// [`crate::throughput::Prepared::slot`] satisfy:
-    /// - `slot > 0` and `bytes.len() % slot == 0`,
-    /// - either **block-padded** (`slot == blocks_per(message_len) * BLOCK_LEN`,
+    /// [`crate::throughput::Prepared::slot`]:
+    /// - **Deterministic & immutable:** repeated calls on the same `&self`
+    ///   without intervening `&mut self` mutation return identical `slot`,
+    ///   `message_len`, and `bytes` slices (no interior mutability or
+    ///   concurrent aliasing writes while borrowed).
+    /// - **Valid layout:** `slot > 0` and `bytes.len() % slot == 0`, and
+    ///   either **block-padded** (`slot == blocks_per(message_len) * BLOCK_LEN`,
     ///   with every trailing byte `slot_bytes[message_len..slot] == 0` whenever
-    ///   `message_len > 0`), or **tightly packed** (`slot == message_len` with
+    ///   `message_len > 0` — note `[[u8; 64]]` satisfies this with zero
+    ///   trailing padding) or **tightly packed** (`slot == message_len` with
     ///   `message_len` equal to `16`, `32`, or `48`).
+    /// - **Address stability across moves (for `'static` / `Pipeline` batches):**
+    ///   any `'static` implementor whose backing bytes may be handed to
+    ///   `blake3-servil`'s `Pipeline::batch` must store its bytes in stable
+    ///   heap or static memory (never inline inside `Self`), so that raw
+    ///   pointers derived from `bytes()` remain valid and unchanged if `self`
+    ///   is moved into worker storage and back out in `Event::Batch`.
     ///
     /// Safe external code cannot implement this trait:
     /// ```compile_fail,E0200
