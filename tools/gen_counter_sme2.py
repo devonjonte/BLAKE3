@@ -60,14 +60,7 @@ CW_PTR = "x26"
 CW_REG = "w27"
 GRP_REG = "x28"
 
-# Stack frame layout (432 B, 16-byte aligned):
-# For `counter_w4` (19 lanes = 16 SME2 + 3 scalar):
-#   F_W0   =   0 (144 B: 3 x 48 B scalar lane digests, max stp w offset 136 <= 252)
-#   F_R0   = 144 ( 64 B: hoisted S0[0..15], max ldp w offset 200 <= 252)
-#   F_TMPL = 208 ( 16 B: scalar template words 0..3, max stp w offset 216 <= 252)
-#   F_C16  = 224 ( 12 B: lane 16/17/18 counters at 224/228/232)
-# For 18-lane modes (`w9/w13/w16`, `find_w*`):
-#   F_TMPL =   0 ( 64 B), F_W0 = 64 (96 B), F_MAXG = 160, F_C16 = 168, F_C17 = 172, F_R0 = 176
+# Stack frame layout (416 B, 16-byte aligned):
 F_TMPL = 0     # 64 B: scalar template words 0..15 (slot CW_PTR updated per int lane)
 F_W0 = 64      # 96 B: counter mode = lane 16+17 48 B digests (2 x 48 B); find mode = diff words at +64/+68
 F_MAXG = 160   #  8 B: find mode max_groups
@@ -76,15 +69,7 @@ F_C17 = 172    #  4 B: lane 17 counter (base + 17)
 F_R0 = 176     # 64 B: hoisted S0[0..15] for n_words == 4 (max offset 236 <= 252 for ldp w)
 F_D8 = 256     # 64 B: saved d8..d15
 F_X19 = 320    # 96 B: saved x19..x30 (x29 at 320 + 80 = 400 <= 504)
-FRAME = 432
-
-# Dedicated stack offsets for 19-lane `counter_w4`:
-W4_F_W0 = 0
-W4_F_R0 = 144
-W4_F_TMPL = 208
-W4_F_C16 = 224
-W4_F_C17 = 228
-W4_F_C18 = 232
+FRAME = 416
 
 
 def sme2_rounds_insns(n_words):
@@ -122,10 +107,10 @@ def sme2_rounds_insns(n_words):
     return L
 
 
-def int_lane_insns(n_words, ctr_off, mode, out_off, r0_off=F_R0, tmpl_off=F_TMPL):
-    """One zero-word-pruned scalar compression for integer lane 16, 17, or 18.
+def int_lane_insns(n_words, ctr_off, mode, out_off):
+    """One zero-word-pruned scalar compression for integer lane 16 or 17.
     Loads its u32 counter from `[sp, #ctr_off]`, stores it at `[CW_PTR]`,
-    runs 7 rounds, and writes either 48 B XOF digest (`mode == 'counter'`) or
+    runs 7 rounds, and writes either 32 B digest (`mode == 'counter'`) or
     masked-xor-target word0 (`mode == 'find'`) to `[sp, #out_off]`."""
     s = INT_STATE
     L = [
@@ -134,7 +119,7 @@ def int_lane_insns(n_words, ctr_off, mode, out_off, r0_off=F_R0, tmpl_off=F_TMPL
     ]
     if n_words == 4:
         for i in range(0, 16, 2):
-            L.append(f"ldp {s[i]}, {s[i + 1]}, [sp, #{r0_off + 4 * i}]")
+            L.append(f"ldp {s[i]}, {s[i + 1]}, [sp, #{F_R0 + 4 * i}]")
     else:
         for i in range(0, 8, 2):
             L.append(f"ldp {s[i]}, {s[i + 1]}, [{KEY_REG}, #{4 * i}]")
@@ -155,7 +140,7 @@ def int_lane_insns(n_words, ctr_off, mode, out_off, r0_off=F_R0, tmpl_off=F_TMPL
                     a, b, c, d = s[ai], s[bi], s[ci], s[di]
                     word = SCHEDULE[r][base + 2 * q + half]
                     if word < n_words:
-                        L.append(f"ldr {INT_M}, [sp, #{tmpl_off + 4 * word}]")
+                        L.append(f"ldr {INT_M}, [sp, #{F_TMPL + 4 * word}]")
                         L.append(f"add {a}, {a}, {INT_M}")
                     L.append(f"add {a}, {a}, {b}")
                     L.append(f"eor {d}, {d}, {a}")
@@ -241,31 +226,20 @@ def emit_kernel(name, n_words, mode):
     # Keep x29 pointing at the saved (FP, LR) frame record (Apple arm64 ABI).
     e(f"add x29, sp, #{F_X19 + 80}")
 
-    is_w4_19 = (mode == "counter" and n_words == 4)
-    tmpl_off = W4_F_TMPL if is_w4_19 else F_TMPL
-    r0_off = W4_F_R0 if is_w4_19 else F_R0
-    w0_off = W4_F_W0 if is_w4_19 else F_W0
-    n_int = 3 if is_w4_19 else 2
-    n_lanes = 16 + n_int
-
-    # Copy active template words into [sp, #tmpl_off] for the integer lanes.
+    # Copy active template words into [sp, #F_TMPL] for the 2 integer lanes.
     for i in range(0, n_words, 2):
         if i + 1 < n_words:
             e(f"ldp w8, w9, [x0, #{4 * i}]")
-            e(f"stp w8, w9, [sp, #{tmpl_off + 4 * i}]")
+            e(f"stp w8, w9, [sp, #{F_TMPL + 4 * i}]")
         else:
             e(f"ldr w8, [x0, #{4 * i}]")
-            e(f"str w8, [sp, #{tmpl_off + 4 * i}]")
+            e(f"str w8, [sp, #{F_TMPL + 4 * i}]")
 
     e(f"mov {KEY_REG}, x1")
     e(f"mov {BASE_REG}, w2")
     e("lsr x8, x2, #32")
     e(f"mov {CW_REG}, w8")
-    if tmpl_off == 0:
-        e(f"add {CW_PTR}, sp, x8, lsl #2")
-    else:
-        e(f"add {CW_PTR}, sp, #{tmpl_off}")
-        e(f"add {CW_PTR}, {CW_PTR}, x8, lsl #2")
+    e(f"add {CW_PTR}, sp, x8, lsl #2")
     e(f"mov {FL_REG}, w3")
     e(f"mov {OUT_OR_MT}, x4")
     if mode == "counter":
@@ -303,17 +277,17 @@ def emit_kernel(name, n_words, mode):
     e("mov w15, #12")
 
     if n_words == 4:
-        # Precompute hoisted S0[0..15] (Cols 2 & 3 finished) into [sp, #r0_off]
+        # Precompute hoisted S0[0..15] (Cols 2 & 3 finished) into [sp, #F_R0]
         # AND into ZA3[0..7] (S0[0..7]) / ZA2[0..7] (S0[8..15]).
         # Col 0 & 1 initial words:
         for i, off in ((0, 0), (1, 4), (4, 16), (5, 20)):
             e(f"ldr w8, [{KEY_REG}, #{off}]")
-            e(f"str w8, [sp, #{r0_off + 4 * i}]")
+            e(f"str w8, [sp, #{F_R0 + 4 * i}]")
         for i in (0, 1):
             e(f"mov w8, #{IV[i] & 0xffff}")
             e(f"movk w8, #{IV[i] >> 16}, lsl #16")
-            e(f"str w8, [sp, #{r0_off + 4 * (8 + i)}]")
-        e(f"stp wzr, wzr, [sp, #{r0_off + 48}]")
+            e(f"str w8, [sp, #{F_R0 + 4 * (8 + i)}]")
+        e(f"stp wzr, wzr, [sp, #{F_R0 + 48}]")
         # Col 2 (2, 6, 10, 14) with m4 = m5 = 0, d_init = block_len:
         e(f"ldr w8, [{KEY_REG}, #8]")
         e(f"ldr w9, [{KEY_REG}, #24]")
@@ -333,10 +307,10 @@ def emit_kernel(name, n_words, mode):
         e("add w11, w11, w10")
         e("eor w9, w9, w11")
         e("ror w9, w9, #7")
-        e(f"str w8, [sp, #{r0_off + 8}]")
-        e(f"str w9, [sp, #{r0_off + 24}]")
-        e(f"str w11, [sp, #{r0_off + 40}]")
-        e(f"str w10, [sp, #{r0_off + 56}]")
+        e(f"str w8, [sp, #{F_R0 + 8}]")
+        e(f"str w9, [sp, #{F_R0 + 24}]")
+        e(f"str w11, [sp, #{F_R0 + 40}]")
+        e(f"str w10, [sp, #{F_R0 + 56}]")
         # Col 3 (3, 7, 11, 15) with m6 = m7 = 0, d_init = flags:
         e(f"ldr w8, [{KEY_REG}, #12]")
         e(f"ldr w9, [{KEY_REG}, #28]")
@@ -355,12 +329,12 @@ def emit_kernel(name, n_words, mode):
         e("add w11, w11, w10")
         e("eor w9, w9, w11")
         e("ror w9, w9, #7")
-        e(f"str w8, [sp, #{r0_off + 12}]")
-        e(f"str w9, [sp, #{r0_off + 28}]")
-        e(f"str w11, [sp, #{r0_off + 44}]")
-        e(f"str w10, [sp, #{r0_off + 60}]")
+        e(f"str w8, [sp, #{F_R0 + 12}]")
+        e(f"str w9, [sp, #{F_R0 + 28}]")
+        e(f"str w11, [sp, #{F_R0 + 44}]")
+        e(f"str w10, [sp, #{F_R0 + 60}]")
         for i in range(16):
-            e(f"ldr w8, [sp, #{r0_off + 4 * i}]")
+            e(f"ldr w8, [sp, #{F_R0 + 4 * i}]")
             e(f"dup z{16 + i}.s, w8")
         e("mov za3h.s[w12, 0:3], { z16.s - z19.s }")
         e("mov za3h.s[w13, 0:3], { z20.s - z23.s }")
@@ -381,56 +355,29 @@ def emit_kernel(name, n_words, mode):
         e("mov za3h.s[w12, 0:3], { z16.s - z19.s }")
         e("mov za3h.s[w13, 0:3], { z20.s - z23.s }")
 
-    if is_w4_19:
-        # Keep active template words permanently in z16..z19 and per-word
-        # step increments (+19 on counter_word, 0 elsewhere) in z28..z31 —
-        # ZERO ZA0 writes or reloads inside the hot loop!
+    # Broadcast active template words 0..n_words-1 once into ZA0.
+    for q in range(n_quads):
         for j in range(4):
-            e(f"ldr w8, [sp, #{tmpl_off + 4 * j}]")
-            e(f"dup z{16 + j}.s, w8")
-            e(f"mov z{28 + j}.s, #0")
-        e(f"index z24.s, {BASE_REG}, #1")
-        e("mov w8, #19")
-        e("dup z25.s, w8")
-        for j in range(4):
-            e(f"cmp {CW_REG}, #{j}")
-            e(f"b.ne L_{name}_cw_init_{j}")
-            e(f"mov z{16 + j}.d, z24.d")
-            e(f"mov z{28 + j}.d, z25.d")
-            L.append(f"L_{name}_cw_init_{j}:")
-    else:
-        # Broadcast active template words 0..n_words-1 once into ZA0.
-        for q in range(n_quads):
-            for j in range(4):
-                w = 4 * q + j
-                if w < n_words:
-                    e(f"ldr w8, [sp, #{tmpl_off + 4 * w}]")
-                    e(f"dup z{16 + j}.s, w8")
-                else:
-                    e(f"mov z{16 + j}.s, #0")
-            e(f"mov za0h.s[{ZA_SELS[q]}, 0:3], {{ z16.s - z19.s }}")
+            w = 4 * q + j
+            if w < n_words:
+                e(f"ldr w8, [sp, #{F_TMPL + 4 * w}]")
+                e(f"dup z{16 + j}.s, w8")
+            else:
+                e(f"mov z{16 + j}.s, #0")
+        e(f"mov za0h.s[{ZA_SELS[q]}, 0:3], {{ z16.s - z19.s }}")
 
     loop_lbl = f"L_{name}_loop"
     L.append(f"{loop_lbl}:")
 
-    if is_w4_19:
-        # Save base+16, base+17, base+18 for the 3 scalar lanes; z16..z19 already live!
-        e(f"add w8, {BASE_REG}, #16")
-        e(f"add w9, {BASE_REG}, #17")
-        e(f"add w10, {BASE_REG}, #18")
-        e(f"stp w8, w9, [sp, #{W4_F_C16}]")
-        e(f"str w10, [sp, #{W4_F_C18}]")
-        e(f"add {BASE_REG}, {BASE_REG}, #19")
-    else:
-        # Generate [base..base+15] into ZA0 row counter_word, and save base+16, base+17 for int lanes.
-        e(f"index z28.s, {BASE_REG}, #1")
-        e(f"mov w15, {CW_REG}")
-        e("mov za0h.s[w15, 0], p0/m, z28.s")
-        e("mov w15, #12")
-        e(f"add w8, {BASE_REG}, #16")
-        e(f"add w9, {BASE_REG}, #17")
-        e(f"stp w8, w9, [sp, #{F_C16}]")
-        e(f"add {BASE_REG}, {BASE_REG}, #18")
+    # Generate [base..base+15] into ZA0 row counter_word, and save base+16, base+17 for int lanes.
+    e(f"index z28.s, {BASE_REG}, #1")
+    e(f"mov w15, {CW_REG}")
+    e("mov za0h.s[w15, 0], p0/m, z28.s")
+    e("mov w15, #12")
+    e(f"add w8, {BASE_REG}, #16")
+    e(f"add w9, {BASE_REG}, #17")
+    e(f"stp w8, w9, [sp, #{F_C16}]")
+    e(f"add {BASE_REG}, {BASE_REG}, #18")
 
     # Initialize SME2 working state z0..z15 and load active message quads.
     e("mov { z0.s - z3.s }, za3h.s[w12, 0:3]")
@@ -446,36 +393,18 @@ def emit_kernel(name, n_words, mode):
         e("dup z14.s, w8")
         e(f"and w8, {FL_REG}, #0xff")
         e("dup z15.s, w8")
-    if not is_w4_19:
-        for q in range(n_quads):
-            lo = 16 + 4 * q
-            e(f"mov {{ z{lo}.s - z{lo + 3}.s }}, za0h.s[{ZA_SELS[q]}, 0:3]")
+    for q in range(n_quads):
+        lo = 16 + 4 * q
+        e(f"mov {{ z{lo}.s - z{lo + 3}.s }}, za0h.s[{ZA_SELS[q]}, 0:3]")
 
-    # Interleave 16-lane SME2 rounds with 2 (or 3 for counter_w4) P-core integer lanes.
+    # Interleave 16-lane SME2 rounds with 2 P-core integer lanes (16 & 17).
     sme_insns = sme2_rounds_insns(n_words)
-    if is_w4_19:
-        int_insns = (
-            int_lane_insns(4, W4_F_C16, "counter", w0_off, r0_off, tmpl_off)
-            + int_lane_insns(4, W4_F_C17, "counter", w0_off + 48, r0_off, tmpl_off)
-            + int_lane_insns(4, W4_F_C18, "counter", w0_off + 96, r0_off, tmpl_off)
-        )
-    elif mode == "counter":
-        int_insns = (
-            int_lane_insns(n_words, F_C16, "counter", w0_off, r0_off, tmpl_off)
-            + int_lane_insns(n_words, F_C17, "counter", w0_off + 48, r0_off, tmpl_off)
-        )
+    if mode == "counter":
+        int_insns = int_lane_insns(n_words, F_C16, "counter", F_W0) + int_lane_insns(n_words, F_C17, "counter", F_W0 + 48)
     else:
-        int_insns = (
-            int_lane_insns(n_words, F_C16, "find", w0_off + 64, r0_off, tmpl_off)
-            + int_lane_insns(n_words, F_C17, "find", w0_off + 68, r0_off, tmpl_off)
-        )
+        int_insns = int_lane_insns(n_words, F_C16, "find", F_W0 + 64) + int_lane_insns(n_words, F_C17, "find", F_W0 + 68)
     for insn in interleave(sme_insns, int_insns):
         e(insn)
-
-    if is_w4_19:
-        # Advance persistent z16..z19 counter vector by +19 (zero ZA0 traffic!).
-        for j in range(4):
-            e(f"add z{16 + j}.s, z{16 + j}.s, z{28 + j}.s")
 
     if mode == "counter":
         for i in range(4):
@@ -504,18 +433,19 @@ def emit_kernel(name, n_words, mode):
                 e("st1w { z0.s }, p0, [x8]")
             e(f"add x8, {OUT_OR_MT}, #{off0 + 64}")
             e("st1w { z2.s }, p0, [x8]")
-        # Copy scalar lanes (32 B each) to [out + 512..].
+        # Copy lanes 16 & 17 (32 B each from F_W0 & F_W0+48) to [out + 512..576].
         e(f"add x8, {OUT_OR_MT}, #512")
-        for s_lane in range(n_int):
-            src_base = w0_off + 48 * s_lane
+        for s_lane, src_base in ((0, F_W0), (1, F_W0 + 48)):
             for off in (0, 16):
                 e(f"ldp x0, x1, [sp, #{src_base + off}]")
                 e(f"stp x0, x1, [x8, #{32 * s_lane + off}]")
-        e(f"add {OUT_OR_MT}, {OUT_OR_MT}, #{32 * n_lanes}")
+        e(f"add {OUT_OR_MT}, {OUT_OR_MT}, #576")
         e(f"b L_{name}_next")
 
-        # 16-byte truncated output: transpose z0..z3 in registers into 4 full
-        # 64-byte vectors (4 lanes x 16 B each) and emit 4 full-line unmasked `st1w p0`.
+        # 16-byte truncated output (18 * 16 = 288 B/group): transpose z0..z3
+        # in registers into 4 full 64-byte vectors (4 lanes x 16 B each) and
+        # emit 4 full-line unmasked `st1w p0` stores (eliminating 16 partial
+        # 16-byte ZA-tile `st1w p1` stores and Apple M6 sub-line store stalls).
         L.append(f"L_{name}_store16:")
         e("zip1 z4.s, z0.s, z1.s")
         e("zip2 z5.s, z0.s, z1.s")
@@ -532,12 +462,12 @@ def emit_kernel(name, n_words, mode):
         e("st1w { z2.s }, p0, [x8]")
         e(f"add x8, {OUT_OR_MT}, #192")
         e("st1w { z3.s }, p0, [x8]")
-        # Copy scalar lanes first 16 B each to [out + 256..].
-        e(f"add x8, {OUT_OR_MT}, #256")
-        for s_lane in range(n_int):
-            e(f"ldp x0, x1, [sp, #{w0_off + 48 * s_lane}]")
-            e(f"stp x0, x1, [x8, #{16 * s_lane}]")
-        e(f"add {OUT_OR_MT}, {OUT_OR_MT}, #{16 * n_lanes}")
+        # Copy lanes 16 & 17 first 16 B each to [out + 256], [out + 272].
+        e(f"ldp x0, x1, [sp, #{F_W0}]")
+        e(f"stp x0, x1, [{OUT_OR_MT}, #256]")
+        e(f"ldp x0, x1, [sp, #{F_W0 + 48}]")
+        e(f"stp x0, x1, [{OUT_OR_MT}, #272]")
+        e(f"add {OUT_OR_MT}, {OUT_OR_MT}, #288")
         e(f"b L_{name}_next")
 
         # 40-byte / 48-byte XOF outputs (out_mode = 2 or 3):
@@ -553,7 +483,7 @@ def emit_kernel(name, n_words, mode):
         e("mov za1v.s[w14, 0:3], { z8.s - z11.s }")
         e(f"tbnz {FL_REG}, #16, L_{name}_store48")
 
-        # xof40:
+        # xof40 (18 * 40 = 720 B/group):
         e("mov x8, #10")
         e("whilelo p2.s, xzr, x8")
         for row in range(16):
@@ -564,8 +494,7 @@ def emit_kernel(name, n_words, mode):
                 e(f"add x8, {OUT_OR_MT}, #{40 * row}")
                 e(f"st1w {{ za1h.s[{sel}, {sl}] }}, p2, [x8]")
         e(f"add x8, {OUT_OR_MT}, #640")
-        for s_lane in range(n_int):
-            src_base = w0_off + 48 * s_lane
+        for s_lane, src_base in ((0, F_W0), (1, F_W0 + 48)):
             dst_base = 40 * s_lane
             e(f"ldp x0, x1, [sp, #{src_base}]")
             e(f"stp x0, x1, [x8, #{dst_base}]")
@@ -573,10 +502,10 @@ def emit_kernel(name, n_words, mode):
             e(f"stp x0, x1, [x8, #{dst_base + 16}]")
             e(f"ldr x0, [sp, #{src_base + 32}]")
             e(f"str x0, [x8, #{dst_base + 32}]")
-        e(f"add {OUT_OR_MT}, {OUT_OR_MT}, #{40 * n_lanes}")
+        e(f"add {OUT_OR_MT}, {OUT_OR_MT}, #720")
         e(f"b L_{name}_next")
 
-        # xof48:
+        # xof48 (18 * 48 = 864 B/group):
         L.append(f"L_{name}_store48:")
         e("mov x8, #12")
         e("whilelo p2.s, xzr, x8")
@@ -588,13 +517,12 @@ def emit_kernel(name, n_words, mode):
                 e(f"add x8, {OUT_OR_MT}, #{48 * row}")
                 e(f"st1w {{ za1h.s[{sel}, {sl}] }}, p2, [x8]")
         e(f"add x8, {OUT_OR_MT}, #768")
-        for s_lane in range(n_int):
-            src_base = w0_off + 48 * s_lane
+        for s_lane, src_base in ((0, F_W0), (1, F_W0 + 48)):
             dst_base = 48 * s_lane
             for off in (0, 16, 32):
                 e(f"ldp x0, x1, [sp, #{src_base + off}]")
                 e(f"stp x0, x1, [x8, #{dst_base + off}]")
-        e(f"add {OUT_OR_MT}, {OUT_OR_MT}, #{48 * n_lanes}")
+        e(f"add {OUT_OR_MT}, {OUT_OR_MT}, #864")
 
         L.append(f"L_{name}_next:")
         e(f"subs {GRP_REG}, {GRP_REG}, #1")
@@ -676,12 +604,283 @@ def emit_kernel(name, n_words, mode):
     return "\n".join(L)
 
 
+def emit_counter_w4_pure16(name):
+    """Pure 16-lane SME2 counter_w4 kernel: zero scalar lanes (avoids Apple M6
+    coprocessor memory-ordering drains between st1w and scalar stp on [out]),
+    zero ZA0 traffic (m0..m3 stay live in z16..z19 with +16 increment in z28..z31),
+    hoisted S0[0..15] in ZA3/ZA2 (Cols 2 & 3 precomputed once)."""
+    L = [
+        f".globl _{name}",
+        f".globl {name}",
+        ".p2align 4",
+        f"_{name}:",
+        f"{name}:",
+    ]
+    e = lambda s: L.append(f"    {s}")
+
+    e("rdsvl x8, #1")
+    e("lsr x8, x8, #2")
+    e("cmp x8, #16")
+    e(f"b.ne L_{name}_early")
+    e(f"cbz x5, L_{name}_early")
+
+    # Respect AAPCS64 TPIDR2_EL0 reserved bytes [10..15]: decline cleanly if nonzero.
+    e("mrs x16, tpidr2_el0")
+    e(f"cbz x16, L_{name}_tpidr2_ok")
+    e("ldrh w15, [x16, #10]")
+    e("ldr w14, [x16, #12]")
+    e("orr w15, w15, w14")
+    e(f"cbz w15, L_{name}_tpidr2_ok")
+    e("mov x8, #0")
+    e(f"b L_{name}_early")
+    L.append(f"L_{name}_tpidr2_ok:")
+
+    e("sub sp, sp, #64")
+    e("stp d8, d9, [sp, #0]")
+    e("stp d10, d11, [sp, #16]")
+    e("stp d12, d13, [sp, #32]")
+    e("stp d14, d15, [sp, #48]")
+
+    # AAPCS64 SME private-ZA lazy-saving protocol.
+    e("mrs x16, tpidr2_el0")
+    e(f"cbz x16, L_{name}_za_ok")
+    e("ldr x14, [x16]")
+    e(f"cbz x14, L_{name}_za_clr")
+    e("ldrh w15, [x16, #8]")
+    e(f"cbz w15, L_{name}_za_clr")
+    e("mov w12, #0")
+    L.append(f"L_{name}_za_save:")
+    e("str za[w12, 0], [x14]")
+    e("addsvl x14, x14, #1")
+    e("add w12, w12, #1")
+    e("cmp w12, w15")
+    e(f"b.lo L_{name}_za_save")
+    L.append(f"L_{name}_za_clr:")
+    e("msr tpidr2_el0, xzr")
+    L.append(f"L_{name}_za_ok:")
+
+    e("smstart sm")
+    e("smstart za")
+
+    e("ptrue p0.s")
+    e("mov w12, #0")
+    e("mov w13, #4")
+    e("mov w14, #8")
+    e("mov w15, #12")
+
+    # Precompute hoisted S0[0..15] (Cols 2 & 3 finished) ONCE into ZA3[0..7] / ZA2[0..7].
+    # Col 0 & 1 initial words:
+    e("ldr w8, [x1, #0]")
+    e("dup z16.s, w8")
+    e("ldr w8, [x1, #4]")
+    e("dup z17.s, w8")
+    e("ldr w8, [x1, #16]")
+    e("dup z20.s, w8")
+    e("ldr w8, [x1, #20]")
+    e("dup z21.s, w8")
+    for i, zreg in ((0, 24), (1, 25)):
+        e(f"mov w8, #{IV[i] & 0xffff}")
+        e(f"movk w8, #{IV[i] >> 16}, lsl #16")
+        e(f"dup z{zreg}.s, w8")
+    e("mov z28.s, #0")
+    e("mov z29.s, #0")
+
+    # Col 2 (2, 6, 10, 14) with m4 = m5 = 0, d_init = block_len:
+    e("ldr w8, [x1, #8]")
+    e("ldr w9, [x1, #24]")
+    e("add w8, w8, w9")
+    e("lsr w10, w3, #8")
+    e("and w10, w10, #0xff")
+    e("eor w10, w10, w8")
+    e("ror w10, w10, #16")
+    e(f"mov w11, #{IV[2] & 0xffff}")
+    e(f"movk w11, #{IV[2] >> 16}, lsl #16")
+    e("add w11, w11, w10")
+    e("eor w9, w9, w11")
+    e("ror w9, w9, #12")
+    e("add w8, w8, w9")
+    e("eor w10, w10, w8")
+    e("ror w10, w10, #8")
+    e("add w11, w11, w10")
+    e("eor w9, w9, w11")
+    e("ror w9, w9, #7")
+    e("dup z18.s, w8")
+    e("dup z22.s, w9")
+    e("dup z26.s, w11")
+    e("dup z30.s, w10")
+
+    # Col 3 (3, 7, 11, 15) with m6 = m7 = 0, d_init = flags:
+    e("ldr w8, [x1, #12]")
+    e("ldr w9, [x1, #28]")
+    e("add w8, w8, w9")
+    e("and w10, w3, #0xff")
+    e("eor w10, w10, w8")
+    e("ror w10, w10, #16")
+    e(f"mov w11, #{IV[3] & 0xffff}")
+    e(f"movk w11, #{IV[3] >> 16}, lsl #16")
+    e("add w11, w11, w10")
+    e("eor w9, w9, w11")
+    e("ror w9, w9, #12")
+    e("add w8, w8, w9")
+    e("eor w10, w10, w8")
+    e("ror w10, w10, #8")
+    e("add w11, w11, w10")
+    e("eor w9, w9, w11")
+    e("ror w9, w9, #7")
+    e("dup z19.s, w8")
+    e("dup z23.s, w9")
+    e("dup z27.s, w11")
+    e("dup z31.s, w10")
+
+    e("mov za3h.s[w12, 0:3], { z16.s - z19.s }")
+    e("mov za3h.s[w13, 0:3], { z20.s - z23.s }")
+    e("mov za2h.s[w12, 0:3], { z24.s - z27.s }")
+    e("mov za2h.s[w13, 0:3], { z28.s - z31.s }")
+
+    # Keep template words permanently in z16..z19 and +16 increment mask in z28..z31!
+    for j in range(4):
+        e(f"ldr w8, [x0, #{4 * j}]")
+        e(f"dup z{16 + j}.s, w8")
+        e(f"mov z{28 + j}.s, #0")
+    e("index z24.s, w2, #1")
+    e("mov w8, #16")
+    e("dup z25.s, w8")
+    e("lsr x9, x2, #32")
+    for j in range(4):
+        e(f"cmp w9, #{j}")
+        e(f"b.ne L_{name}_cw_{j}")
+        e(f"mov z{16 + j}.d, z24.d")
+        e(f"mov z{28 + j}.d, z25.d")
+        L.append(f"L_{name}_cw_{j}:")
+
+    loop_lbl = f"L_{name}_loop"
+    L.append(f"{loop_lbl}:")
+    e("mov { z0.s - z3.s }, za3h.s[w12, 0:3]")
+    e("mov { z4.s - z7.s }, za3h.s[w13, 0:3]")
+    e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
+    e("mov { z12.s - z15.s }, za2h.s[w13, 0:3]")
+
+    for insn in sme2_rounds_insns(4):
+        e(insn)
+
+    for j in range(4):
+        e(f"add z{16 + j}.s, z{16 + j}.s, z{28 + j}.s")
+
+    for i in range(4):
+        e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+    e(f"tbnz w3, #17, L_{name}_xof")
+    e(f"tbnz w3, #16, L_{name}_store16")
+
+    # 32-byte full output (16 * 32 = 512 B/group): pure SME2 ZA1+ext -> 8 x st1w p0!
+    for i in range(4, 8):
+        e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+    e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+    e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+    e("mov za1v.s[w14, 0:3], { z0.s - z3.s }")
+    e("mov za1v.s[w15, 0:3], { z4.s - z7.s }")
+    for q, sel in enumerate(ZA_SELS):
+        e(f"mov {{ z0.s - z3.s }}, za1h.s[{sel}, 0:3]")
+        e("ext z0.b, z0.b, z1.b, #32")
+        e("ext z2.b, z2.b, z3.b, #32")
+        off0 = 128 * q
+        if off0 == 0:
+            e("st1w { z0.s }, p0, [x4]")
+        else:
+            e(f"add x8, x4, #{off0}")
+            e("st1w { z0.s }, p0, [x8]")
+        e(f"add x8, x4, #{off0 + 64}")
+        e("st1w { z2.s }, p0, [x8]")
+    e("add x4, x4, #512")
+    e(f"b L_{name}_next")
+
+    # 16-byte truncated output (256 B/group): pure register transpose -> 4 x st1w p0!
+    L.append(f"L_{name}_store16:")
+    e("zip1 z4.s, z0.s, z1.s")
+    e("zip2 z5.s, z0.s, z1.s")
+    e("zip1 z6.s, z2.s, z3.s")
+    e("zip2 z7.s, z2.s, z3.s")
+    e("zip1 z0.d, z4.d, z6.d")
+    e("zip2 z1.d, z4.d, z6.d")
+    e("zip1 z2.d, z5.d, z7.d")
+    e("zip2 z3.d, z5.d, z7.d")
+    e("st1w { z0.s }, p0, [x4]")
+    e("add x8, x4, #64")
+    e("st1w { z1.s }, p0, [x8]")
+    e("add x8, x4, #128")
+    e("st1w { z2.s }, p0, [x8]")
+    e("add x8, x4, #192")
+    e("st1w { z3.s }, p0, [x8]")
+    e("add x4, x4, #256")
+    e(f"b L_{name}_next")
+
+    # 40-byte / 48-byte XOF outputs:
+    L.append(f"L_{name}_xof:")
+    for i in range(4, 8):
+        e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+    for i in range(4):
+        e(f"ldr w8, [x1, #{4 * i}]")
+        e(f"dup z{12 + i}.s, w8")
+        e(f"eor z{8 + i}.d, z{8 + i}.d, z{12 + i}.d")
+    e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+    e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+    e("mov za1v.s[w14, 0:3], { z8.s - z11.s }")
+    e(f"tbnz w3, #16, L_{name}_store48")
+
+    e("mov x8, #10")
+    e("whilelo p2.s, xzr, x8")
+    for row in range(16):
+        sel, sl = ZA_SELS[row // 4], row % 4
+        if row == 0:
+            e(f"st1w {{ za1h.s[{sel}, {sl}] }}, p2, [x4]")
+        else:
+            e(f"add x8, x4, #{40 * row}")
+            e(f"st1w {{ za1h.s[{sel}, {sl}] }}, p2, [x8]")
+    e("add x4, x4, #640")
+    e(f"b L_{name}_next")
+
+    L.append(f"L_{name}_store48:")
+    e("mov x8, #12")
+    e("whilelo p2.s, xzr, x8")
+    for row in range(16):
+        sel, sl = ZA_SELS[row // 4], row % 4
+        if row == 0:
+            e(f"st1w {{ za1h.s[{sel}, {sl}] }}, p2, [x4]")
+        else:
+            e(f"add x8, x4, #{48 * row}")
+            e(f"st1w {{ za1h.s[{sel}, {sl}] }}, p2, [x8]")
+    e("add x4, x4, #768")
+
+    L.append(f"L_{name}_next:")
+    e("subs x5, x5, #1")
+    e(f"b.ne {loop_lbl}")
+
+    e("smstop za")
+    e("smstop sm")
+    e("mov x0, #16")
+    e("ldp d8, d9, [sp, #0]")
+    e("ldp d10, d11, [sp, #16]")
+    e("ldp d12, d13, [sp, #32]")
+    e("ldp d14, d15, [sp, #48]")
+    e("add sp, sp, #64")
+    e("ret")
+
+    L.append(f"L_{name}_early:")
+    e("mov x0, x8")
+    e("ret")
+    L.append(f".globl _{name}_end")
+    L.append(f".globl {name}_end")
+    L.append(f"_{name}_end:")
+    L.append(f"{name}_end:")
+    return "\n".join(L)
+
+
 def main():
     parts = [
-        "// Generated by tools/gen_counter_sme2.py; 18-lane SME2+int hybrid zero-word-pruned counter & find kernels (#511, #585).",
+        "// Generated by tools/gen_counter_sme2.py; SME2 zero-word-pruned counter & find kernels (#511, #585).",
         ".arch armv9-a+sme2\n.text",
     ]
-    for w in (4, 9, 13, 16):
+    parts.append(emit_counter_w4_pure16("blake3_servil_sme2_counter_w4"))
+    for w in (9, 13, 16):
         parts.append(emit_kernel(f"blake3_servil_sme2_counter_w{w}", w, "counter"))
     for w in (4, 9, 13, 16):
         parts.append(emit_kernel(f"blake3_servil_sme2_find_w{w}", w, "find"))

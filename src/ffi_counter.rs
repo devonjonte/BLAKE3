@@ -838,7 +838,7 @@ mod tests {
             };
 
             #[cfg(target_arch = "aarch64")]
-            let counter_gl = if matches!(platform, Platform::SME2 { .. }) && len <= 16 { 19 } else { group_len };
+            let counter_gl = if matches!(platform, Platform::SME2 { .. }) && len <= 16 { 16 } else { group_len };
             #[cfg(not(target_arch = "aarch64"))]
             let counter_gl = group_len;
 

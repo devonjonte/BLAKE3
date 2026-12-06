@@ -224,8 +224,7 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
 
     #[cfg(target_arch = "aarch64")]
     if matches!(platform, Platform::SME2 { .. }) {
-        let lanes = if len <= 48 { 19 } else { 16 };
-        let groups = outputs.len() / lanes;
+        let groups = outputs.len() / 16;
         if groups > 0 {
             let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64) -> u64 = match len {
                 16 => ffi_sme2::blake3_servil_sme2_packed16,
@@ -236,17 +235,18 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
                 _ => unreachable!("asserted len in {{16, 32, 48, 56, 64}}"),
             };
             // Sound: `Platform::SME2` verified SME2 support; `input` holds at
-            // least `lanes * groups * len` bytes and `outputs` holds at least
-            // `lanes * groups` `OUT`-byte slots. The kernel checks SVL == 16 via
+            // least `16 * groups * len` bytes and `outputs` holds at least
+            // `16 * groups` 32-byte slots. The kernel checks SVL == 16 via
             // `rdsvl` before touching ZA/streaming state and returns the live
             // SVL; only when it returns 16 were the outputs written.
             let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64) };
             if svl == 16 {
                 crate::ran_kernel(kernel as *const ());
-                done += groups * lanes;
+                done += groups * 16;
             }
         }
-        // Any remaining messages fall through to NEON 8+3.
+        // Any remaining messages (either SVL != 16 on Linux, < 16 messages,
+        // or the 11..15 tail after full SME2 groups) fall through to NEON 8+3.
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -621,15 +621,11 @@ mod tests {
 
         for (idx, len) in [16usize, 32, 48, 56].into_iter().enumerate() {
             #[cfg(target_arch = "aarch64")]
-            let eff_group = if matches!(platform, Platform::SME2 { .. }) && len <= 48 { 19 } else { group_len };
-            #[cfg(not(target_arch = "aarch64"))]
-            let eff_group = group_len;
-            #[cfg(target_arch = "aarch64")]
-            let below_group = if matches!(platform, Platform::NEON { .. }) { NEON_PACKED_PAD_MIN - 1 } else { eff_group - 1 };
+            let below_group = if matches!(platform, Platform::NEON { .. }) { NEON_PACKED_PAD_MIN - 1 } else { group_len - 1 };
             #[cfg(target_arch = "x86_64")]
             let below_group = X86_PACKED_PAD_MIN - 1;
             #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-            let below_group = eff_group - 1;
+            let below_group = group_len - 1;
             #[cfg(target_arch = "x86_64")]
             let x32_entry = [
                 ffi_x86::blake3_servil_avx512_packed16_x32 as *const () as usize,
@@ -637,7 +633,7 @@ mod tests {
                 ffi_x86::blake3_servil_avx512_packed48_x32 as *const () as usize,
                 ffi_x86::blake3_servil_avx512_packed56_x32 as *const () as usize,
             ][idx];
-            for (count, reached) in [(eff_group, true), (2 * eff_group, true), (below_group, false)] {
+            for (count, reached) in [(group_len, true), (2 * group_len, true), (below_group, false)] {
                 let mut input = std::vec![0u8; count * len];
                 for (i, b) in input.iter_mut().enumerate() {
                     *b = (i.wrapping_mul(17) ^ 0x33).to_le_bytes()[0];

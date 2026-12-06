@@ -23,7 +23,7 @@ pub(super) fn hash_counter_groups<const OUT: usize>(
     let mut done = 0usize;
 
     if matches!(platform, Platform::SME2 { .. }) {
-        let lanes = if blen_u8 <= 16 { 19 } else { 18 };
+        let lanes = if blen_u8 <= 16 { 16 } else { 18 };
         let groups = out.len() / lanes;
         if groups != 0 {
             let turn = crate::platform::Sme2Turn::take(platform, true);

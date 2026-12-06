@@ -204,20 +204,18 @@ fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
     let mut done = 0usize;
 
     #[cfg(target_arch = "aarch64")]
-    let lanes = if N == 16 { 19 } else { 16 };
-    #[cfg(target_arch = "aarch64")]
-    let _turn = crate::platform::Sme2Turn::take(platform, out.len() >= lanes);
+    let _turn = crate::platform::Sme2Turn::take(platform, out.len() >= 16);
     #[cfg(target_arch = "aarch64")]
     let platform = _turn.platform();
 
     #[cfg(target_arch = "aarch64")]
     if matches!(platform, Platform::SME2 { .. }) {
-        let groups = out.len() / lanes;
+        let groups = out.len() / 16;
         if groups > 0 {
             let kernel = sme2_pairs_kernel::<N>();
             // Sound: `Platform::SME2` verified SME2 support and `_turn` holds
-            // the SME2 turn; `children` holds at least `2 * lanes * groups`
-            // `N`-byte items and `out` holds at least `lanes * groups` `N`-byte
+            // the SME2 turn; `children` holds at least `32 * groups`
+            // `N`-byte items and `out` holds at least `16 * groups` `N`-byte
             // slots. The kernel verifies SVL == 16 via `rdsvl` before touching
             // ZA/streaming state and writes `out` only when returning 16.
             let svl = unsafe {
@@ -232,7 +230,7 @@ fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
             };
             if svl == 16 {
                 crate::ran_kernel(kernel as *const ());
-                done += groups * lanes;
+                done += groups * 16;
             }
         }
     }
@@ -863,12 +861,8 @@ mod tests {
             #[cfg(target_arch = "arm")]
             Platform::CortexM { .. } => return,
         };
-        #[cfg(target_arch = "aarch64")]
-        let group_len16 = if matches!(platform, Platform::SME2 { .. }) { 19 } else { group_len };
-        #[cfg(not(target_arch = "aarch64"))]
-        let group_len16 = group_len;
-        let children16 = std::vec![[0x3cu8; 16]; 2 * group_len16];
-        let mut out16 = std::vec![[0u8; 16]; group_len16];
+        let children16 = std::vec![[0x3cu8; 16]; 2 * group_len];
+        let mut out16 = std::vec![[0u8; 16]; group_len];
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
         hash_pairs_16_trunc16_on(&prefix, 17, &children16, &crate::IV, 0, &mut out16, platform);
         let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
