@@ -1514,48 +1514,6 @@ impl TreeHasher {
         crate::many::hash_many_xof48_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
     }
 
-    /// Fold `48` 16-byte Winternitz chain endpoints into one 16-byte WOTS public key
-    /// (`48 -> 24 -> 12 -> 6 -> 3 -> 2 -> 1`, single odd promotion at `h = 4`) via a single
-    /// fused on-core NEON+scalar kernel on AArch64 (or batched SIMD elsewhere).
-    pub fn hash_wots_otk48_trunc16(&self, endpoints: &[[u8; 16]; 48], prefix: &[u8; 12]) -> [u8; 16] {
-        crate::ffi_pairs::hash_wots_otk48_trunc16_on(endpoints, prefix, self.domain.key(), self.domain.flags(), self.platform())
-    }
-
-    /// Fold `48` 16-byte Winternitz chain endpoints via 3-ary 64-byte single-block nodes
-    /// (`48 -> 16 -> 6 -> 2 -> 1`, 24 compressions exact, zero XOF) via fused AVX-512 / NEON p11.
-    pub fn hash_wots_otk48_3ary_trunc16(&self, endpoints: &[[u8; 16]; 48], prefix: &[u8; 12]) -> [u8; 16] {
-        crate::ffi_pairs::hash_wots_otk48_3ary_trunc16_on(endpoints, prefix, self.domain.key(), self.domain.flags(), self.platform())
-    }
-
-    /// Fold `16` 16-byte FORS tree roots via 3-ary 64-byte single-block nodes
-    /// (`16 -> 6 -> 2 -> 1`, 8 compressions exact, zero XOF) via fused AVX-512 / NEON p11.
-    pub fn hash_hcommit16_3ary_trunc16(&self, roots: &[[u8; 16]; 16], prefix: &[u8; 12]) -> [u8; 16] {
-        crate::ffi_pairs::hash_hcommit16_3ary_trunc16_on(roots, prefix, self.domain.key(), self.domain.flags(), self.platform())
-    }
-
-    /// Verify 16 level-major (`SoA`) FORS trees of height `a = 10` (`11 * 256 = 2,816 B`)
-    /// via a single fused SME2 session on Apple Silicon (or batched 16-lane SIMD elsewhere),
-    /// writing the 16 16-byte tree roots into `out_roots`.
-    pub fn hash_fors_soa_16x10_trunc16(
-        &self,
-        fors_soa: &[u8; 2_816],
-        leaf_pfx: &[u8; 12],
-        node_pfx: &[u8; 12],
-        indices: &[u16; 16],
-        out_roots: &mut [[u8; 16]; 16],
-    ) {
-        crate::ffi_pairs::hash_fors_soa_16x10_trunc16_on(
-            fors_soa,
-            leaf_pfx,
-            node_pfx,
-            indices,
-            self.domain.key(),
-            self.domain.flags(),
-            out_roots,
-            self.platform(),
-        );
-    }
-
     /// Fold `out.len()` adjacent 16-byte child pairs into 16-byte parent
     /// digests in this `TreeHasher`'s mode. See [`hash_pairs_16_trunc16`].
     ///
