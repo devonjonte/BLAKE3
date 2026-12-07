@@ -197,7 +197,7 @@ fn x86_packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
 ) {
     const { assert!(N == 0 || N == 16 || N == 32 || N == 64, "tweak messages are 0, 16, 32, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
-    const { assert!(W == 8 || W == 16, "x86 packed tweak tail width is 8 or 16") };
+    const { assert!(W == 8 || W == 16 || W == 32, "x86 packed tweak tail width is 8, 16, or 32") };
     assert!((X86_PACKED_PAD_MIN..W).contains(&outputs.len()), "x86 tweak tail count must be in {X86_PACKED_PAD_MIN}..{W}");
     assert_eq!(counters.len(), outputs.len(), "x86 tweak tail counters size mismatch");
     assert_eq!(input.len(), outputs.len() * N, "x86 tweak tail input size mismatch");
@@ -209,7 +209,7 @@ fn x86_packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
     pad_ctrs[..counters.len()].copy_from_slice(counters);
     let mut pad_out = [[0u8; OUT]; W];
     crate::ran_kernel(kernel as *const ());
-    // Sound: caller verified AVX-512 (W == 16) or AVX2 (W == 8), `kernel`
+    // Sound: caller verified AVX-512 (W in {16, 32}) or AVX2 (W == 8), `kernel`
     // matches `(N, W)`, `pad_in` holds `W * N` initialized readable bytes,
     // `pad_ctrs` holds `W` initialized `u64` counters, and `pad_out` holds `W`
     // writable `OUT`-byte slots (matching mode bits in `root_flags`).
@@ -708,21 +708,31 @@ fn hash_packed_tweak_groups_x86<const OUT: usize>(
             done += groups32 * 32;
         }
         let rem = outputs.len() - done;
-        if wide && done > 0 && rem >= 17 {
+        if wide && rem >= 17 {
             let kernel = avx512_packed_tweak_x32_kernel(len);
-            let tail_start = outputs.len() - 32;
-            crate::ran_kernel(kernel as *const ());
-            // Sound: `done > 0` guarantees `outputs.len() >= 32`; recomputing
-            // overlapping trailing lanes writes identical bytes in place.
-            unsafe {
-                kernel(
-                    input[tail_start * len..].as_ptr(),
-                    1,
-                    key.as_ptr(),
-                    root_flags,
-                    outputs[tail_start..].as_mut_ptr().cast(),
-                    counters[tail_start..].as_ptr(),
-                );
+            if done > 0 {
+                let tail_start = outputs.len() - 32;
+                crate::ran_kernel(kernel as *const ());
+                // Sound: `done > 0` guarantees `outputs.len() >= 32`; recomputing
+                // overlapping trailing lanes writes identical bytes in place.
+                unsafe {
+                    kernel(
+                        input[tail_start * len..].as_ptr(),
+                        1,
+                        key.as_ptr(),
+                        root_flags,
+                        outputs[tail_start..].as_mut_ptr().cast(),
+                        counters[tail_start..].as_ptr(),
+                    );
+                }
+            } else {
+                match len {
+                    0 => x86_packed_tweak_tail::<0, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
+                    16 => x86_packed_tweak_tail::<16, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
+                    32 => x86_packed_tweak_tail::<32, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
+                    64 => x86_packed_tweak_tail::<64, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
+                    _ => unreachable!("asserted len in {{0, 16, 32, 64}}"),
+                }
             }
             done += rem;
         }
