@@ -162,6 +162,17 @@ pub(crate) fn hash_chains_32_trunc16_on(init: &[[u8; 32]], steps: u32, key: &CVW
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     let done = arch::hash_chain_groups(init, steps, key, root_flags_u32(flags), out, platform);
+    #[cfg(target_arch = "riscv64")]
+    let done = if matches!(platform, Platform::RiscvZve32x | Platform::RiscvZvkb) {
+        if let Some(nz_steps) = core::num::NonZeroU32::new(steps) {
+            // Sound: `Platform::RiscvZve32x`/`RiscvZvkb` verified RVV (+Zvkb) and VLEN >= 128.
+            unsafe { crate::riscv::hash_chains_fixed_rvv(init, nz_steps, key, flags + ROOT_BLOCK_FLAGS, out, matches!(platform, Platform::RiscvZvkb)) }
+        } else {
+            0
+        }
+    } else {
+        0
+    };
     #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
     let done = if matches!(platform, Platform::CortexM) {
         if let Some(nz_steps) = core::num::NonZeroU32::new(steps) {
@@ -172,7 +183,7 @@ pub(crate) fn hash_chains_32_trunc16_on(init: &[[u8; 32]], steps: u32, key: &CVW
     } else {
         0
     };
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", all(target_arch = "arm", blake3_cortex_m_mve))))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64", all(target_arch = "arm", blake3_cortex_m_mve))))]
     let done = 0;
 
     for (src, dst) in init[done..].iter().zip(out[done..].iter_mut()) {
@@ -190,6 +201,12 @@ pub(crate) fn hash_chains_varlen_32_trunc16_on(init: &[[u8; 32]], steps: &[u32],
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
+        #[cfg(target_arch = "riscv64")]
+        if matches!(platform, Platform::RiscvZve32x | Platform::RiscvZvkb) {
+            // Sound: `Platform::RiscvZve32x`/`RiscvZvkb` verified RVV (+Zvkb) and VLEN >= 128.
+            unsafe { crate::riscv::hash_chains_varlen_rvv(init, steps, key, flags + ROOT_BLOCK_FLAGS, out, matches!(platform, Platform::RiscvZvkb)) };
+            return;
+        }
         #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
         if matches!(platform, Platform::CortexM) {
             crate::cortex_m::hash_chains_varlen_mve(init, steps, key, flags + ROOT_BLOCK_FLAGS, out);
@@ -364,6 +381,18 @@ mod tests {
                 platforms.push(p);
             }
             if let Some(p) = Platform::neon() {
+                platforms.push(p);
+            }
+        }
+        #[cfg(target_arch = "riscv64")]
+        {
+            if let Some(p) = Platform::riscv_zvkb() {
+                platforms.push(p);
+            }
+            if let Some(p) = Platform::riscv_zve32x() {
+                platforms.push(p);
+            }
+            if let Some(p) = Platform::riscv() {
                 platforms.push(p);
             }
         }

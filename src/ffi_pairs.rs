@@ -611,7 +611,7 @@ mod tests {
             #[cfg(target_arch = "x86_64")]
             Platform::SSE41 { .. } => return,
             #[cfg(target_arch = "riscv64")]
-            Platform::RISCV { .. } => return,
+            Platform::RISCV | Platform::RiscvZve32x | Platform::RiscvZvkb => return,
             #[cfg(target_arch = "arm")]
             Platform::CortexM { .. } => return,
         };

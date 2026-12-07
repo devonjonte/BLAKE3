@@ -699,7 +699,7 @@ mod tests {
             #[cfg(target_arch = "x86_64")]
             Platform::SSE41 { .. } => return, // (riscv64 arm follows; kept adjacent so the diff hunk stays anchored)
             #[cfg(target_arch = "riscv64")]
-            Platform::RISCV { .. } => return, // Tier 2 scalar: no counter kernel dispatch
+            Platform::RISCV | Platform::RiscvZve32x | Platform::RiscvZvkb => return, // Tier 2: no counter kernel dispatch
             #[cfg(target_arch = "arm")]
             Platform::CortexM { .. } => return, // Tier 2 scalar: no counter kernel dispatch
         };
