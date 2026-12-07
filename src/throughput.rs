@@ -1144,6 +1144,34 @@ impl TreeHasher {
         crate::ffi_packed::compress_chains_16_on(init, base_counters, steps, self.domain.key(), self.domain.flags(), out, self.platform());
     }
 
+    /// Evaluate `init.len()` independent 16-byte iterated single-block
+    /// compressions in this `TreeHasher`'s mode where lane `i` begins at 64-bit
+    /// counter `start_counter.wrapping_add((i as u64) * u64::from(lane_stride))`
+    /// and advances its counter by `1` on each step, writing its final 16-byte
+    /// digest to `out[i]`.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `init.len() != out.len()`.
+    pub fn compress_chains_16_strided_trunc16(
+        &self,
+        init: &[[u8; 16]],
+        start_counter: u64,
+        lane_stride: u32,
+        steps: u32,
+        out: &mut [[u8; 16]],
+    ) {
+        crate::ffi_packed::compress_chains_16_strided_on(
+            init,
+            start_counter,
+            lane_stride,
+            steps,
+            self.domain.key(),
+            self.domain.flags(),
+            out,
+            self.platform(),
+        );
+    }
+
     /// Find the smallest offset `i < count` where compressing single-block
     /// `input` (`0..=64` bytes) at 64-bit counter
     /// `start_counter.wrapping_add(i as u64)` produces output words `(w0, w1)`

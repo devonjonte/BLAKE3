@@ -332,9 +332,11 @@ fn compress4_short_mve_at(msg4: &[[u32; 4]; 16], block_len: u32, counters: [u64;
     for w in 0..8 {
         cv4[w] = [key[w]; 4];
     }
+    let lo = |c: u64| u32::try_from(c & u64::from(u32::MAX)).expect("masked to u32");
+    let hi = |c: u64| u32::try_from(c >> 32).expect("shifted to u32");
     let meta4 = [
-        [counters[0] as u32, counters[1] as u32, counters[2] as u32, counters[3] as u32],
-        [(counters[0] >> 32) as u32, (counters[1] >> 32) as u32, (counters[2] >> 32) as u32, (counters[3] >> 32) as u32],
+        [lo(counters[0]), lo(counters[1]), lo(counters[2]), lo(counters[3])],
+        [hi(counters[0]), hi(counters[1]), hi(counters[2]), hi(counters[3])],
         [block_len; 4],
         [u32::from(root_flags); 4],
     ];

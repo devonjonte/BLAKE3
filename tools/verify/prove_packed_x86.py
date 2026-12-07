@@ -298,11 +298,13 @@ def prove_tweak_find32(so, name, lanes, groups, hit_group):
                     raise Unproved(f"{name} g={g}: AVX2 lane {i} cmp != spec")
                 if not (lane_val.arg(1).eq(BitVecVal(0xFFFFFFFF, 32)) and lane_val.arg(2).eq(BitVecVal(0, 32))):
                     raise Unproved(f"{name} g={g}: AVX2 lane {i} pcmpeqd values wrong")
+            sf = [BitVec(f"sf{j}", 1) for j in range(8)]
+            sub = [(Extract(31, 31, m.v[0][i]), sf[i]) for i in range(8)]
             want_m = simplify(Concat(*reversed([Extract(31, 31, m.v[0][i]) for i in range(8)])))
             if not simplify(got_rax).eq(want_m):
                 raise Unproved(f"{name} g={g}: eax != vmovmskps")
-            expected_cond = got_rax != BitVecVal(0, lanes)
-            if not aarch64.unsatisfiable([], c != expected_cond):
+            want_sf = Concat(*reversed(sf))
+            if not aarch64.unsatisfiable([], substitute(c, *sub) != (want_sf != BitVecVal(0, 8))):
                 raise Unproved(f"{name} g={g}: branch condition != (hit_mask != 0)")
         if hit_group is not None and g == hit_group:
             m.x["rax"] = fresh_mask
@@ -324,12 +326,121 @@ def prove_tweak_find32(so, name, lanes, groups, hit_group):
     return m.steps
 
 
+def prove_tweak_chain16_strided(so, name, lanes, groups, steps):
+    n = lanes * groups
+    raw = byte_symbols("in_", max(n * 16, 1))
+    key = byte_symbols("key", 32)
+    regions = {
+        "input": Region("input", max(n * 16, 1), False, lambda o: raw[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", max(16 * n, 1), True, None),
+    }
+    flags = BitVec("flags", 8)
+    stride = BitVec("stride", 32)
+    base_lo = BitVec("base_lo", 32)
+    t_hi = BitVec("t_hi", 32)
+    args = [
+        Ptr("input", 0),
+        BitVecVal(groups, 64),
+        Ptr("key", 0),
+        Concat(stride, BitVecVal(steps, 24), flags),
+        Ptr("out", 0),
+        Concat(t_hi, base_lo),
+    ]
+    s = prove_x86.Setup(so, name, regions, args)
+    m = s.run()
+
+    out = m.regions["out"]
+    if groups == 0 or steps == 0:
+        if out.bytes:
+            raise Unproved(f"{name}: g={groups} st={steps} wrote output bytes")
+        return m.steps
+    if any(i not in out.bytes for i in range(16 * n)):
+        raise Unproved(f"{name}: output not wholly written")
+
+    key_words = [simplify(w) for w in spec.words(key)]
+    zero32 = BitVecVal(0, 32)
+    bl = BitVecVal(16, 32)
+    f32 = ZeroExt(24, flags)
+    sh = 5 if lanes == 32 else (4 if lanes == 16 else 3)
+
+    for lane in range(n):
+        state = spec.words(raw[16 * lane:16 * (lane + 1)])
+        g_idx = lane // lanes
+        i_idx = lane % lanes
+        lane_lo = base_lo
+        for _ in range(i_idx):
+            lane_lo = lane_lo + stride
+        for _ in range(g_idx):
+            lane_lo = lane_lo + (stride << sh)
+        if not aarch64.unsatisfiable([], lane_lo != base_lo + BitVecVal(lane, 32) * stride):
+            raise Unproved(f"{name}: strided lane_lo != base_lo + {lane}*stride")
+        for st in range(steps):
+            ctr = Concat(t_hi, lane_lo + BitVecVal(st, 32))
+            msg = list(state) + [zero32] * 12
+            state = spec.compress(key_words, msg, ctr, bl, f32)[:4]
+        got = spec.words([out.bytes[16 * lane + j] for j in range(16)])
+        for wi in range(4):
+            if not same(got[wi], state[wi]):
+                raise Unproved(f"{name} g={groups} st={steps}: lane {lane} word {wi} differs!")
+    return m.steps
+
+
+def prove_tweak_range16(so, name, lanes, groups, trunc16=False):
+    n = lanes * groups
+    out_stride = 16 if trunc16 else 32
+    out_words = 4 if trunc16 else 8
+    raw_in = byte_symbols("in_", 16)
+    key = byte_symbols("key", 32)
+    regions = {
+        "in16": Region("in16", 16, False, lambda o: raw_in[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", max(out_stride * n, 1), True, None),
+    }
+    base_lo = BitVec("base_lo", 32)
+    t_hi = BitVec("t_hi", 32)
+    flags = BitVec("flags", 8)
+    args = [
+        Ptr("in16", 0),
+        Concat(t_hi, base_lo),
+        BitVecVal(groups, 64),
+        Ptr("key", 0),
+        ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64),
+        Ptr("out", 0),
+    ]
+    s = prove_x86.Setup(so, name, regions, args)
+    m = s.run()
+
+    out = m.regions["out"]
+    if groups == 0:
+        if out.bytes:
+            raise Unproved(f"{name}: groups=0 wrote output bytes")
+        return m.steps
+    if any(i not in out.bytes for i in range(out_stride * n)):
+        raise Unproved(f"{name}: output not wholly written")
+
+    key_words = [simplify(w) for w in spec.words(key)]
+    msg = [simplify(w) for w in spec.words(raw_in)] + [BitVecVal(0, 32)] * 12
+    bl = BitVecVal(16, 32)
+    f32 = ZeroExt(24, flags)
+
+    for lane in range(n):
+        ctr = Concat(t_hi, base_lo + BitVecVal(lane, 32))
+        want = spec.compress(key_words, msg, ctr, bl, f32)[:out_words]
+        got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
+        for wi in range(out_words):
+            if not same(got[wi], want[wi]):
+                raise Unproved(f"{name} (trunc16={trunc16}): lane {lane} word {wi} differs!")
+    return m.steps
+
+
 def main():
     t0 = time.monotonic()
     so = assemble_so()
     only_new = "--new-only" in sys.argv
+    r2_only = "--r2-only" in sys.argv
     cases = 0
-    if not only_new:
+    if not only_new and not r2_only:
         specs = [
             ("blake3_servil_avx512_packed", 32, "_x32", (16, 32, 48, 64), False),
             ("blake3_servil_avx512_packed", 16, "", (16, 32, 48, 64), False),
@@ -348,40 +459,62 @@ def main():
                         cases += 1
                         mode = "t16" if trunc16 else "f32"
                         print(
-                            f"PROVED {name:38s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
+                            f"PROVED {name:42s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
                             f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
                         )
+    if not r2_only:
+        for name, lpg in (
+            ("blake3_servil_avx512_tweak_chain16_x32", 32),
+            ("blake3_servil_avx512_tweak_chain16", 16),
+            ("blake3_servil_avx2_tweak_chain16", 8),
+        ):
+            for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
+                tk = time.monotonic()
+                steps = prove_tweak_chain16(so, name, lpg, groups, st)
+                cases += 1
+                print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+        for name, lpg in (
+            ("blake3_servil_avx512_tweak_range0_x32", 32),
+            ("blake3_servil_avx512_tweak_range0", 16),
+            ("blake3_servil_avx2_tweak_range0", 8),
+        ):
+            for trunc16 in (False, True):
+                for groups in (0, 1, 2):
+                    tk = time.monotonic()
+                    steps = prove_tweak_range0(so, name, lpg, groups, trunc16=trunc16)
+                    cases += 1
+                    print(f"PROVED {name:42s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+        for name, lpg in (
+            ("blake3_servil_avx512_tweak_find32_x32", 32),
+            ("blake3_servil_avx512_tweak_find32", 16),
+            ("blake3_servil_avx2_tweak_find32", 8),
+        ):
+            for groups, hg in ((0, None), (2, None), (2, 0), (2, 1)):
+                tk = time.monotonic()
+                steps = prove_tweak_find32(so, name, lpg, groups, hg)
+                cases += 1
+                print(f"PROVED {name:42s} g={groups} hit={str(hg):4s} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
     for name, lpg in (
-        ("blake3_servil_avx512_tweak_chain16_x32", 32),
-        ("blake3_servil_avx512_tweak_chain16", 16),
-        ("blake3_servil_avx2_tweak_chain16", 8),
+        ("blake3_servil_avx512_tweak_chain16_strided_x32", 32),
+        ("blake3_servil_avx512_tweak_chain16_strided", 16),
+        ("blake3_servil_avx2_tweak_chain16_strided", 8),
     ):
         for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
             tk = time.monotonic()
-            steps = prove_tweak_chain16(so, name, lpg, groups, st)
+            steps = prove_tweak_chain16_strided(so, name, lpg, groups, st)
             cases += 1
-            print(f"PROVED {name:38s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+            print(f"PROVED {name:48s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
     for name, lpg in (
-        ("blake3_servil_avx512_tweak_range0_x32", 32),
-        ("blake3_servil_avx512_tweak_range0", 16),
-        ("blake3_servil_avx2_tweak_range0", 8),
+        ("blake3_servil_avx512_tweak_range16_x32", 32),
+        ("blake3_servil_avx512_tweak_range16", 16),
+        ("blake3_servil_avx2_tweak_range16", 8),
     ):
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
-                steps = prove_tweak_range0(so, name, lpg, groups, trunc16=trunc16)
+                steps = prove_tweak_range16(so, name, lpg, groups, trunc16=trunc16)
                 cases += 1
-                print(f"PROVED {name:38s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
-    for name, lpg in (
-        ("blake3_servil_avx512_tweak_find32_x32", 32),
-        ("blake3_servil_avx512_tweak_find32", 16),
-        ("blake3_servil_avx2_tweak_find32", 8),
-    ):
-        for groups, hg in ((0, None), (2, None), (2, 0), (2, 1)):
-            tk = time.monotonic()
-            steps = prove_tweak_find32(so, name, lpg, groups, hg)
-            cases += 1
-            print(f"PROVED {name:38s} g={groups} hit={str(hg):4s} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+                print(f"PROVED {name:48s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
     print(f"prove_packed_x86: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
     sys.stdout.flush()
     os._exit(0)
