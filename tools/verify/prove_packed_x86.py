@@ -19,7 +19,7 @@ import prove_x86
 import x86
 from aarch64 import Ptr, Region, Unproved
 from prove_hybrid import byte_symbols, same
-from z3 import BitVec, BitVecVal, ZeroExt, simplify
+from z3 import BitVec, BitVecVal, Concat, ZeroExt, simplify
 
 
 def assemble_so():
@@ -30,17 +30,20 @@ def assemble_so():
     return x86.link(obj)
 
 
-def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
+def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False, tweak=False):
     n = lanes_per_group * groups
     out_stride = 16 if trunc16 else 32
     out_words = 4 if trunc16 else 8
     raw = byte_symbols("in_", max(n * nbytes, 1))
     key = byte_symbols("key", 32)
     regions = {
-        "input": Region("input", max(n * nbytes, 1), False, lambda o: raw[o]),
+        "input": Region("input", n * nbytes if nbytes == 0 else max(n * nbytes, 1), False, lambda o: raw[o]),
         "key": Region("key", 32, False, lambda o: key[o]),
         "out": Region("out", max(out_stride * n, 1), True, None),
     }
+    ctr_raw = byte_symbols("ctr_", max(8 * n, 1)) if tweak else None
+    if tweak:
+        regions["counters"] = Region("counters", max(8 * n, 1), False, lambda o: ctr_raw[o])
     flags = BitVec("flags", 8)
     flags_arg = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
     args = [
@@ -50,6 +53,8 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
         flags_arg,
         Ptr("out", 0),
     ]
+    if tweak:
+        args.append(Ptr("counters", 0))
     s = prove_x86.Setup(so, name, regions, args)
     m = s.run()
 
@@ -69,8 +74,9 @@ def prove_kernel(so, name, lanes_per_group, nbytes, groups, trunc16=False):
     f32 = ZeroExt(24, flags)
 
     for lane in range(n):
-        padded = raw[lane * nbytes:(lane + 1) * nbytes] + [zero] * (64 - nbytes)
-        want = spec.compress(key_words, spec.words(padded), ctr0, bl, f32)[:out_words]
+        padded = (raw[lane * nbytes:(lane + 1) * nbytes] if nbytes else []) + [zero] * (64 - nbytes)
+        ctr = Concat(*reversed(ctr_raw[8 * lane:8 * (lane + 1)])) if tweak else ctr0
+        want = spec.compress(key_words, spec.words(padded), ctr, bl, f32)[:out_words]
         got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
@@ -82,22 +88,25 @@ def main():
     t0 = time.monotonic()
     so = assemble_so()
     specs = [
-        ("blake3_servil_avx512_packed", 32, "_x32", (16, 32, 48, 64)),
-        ("blake3_servil_avx512_packed", 16, "", (16, 32, 48, 64)),
-        ("blake3_servil_avx2_packed", 8, "", (16, 32, 48)),
+        ("blake3_servil_avx512_packed", 32, "_x32", (16, 32, 48, 64), False),
+        ("blake3_servil_avx512_packed", 16, "", (16, 32, 48, 64), False),
+        ("blake3_servil_avx2_packed", 8, "", (16, 32, 48), False),
+        ("blake3_servil_avx512_packed_tweak", 32, "_x32", (0, 16, 32, 64), True),
+        ("blake3_servil_avx512_packed_tweak", 16, "", (0, 16, 32, 64), True),
+        ("blake3_servil_avx2_packed_tweak", 8, "", (0, 16, 32, 64), True),
     ]
     cases = 0
-    for prefix, lpg, suffix, widths in specs:
+    for prefix, lpg, suffix, widths, tweak in specs:
         for nbytes in widths:
             name = f"{prefix}{nbytes}{suffix}"
             for trunc16 in (False, True):
                 for groups in (0, 1, 2):
                     tk = time.monotonic()
-                    steps = prove_kernel(so, name, lpg, nbytes, groups, trunc16=trunc16)
+                    steps = prove_kernel(so, name, lpg, nbytes, groups, trunc16=trunc16, tweak=tweak)
                     cases += 1
                     mode = "t16" if trunc16 else "f32"
                     print(
-                        f"PROVED {name:30s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
+                        f"PROVED {name:36s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
                         f"{steps:4d} steps) in {time.monotonic() - tk:.2f}s"
                     )
     print(f"prove_packed_x86: all {cases} cases proved in {time.monotonic() - t0:.2f}s")

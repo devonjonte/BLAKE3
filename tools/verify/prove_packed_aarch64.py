@@ -19,7 +19,7 @@ import aarch64
 import lean_spec as spec
 from aarch64 import Ptr, Region, Unproved
 from prove_hybrid import Setup, byte_symbols, same
-from z3 import BitVec, BitVecVal, ZeroExt, simplify
+from z3 import BitVec, BitVecVal, Concat, ZeroExt, simplify
 
 CLANG = next(c for c in ("clang-19", "clang-18", "clang-17", "clang") if shutil.which(c))
 
@@ -36,17 +36,20 @@ def assemble(src_name, march=None):
     return obj
 
 
-def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False):
+def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False, tweak=False):
     n = 16 * groups
     out_stride = 16 if trunc16 else 32
     out_words = 4 if trunc16 else 8
     raw = byte_symbols("in_", max(n * nbytes, 1))
     key = byte_symbols("key", 32)
     regions = {
-        "input": Region("input", max(n * nbytes, 1), False, lambda o: raw[o]),
+        "input": Region("input", n * nbytes if nbytes == 0 else max(n * nbytes, 1), False, lambda o: raw[o]),
         "key": Region("key", 32, False, lambda o: key[o]),
         "out": Region("out", max(out_stride * n, 1), True, None),
     }
+    ctr_raw = byte_symbols("ctr_", max(8 * n, 1)) if tweak else None
+    if tweak:
+        regions["counters"] = Region("counters", max(8 * n, 1), False, lambda o: ctr_raw[o])
     real = aarch64.disassemble
     aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
     try:
@@ -61,6 +64,8 @@ def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False):
     m.x[2] = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
     m.x[3] = Ptr("out", 0)
     m.x[4] = BitVecVal(groups, 64)
+    if tweak:
+        m.x[5] = Ptr("counters", 0)
     s.run_and_check_abi()
 
     if not same(m.x[0], BitVecVal(16, 64)):
@@ -84,8 +89,9 @@ def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False):
     f32 = ZeroExt(24, flags)
 
     for lane in range(n):
-        padded = raw[lane * nbytes:(lane + 1) * nbytes] + [zero] * (64 - nbytes)
-        want = spec.compress(key_words, spec.words(padded), ctr0, bl, f32)[:out_words]
+        padded = (raw[lane * nbytes:(lane + 1) * nbytes] if nbytes else []) + [zero] * (64 - nbytes)
+        ctr = Concat(*reversed(ctr_raw[8 * lane:8 * (lane + 1)])) if tweak else ctr0
+        want = spec.compress(key_words, spec.words(padded), ctr, bl, f32)[:out_words]
         got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
@@ -93,17 +99,20 @@ def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False):
     return m.steps
 
 
-def prove_neon_kernel(obj, name, nbytes, groups, trunc16=False):
+def prove_neon_kernel(obj, name, nbytes, groups, trunc16=False, tweak=False):
     n = 11 * groups
     out_stride = 16 if trunc16 else 32
     out_words = 4 if trunc16 else 8
     raw = byte_symbols("in_", max(n * nbytes, 1))
     key = byte_symbols("key", 32)
     regions = {
-        "input": Region("input", max(n * nbytes, 1), False, lambda o: raw[o]),
+        "input": Region("input", n * nbytes if nbytes == 0 else max(n * nbytes, 1), False, lambda o: raw[o]),
         "key": Region("key", 32, False, lambda o: key[o]),
         "out": Region("out", max(out_stride * n, 1), True, None),
     }
+    ctr_raw = byte_symbols("ctr_", max(8 * n, 1)) if tweak else None
+    if tweak:
+        regions["counters"] = Region("counters", max(8 * n, 1), False, lambda o: ctr_raw[o])
     real = aarch64.disassemble
     aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
     try:
@@ -118,6 +127,8 @@ def prove_neon_kernel(obj, name, nbytes, groups, trunc16=False):
     m.x[2] = Ptr("key", 0)
     m.x[3] = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
     m.x[4] = Ptr("out", 0)
+    if tweak:
+        m.x[5] = Ptr("counters", 0)
     s.run_and_check_abi()
 
     out = m.regions["out"]
@@ -136,8 +147,9 @@ def prove_neon_kernel(obj, name, nbytes, groups, trunc16=False):
     f32 = ZeroExt(24, flags)
 
     for lane in range(n):
-        padded = raw[lane * nbytes:(lane + 1) * nbytes] + [zero] * (64 - nbytes)
-        want = spec.compress(key_words, spec.words(padded), ctr0, bl, f32)[:out_words]
+        padded = (raw[lane * nbytes:(lane + 1) * nbytes] if nbytes else []) + [zero] * (64 - nbytes)
+        ctr = Concat(*reversed(ctr_raw[8 * lane:8 * (lane + 1)])) if tweak else ctr0
+        want = spec.compress(key_words, spec.words(padded), ctr, bl, f32)[:out_words]
         got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
@@ -150,30 +162,38 @@ def main():
     sme2_obj = assemble("blake3_packed_sme2_aarch64.S", march="armv9-a+sme2")
     neon_obj = assemble("blake3_packed_neon_aarch64.S")
     cases = 0
-    for nbytes in (16, 32, 48, 64):
-        name = f"blake3_servil_sme2_packed{nbytes}"
-        for trunc16 in (False, True):
-            for groups in (0, 1, 2):
-                tk = time.monotonic()
-                steps = prove_sme2_kernel(sme2_obj, name, nbytes, groups, trunc16=trunc16)
-                cases += 1
-                mode = "t16" if trunc16 else "f32"
-                print(
-                    f"PROVED {name:34s} {mode} groups={groups} ({16 * groups:2d} symbolic lanes, "
-                    f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
-                )
-    for nbytes in (16, 32, 48, 64):
-        name = f"blake3_servil_neon_p11_packed{nbytes}"
-        for trunc16 in (False, True):
-            for groups in (0, 1, 2):
-                tk = time.monotonic()
-                steps = prove_neon_kernel(neon_obj, name, nbytes, groups, trunc16=trunc16)
-                cases += 1
-                mode = "t16" if trunc16 else "f32"
-                print(
-                    f"PROVED {name:34s} {mode} groups={groups} ({11 * groups:2d} symbolic lanes, "
-                    f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
-                )
+    for widths, prefix, tweak in (
+        ((16, 32, 48, 64), "blake3_servil_sme2_packed", False),
+        ((0, 16, 32, 64), "blake3_servil_sme2_packed_tweak", True),
+    ):
+        for nbytes in widths:
+            name = f"{prefix}{nbytes}"
+            for trunc16 in (False, True):
+                for groups in (0, 1, 2):
+                    tk = time.monotonic()
+                    steps = prove_sme2_kernel(sme2_obj, name, nbytes, groups, trunc16=trunc16, tweak=tweak)
+                    cases += 1
+                    mode = "t16" if trunc16 else "f32"
+                    print(
+                        f"PROVED {name:38s} {mode} groups={groups} ({16 * groups:2d} symbolic lanes, "
+                        f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+                    )
+    for widths, prefix, tweak in (
+        ((16, 32, 48, 64), "blake3_servil_neon_p11_packed", False),
+        ((0, 16, 32, 64), "blake3_servil_neon_p11_packed_tweak", True),
+    ):
+        for nbytes in widths:
+            name = f"{prefix}{nbytes}"
+            for trunc16 in (False, True):
+                for groups in (0, 1, 2):
+                    tk = time.monotonic()
+                    steps = prove_neon_kernel(neon_obj, name, nbytes, groups, trunc16=trunc16, tweak=tweak)
+                    cases += 1
+                    mode = "t16" if trunc16 else "f32"
+                    print(
+                        f"PROVED {name:38s} {mode} groups={groups} ({11 * groups:2d} symbolic lanes, "
+                        f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+                    )
     print(f"prove_packed_aarch64: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
     sys.stdout.flush()
     os._exit(0)
