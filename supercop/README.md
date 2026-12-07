@@ -53,6 +53,13 @@ pinned commit.
    ebats-subscribe@list.cr.yp.to), with the tarball's URL at that commit:
 4. After sending, record the date, commit, URL and both tarball hashes here.
 
+   Sent so far:
+   - December 7, 2026, by Zooko to the eBATS list: `blake3-servil-core` 0.16.0 (release commit
+     `54849b46a5357dfb1f61c41038f8ac93fd2ee4a0`), the tarball at
+     `https://raw.githubusercontent.com/servil-software-factory/BLAKE3/dc8ba55f73cfd455bde8df8bc52a370598590a44/supercop/blake3-servil-core-54849b4.tar.gz`,
+     SHA-256 `4819ed7a1e3bed92523549e97a34d6c96299c47dbaf7460284f2ee2e58bdf9ba`,
+     BLAKE3 `e1587d1fac28c5d94d0a2fec04928f77c282f07a6729ef748964d65f81af88e7`.
+
 ```
 To: ebats@list.cr.yp.to
 Subject: BLAKE3: new implementation crypto_hash/blake3/rust_servil
