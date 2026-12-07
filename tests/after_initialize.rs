@@ -107,3 +107,45 @@ fn varlen_chain32_refills_distinct_prefixes_across_phases() {
         }
     }
 }
+
+#[test]
+fn fixed_and_varlen_chain32_across_9lane_hybrid_boundaries() {
+    use blake3_servil_core::throughput;
+    blake3_servil_core::initialize();
+
+    let mut init = [[0u8; 32]; 128];
+    for (i, slot) in init.iter_mut().enumerate() {
+        for b in 0..12 {
+            slot[b] = ((i * 23 + b * 11 + 5) & 0xff) as u8;
+        }
+        let start = if i % 9 == 0 { u32::MAX - 1 } else { (i as u32).wrapping_mul(13) };
+        slot[12..16].copy_from_slice(&start.to_le_bytes());
+        for b in 16..32 {
+            slot[b] = ((i * 37 + b * 7 + 1) & 0xff) as u8;
+        }
+    }
+
+    let ref_chain = |mut slot: [u8; 32], steps: u32| -> [u8; 16] {
+        for _ in 0..steps {
+            let d = blake3::hash(&slot);
+            slot[16..32].copy_from_slice(&d.as_bytes()[..16]);
+            let s = u32::from_le_bytes([slot[12], slot[13], slot[14], slot[15]]).wrapping_add(1);
+            slot[12..16].copy_from_slice(&s.to_le_bytes());
+        }
+        slot[16..32].try_into().unwrap()
+    };
+
+    for &n in &[8usize, 9, 10, 16, 17, 18, 32, 64, 128] {
+        let mut got = vec![[0u8; 16]; n];
+        throughput::hash_chains_32_trunc16(Mode::Plain, &init[..n], 5, &mut got);
+        for i in 0..n {
+            assert_eq!(got[i], ref_chain(init[i], 5), "fixed n={n} lane={i}");
+        }
+
+        let steps: Vec<u32> = (0..n).map(|i| if i % 11 == 0 { 0 } else { ((i * 7) % 13 + 1) as u32 }).collect();
+        throughput::hash_chains_varlen_32_trunc16(Mode::Plain, &init[..n], &steps, &mut got);
+        for i in 0..n {
+            assert_eq!(got[i], ref_chain(init[i], steps[i]), "varlen n={n} lane={i}");
+        }
+    }
+}

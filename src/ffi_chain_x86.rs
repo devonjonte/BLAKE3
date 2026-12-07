@@ -28,11 +28,14 @@ type FixedKernel = unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8
 type VarlenKernel = unsafe extern "C" fn(*const u8, *const u32, *const usize, u64, *const u32, *mut u8);
 
 #[inline]
-const fn fixed_kernels<const IN: usize, const OUT: usize>() -> (FixedKernel, FixedKernel, FixedKernel) {
+const fn fixed_kernels<const IN: usize, const OUT: usize>() -> (FixedKernel, FixedKernel, FixedKernel, FixedKernel) {
     match (IN, OUT) {
-        (32, 16) => {
-            (ffi_x86::blake3_servil_avx512_chain32_x32_trunc16, ffi_x86::blake3_servil_avx512_chain32_trunc16, ffi_x86::blake3_servil_avx2_chain32_trunc16)
-        }
+        (32, 16) => (
+            ffi_x86::blake3_servil_avx512_chain32_x32_trunc16,
+            ffi_x86::blake3_servil_avx512_chain32_trunc16,
+            ffi_x86::blake3_servil_avx2_p9_chain32_trunc16,
+            ffi_x86::blake3_servil_avx2_chain32_trunc16,
+        ),
         _ => panic!("unsupported chain shape"),
     }
 }
@@ -222,7 +225,7 @@ pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
     out: &mut [[u8; OUT]],
     platform: Platform,
 ) -> usize {
-    let (k_avx512_x32, k_avx512, k_avx2) = fixed_kernels::<IN, OUT>();
+    let (k_avx512_x32, k_avx512, k_avx2_p9, k_avx2) = fixed_kernels::<IN, OUT>();
     let mut done = 0usize;
 
     if matches!(platform, Platform::AVX512 { .. }) {
@@ -267,6 +270,23 @@ pub(super) fn hash_chain_groups<const IN: usize, const OUT: usize>(
     }
 
     if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
+        let rem = init.len() - done;
+        // Dispatch 9-lane (8 AVX2 + 1 GPR scalar) hybrid when it reduces the
+        // total SIMD burst count over pure 8-lane AVX2 (or divides evenly by 9),
+        // preserving 0% regression at exact 8-multiples <= 48 (8, 16, 24, 32, 40, 48).
+        let p9_bursts = (rem / 9) + usize::from((rem % 9) >= PAD_SIMD_MIN);
+        if rem >= 9 && (rem.is_multiple_of(9) || p9_bursts < rem.div_ceil(8)) {
+            let groups = rem / 9;
+            crate::ran_kernel(k_avx2_p9 as *const ());
+            // Sound: `Platform::AVX2`/`AVX512` guarantee AVX2; `init[done..]`
+            // holds at least `9 * groups` readable `IN`-byte slots, `key` holds
+            // 8 `u32` words, and `out[done..]` holds at least `9 * groups`
+            // writable `OUT`-byte slots.
+            unsafe {
+                k_avx2_p9(init[done..].as_ptr().cast(), groups as u64, key.as_ptr(), rflags, out[done..].as_mut_ptr().cast(), steps);
+            }
+            done += groups * 9;
+        }
         let rem = init.len() - done;
         let groups = rem / 8;
         if groups != 0 {
@@ -337,6 +357,7 @@ mod ffi_x86 {
             out: *mut u8,
         );
         pub fn blake3_servil_avx2_chain32_trunc16(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
+        pub fn blake3_servil_avx2_p9_chain32_trunc16(init: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, steps: u32);
         pub fn blake3_servil_avx2_chain32_varlen_trunc16(
             init: *const u8,
             steps: *const u32,
