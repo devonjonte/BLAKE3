@@ -1113,6 +1113,26 @@ impl TreeHasher {
         crate::ffi_packed::compress_many_at_on::<N, 16>(inputs, counters, self.domain.key(), self.domain.flags(), out, self.platform());
     }
 
+    /// Compress `inputs.len()` 32-byte single-block messages at consecutive
+    /// 64-bit counters `start_counter.wrapping_add(i as u64)` in this
+    /// `TreeHasher`'s mode.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `inputs.len() != out.len()`.
+    pub fn compress_many_32_sequential(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; OUT_LEN]]) {
+        crate::ffi_packed::compress_many_32_seq_on::<OUT_LEN>(inputs, start_counter, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
+    /// Compress `inputs.len()` 32-byte single-block messages at consecutive
+    /// 64-bit counters `start_counter.wrapping_add(i as u64)` in this
+    /// `TreeHasher`'s mode, writing the first 16 bytes of each digest.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `inputs.len() != out.len()`.
+    pub fn compress_many_32_sequential_trunc16(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 16]]) {
+        crate::ffi_packed::compress_many_32_seq_on::<16>(inputs, start_counter, self.domain.key(), self.domain.flags(), out, self.platform());
+    }
+
     /// Compress one fixed single-block (`0..=64` B) `input` at consecutive
     /// 64-bit counters `start_counter.wrapping_add(i as u64)` for `i in
     /// 0..out.len()` in this `TreeHasher`'s mode.
