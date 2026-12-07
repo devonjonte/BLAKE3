@@ -1172,24 +1172,8 @@ impl TreeHasher {
     ///
     /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
     /// `init.len() != out.len()`.
-    pub fn compress_chains_16_strided_trunc16(
-        &self,
-        init: &[[u8; 16]],
-        start_counter: u64,
-        lane_stride: u32,
-        steps: u32,
-        out: &mut [[u8; 16]],
-    ) {
-        crate::ffi_packed::compress_chains_16_strided_on(
-            init,
-            start_counter,
-            lane_stride,
-            steps,
-            self.domain.key(),
-            self.domain.flags(),
-            out,
-            self.platform(),
-        );
+    pub fn compress_chains_16_strided_trunc16(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; 16]]) {
+        crate::ffi_packed::compress_chains_16_strided_on(init, start_counter, lane_stride, steps, self.domain.key(), self.domain.flags(), out, self.platform());
     }
 
     /// Find the smallest offset `i < count` where compressing single-block
@@ -1200,14 +1184,7 @@ impl TreeHasher {
     ///
     /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
     /// `input.len() > BLOCK_LEN`.
-    pub fn find_counter_range_at(
-        &self,
-        input: &[u8],
-        start_counter: u64,
-        count: u32,
-        word0_mask: u32,
-        word1_mask: u32,
-    ) -> Option<u32> {
+    pub fn find_counter_range_at(&self, input: &[u8], start_counter: u64, count: u32, word0_mask: u32, word1_mask: u32) -> Option<u32> {
         crate::ffi_packed::find_counter_range_at_on(
             input,
             start_counter,

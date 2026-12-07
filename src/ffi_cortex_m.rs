@@ -509,14 +509,7 @@ pub(crate) fn hash_packed_tweak_mve<const OUT: usize>(
 /// MVE quads (+ 3-lane padded tail), keeping all 4 lane states in `msg4[0..4]`
 /// across steps with zero intermediate unpack/repack overhead.
 #[cfg(blake3_cortex_m_mve)]
-pub(crate) fn compress_chains_16_mve(
-    init: &[[u8; 16]],
-    base_counters: &[u64],
-    steps: u32,
-    key: &CVWords,
-    root_flags: u8,
-    out: &mut [[u8; 16]],
-) -> usize {
+pub(crate) fn compress_chains_16_mve(init: &[[u8; 16]], base_counters: &[u64], steps: u32, key: &CVWords, root_flags: u8, out: &mut [[u8; 16]]) -> usize {
     let mut msg4 = [[0u32; 4]; 16];
     let mut done = 0usize;
     if out.len() >= 3 && steps > 0 {
