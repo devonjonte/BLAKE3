@@ -34,27 +34,26 @@ mod asm {
     }
 }
 
-/// Read `IN / 4` little-endian `u32` words from an arbitrarily aligned `init`
-/// slice into `[u32; 10]` without ever triggering an unaligned word load under
+/// Read 8 little-endian `u32` words from an arbitrarily aligned 32-byte `init`
+/// slice into `[u32; 8]` without ever triggering an unaligned word load under
 /// `CCR.UNALIGN_TRP = 1`.
 #[inline]
-fn read_chain_words<const IN: usize>(init: &[u8; IN]) -> [u32; 10] {
-    let mut msg = [0u32; 10];
-    let words = IN / 4;
+fn read_chain_words(init: &[u8; 32]) -> [u32; 8] {
+    let mut msg = [0u32; 8];
     if (init.as_ptr() as usize) & 3 == 0 {
         let src = init.as_ptr().cast::<u32>();
-        // Sound: `init` is 4-byte aligned and holds `IN = 4 * words` initialized bytes.
+        // Sound: `init` is 4-byte aligned and holds 32 initialized bytes (8 `u32` words).
         unsafe {
-            core::ptr::copy_nonoverlapping(src, msg.as_mut_ptr(), words);
+            core::ptr::copy_nonoverlapping(src, msg.as_mut_ptr(), 8);
         }
     } else {
         // Read byte-by-byte via `read_volatile::<u8>` so LLVM cannot coalesce
         // into unaligned `ldr`/`ldm` word loads (which fault under
         // `CCR.UNALIGN_TRP = 1` on `thumbv8m.main-*` targets without `+strict-align`).
         let p = init.as_ptr();
-        for (w, dst) in msg[..words].iter_mut().enumerate() {
+        for (w, dst) in msg.iter_mut().enumerate() {
             let base = w * 4;
-            // Sound: `base + 3 < IN`, so all 4 byte offsets are in-bounds of `init`.
+            // Sound: `base + 3 < 32`, so all 4 byte offsets are in-bounds of `init`.
             let (b0, b1, b2, b3) =
                 unsafe { (p.add(base).read_volatile(), p.add(base + 1).read_volatile(), p.add(base + 2).read_volatile(), p.add(base + 3).read_volatile()) };
             *dst = u32::from_le_bytes([b0, b1, b2, b3]);
@@ -63,26 +62,7 @@ fn read_chain_words<const IN: usize>(init: &[u8; IN]) -> [u32; 10] {
     msg
 }
 
-type CortexMChainKernel = unsafe extern "C" fn(*const u32, *mut u32, u32, u32);
-
-#[inline]
-const fn thumb_chain_kernel<const IN: usize, const OUT: usize>() -> CortexMChainKernel {
-    match (IN, OUT) {
-        (32, 16) => asm::blake3_servil_chain32_trunc16_thumbv8m,
-        _ => panic!("unsupported chain shape"),
-    }
-}
-
-#[cfg(blake3_cortex_m_mve)]
-#[inline]
-const fn mve_chain_kernel<const IN: usize, const OUT: usize>() -> CortexMChainKernel {
-    match (IN, OUT) {
-        (32, 16) => asm::blake3_servil_chain32_trunc16_mve,
-        _ => panic!("unsupported chain shape"),
-    }
-}
-
-/// Advance a single 32-byte (`IN == 32, OUT == 16`) hash chain for
+/// Advance a single 32-byte (`32 B -> 16 B`) hash chain for
 /// `steps >= 1` iterations inside a single Thumb-2 loop (`c/blake3_chain_thumbv8m.S`),
 /// preserving `CCR.UNALIGN_TRP = 1` safety on arbitrarily aligned `init` slices.
 ///
@@ -92,49 +72,45 @@ const fn mve_chain_kernel<const IN: usize, const OUT: usize>() -> CortexMChainKe
 /// iteration and is cross-checked on QEMU up to `steps = 255` with `u32::MAX`
 /// wraparound). Like the x86-64 and AArch64 chain kernels, neither the Rust
 /// wrapper nor the Thumb-2 frame zeroizes stack temporaries on return.
-pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [u8; OUT] {
-    let kernel = const { thumb_chain_kernel::<IN, OUT>() };
+pub(crate) fn hash_chain_one(init: &[u8; 32], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [u8; 16] {
     let mut msg = read_chain_words(init);
-    // Sound: `key` holds 8 readable aligned u32 words, `msg` holds 10 readable/writable
+    // Sound: `key` holds 8 readable aligned u32 words, `msg` holds 8 readable/writable
     // aligned u32 words, and `steps` is `NonZeroU32` (`>= 1`). Kernel ABI and
     // functional correctness are Z3-proved for steps in {1, 2, 3} and cross-checked
     // on QEMU through `steps = 255`.
     unsafe {
-        kernel(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps.get());
+        asm::blake3_servil_chain32_trunc16_thumbv8m(key.as_ptr(), msg.as_mut_ptr(), u32::from(root_flags), steps.get());
     }
-    let mut out = [0u8; OUT];
-    for i in 0..(OUT / 4) {
+    let mut out = [0u8; 16];
+    for i in 0..4 {
         out[4 * i..4 * i + 4].copy_from_slice(&msg[4 + i].to_le_bytes());
     }
     out
 }
 
-/// Advance 4 independent 32-byte (`IN == 32, OUT == 16`) hash chains in
+/// Advance 4 independent 32-byte (`32 B -> 16 B`) hash chains in
 /// parallel using the Z3-proved 4-lane Helium MVE in-loop kernel
 /// (`c/blake3_mve_thumbv8m.S`).
 #[cfg(blake3_cortex_m_mve)]
-fn hash_chains_4_mve<const IN: usize, const OUT: usize>(inits: [&[u8; IN]; 4], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [[u8; OUT]; 4] {
-    let kernel = const { mve_chain_kernel::<IN, OUT>() };
-    let words = IN / 4;
-    let out_words = OUT / 4;
-    let mut msg4 = [[0u32; 4]; 10];
+fn hash_chains_4_mve(inits: [&[u8; 32]; 4], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [[u8; 16]; 4] {
+    let mut msg4 = [[0u32; 4]; 8];
     for (lane, init) in inits.iter().enumerate() {
         let w = read_chain_words(init);
-        for wi in 0..words {
+        for wi in 0..8 {
             msg4[wi][lane] = w[wi];
         }
     }
-    // Sound: `key` holds 8 readable aligned u32 words, `msg4` holds `10 * 4`
-    // aligned readable/writable u32 words (160 B >= 128/144/160 B), and
-    // `steps` is `NonZeroU32` (`>= 1`). All 4-lane MVE kernels are Z3-proved
-    // for `steps in {1, 2, 3}` by `prove_thumb.py` (with loop-body register
-    // independence) and cross-checked on QEMU Cortex-M55 through `steps = 16`.
+    // Sound: `key` holds 8 readable aligned u32 words, `msg4` holds `8 * 4`
+    // aligned readable/writable u32 words (128 B), and `steps` is `NonZeroU32`
+    // (`>= 1`). The 4-lane MVE kernel is Z3-proved for `steps in {1, 2, 3}` by
+    // `prove_thumb.py` (with loop-body register independence) and cross-checked
+    // on QEMU Cortex-M55 through `steps = 16`.
     unsafe {
-        kernel(key.as_ptr(), msg4.as_mut_ptr().cast::<u32>(), u32::from(root_flags), steps.get());
+        asm::blake3_servil_chain32_trunc16_mve(key.as_ptr(), msg4.as_mut_ptr().cast::<u32>(), u32::from(root_flags), steps.get());
     }
-    let mut out = [[0u8; OUT]; 4];
+    let mut out = [[0u8; 16]; 4];
     for lane in 0..4 {
-        for wi in 0..out_words {
+        for wi in 0..4 {
             out[lane][4 * wi..4 * wi + 4].copy_from_slice(&msg4[4 + wi][lane].to_le_bytes());
         }
     }
@@ -145,21 +121,15 @@ fn hash_chains_4_mve<const IN: usize, const OUT: usize>(inits: [&[u8; IN]; 4], s
 /// full 4-lane quads and 3-chain tails run on the 4-lane MVE kernel (`~348`
 /// insns/step/lane), while 1..=2-chain tails stay on the scalar Thumb-2 loop.
 #[cfg(blake3_cortex_m_mve)]
-pub(crate) fn hash_chains_fixed_mve<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
-    steps: NonZeroU32,
-    key: &CVWords,
-    root_flags: u8,
-    out: &mut [[u8; OUT]],
-) -> usize {
+pub(crate) fn hash_chains_fixed_mve(init: &[[u8; 32]], steps: NonZeroU32, key: &CVWords, root_flags: u8, out: &mut [[u8; 16]]) -> usize {
     let mut done = 0usize;
     while init.len() - done >= 4 {
-        let res = hash_chains_4_mve::<IN, OUT>([&init[done], &init[done + 1], &init[done + 2], &init[done + 3]], steps, key, root_flags);
+        let res = hash_chains_4_mve([&init[done], &init[done + 1], &init[done + 2], &init[done + 3]], steps, key, root_flags);
         out[done..done + 4].copy_from_slice(&res);
         done += 4;
     }
     if init.len() - done == 3 {
-        let res = hash_chains_4_mve::<IN, OUT>([&init[done], &init[done + 1], &init[done + 2], &init[done + 2]], steps, key, root_flags);
+        let res = hash_chains_4_mve([&init[done], &init[done + 1], &init[done + 2], &init[done + 2]], steps, key, root_flags);
         out[done..done + 3].copy_from_slice(&res[..3]);
         done += 3;
     }
@@ -172,18 +142,12 @@ pub(crate) fn hash_chains_fixed_mve<const IN: usize, const OUT: usize>(
 /// parallel on the 4-lane MVE kernel and finishes only the small residual
 /// `steps[q[k]] - min_s` on the scalar Thumb-2 chain loop.
 #[cfg(blake3_cortex_m_mve)]
-pub(crate) fn hash_chains_varlen_mve<const IN: usize, const OUT: usize>(
-    init: &[[u8; IN]],
-    steps: &[u32],
-    key: &CVWords,
-    root_flags: u8,
-    out: &mut [[u8; OUT]],
-) {
+pub(crate) fn hash_chains_varlen_mve(init: &[[u8; 32]], steps: &[u32], key: &CVWords, root_flags: u8, out: &mut [[u8; 16]]) {
     const WAVE_CAP: usize = 64;
     let mut wave = [0usize; WAVE_CAP];
     let mut wlen = 0usize;
 
-    let flush = |idxs: &mut [usize], out: &mut [[u8; OUT]]| {
+    let flush = |idxs: &mut [usize], out: &mut [[u8; 16]]| {
         // Insertion sort descending by step count (tiny `<= 64`, zero alloc).
         for i in 1..idxs.len() {
             let cur = idxs[i];
@@ -200,15 +164,15 @@ pub(crate) fn hash_chains_varlen_mve<const IN: usize, const OUT: usize>(
             let q = [idxs[pos], idxs[pos + 1], idxs[pos + 2], idxs[pos + 3]];
             let min_s = steps[q[3]];
             let nz_min = NonZeroU32::new(min_s).expect("wave holds nonzero steps");
-            let mid = hash_chains_4_mve::<IN, OUT>([&init[q[0]], &init[q[1]], &init[q[2]], &init[q[3]]], nz_min, key, root_flags);
+            let mid = hash_chains_4_mve([&init[q[0]], &init[q[1]], &init[q[2]], &init[q[3]]], nz_min, key, root_flags);
             for (lane, &idx) in q.iter().enumerate() {
                 let rem = steps[idx] - min_s;
                 if let Some(nz_rem) = NonZeroU32::new(rem) {
                     let mut next_in = init[idx];
                     let st0 = u32::from_le_bytes([next_in[12], next_in[13], next_in[14], next_in[15]]);
                     next_in[12..16].copy_from_slice(&st0.wrapping_add(min_s).to_le_bytes());
-                    next_in[16..IN].copy_from_slice(&mid[lane]);
-                    out[idx] = hash_chain_one::<IN, OUT>(&next_in, nz_rem, key, root_flags);
+                    next_in[16..32].copy_from_slice(&mid[lane]);
+                    out[idx] = hash_chain_one(&next_in, nz_rem, key, root_flags);
                 } else {
                     out[idx] = mid[lane];
                 }
@@ -217,13 +181,13 @@ pub(crate) fn hash_chains_varlen_mve<const IN: usize, const OUT: usize>(
         }
         for &idx in &idxs[pos..] {
             let nz = NonZeroU32::new(steps[idx]).expect("wave holds nonzero steps");
-            out[idx] = hash_chain_one::<IN, OUT>(&init[idx], nz, key, root_flags);
+            out[idx] = hash_chain_one(&init[idx], nz, key, root_flags);
         }
     };
 
     for (i, &st) in steps.iter().enumerate() {
         if st == 0 {
-            out[i].copy_from_slice(&init[i][16..IN]);
+            out[i].copy_from_slice(&init[i][16..32]);
         } else {
             wave[wlen] = i;
             wlen += 1;

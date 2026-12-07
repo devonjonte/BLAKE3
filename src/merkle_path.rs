@@ -141,38 +141,37 @@ fn use_inplace_climb() -> bool {
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn climb_path_inplace<const N: usize>(
+fn climb_path_inplace(
     prefix: &[u8; 12],
     start_h: u8,
     leaf_index: u64,
-    leaf: &[u8; N],
-    siblings: &[[u8; N]],
+    leaf: &[u8; 16],
+    siblings: &[[u8; 16]],
     key: &CVWords,
     flags: u8,
     platform: Platform,
-) -> [u8; N] {
+) -> [u8; 16] {
     match platform {
         // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verify AVX-512F and AVX-512VL.
-        Platform::AVX512 => unsafe { x86_simd::climb_path_avx512vl::<N>(prefix, start_h, leaf_index, leaf, siblings, key, flags) },
+        Platform::AVX512 => unsafe { x86_simd::climb_path_avx512vl(prefix, start_h, leaf_index, leaf, siblings, key, flags) },
         // Sound: `Platform::SSE41` and `Platform::AVX2` are constructed only after CPUID verifies SSSE3 + SSE4.1.
-        Platform::AVX2 | Platform::SSE41 => unsafe { x86_simd::climb_path_sse41::<N>(prefix, start_h, leaf_index, leaf, siblings, key, flags) },
+        Platform::AVX2 | Platform::SSE41 => unsafe { x86_simd::climb_path_sse41(prefix, start_h, leaf_index, leaf, siblings, key, flags) },
     }
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn climb_path_inplace<const N: usize>(
+fn climb_path_inplace(
     prefix: &[u8; 12],
     start_h: u8,
     leaf_index: u64,
-    leaf: &[u8; N],
-    siblings: &[[u8; N]],
+    leaf: &[u8; 16],
+    siblings: &[[u8; 16]],
     key: &CVWords,
     flags: u8,
     platform: Platform,
-) -> [u8; N] {
-    const { assert!(N == 16) };
+) -> [u8; 16] {
     if siblings.is_empty() {
         return *leaf;
     }
@@ -207,7 +206,7 @@ fn climb_path_inplace<const N: usize>(
         cur = [cv[0], cv[1], cv[2], cv[3]];
         cur_h = cur_h.wrapping_add(1);
     }
-    let mut out = [0u8; N];
+    let mut out = [0u8; 16];
     for (i, &w) in cur.iter().enumerate() {
         out[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
     }
@@ -411,16 +410,15 @@ mod x86_simd {
 
     #[inline(never)]
     #[target_feature(enable = "avx512f,avx512vl")]
-    pub(super) fn climb_path_avx512vl<const N: usize>(
+    pub(super) fn climb_path_avx512vl(
         prefix: &[u8; 12],
         start_h: u8,
         leaf_index: u64,
-        leaf: &[u8; N],
-        siblings: &[[u8; N]],
+        leaf: &[u8; 16],
+        siblings: &[[u8; 16]],
         key: &CVWords,
         flags: u8,
-    ) -> [u8; N] {
-        const { assert!(N == 16) };
+    ) -> [u8; 16] {
         if siblings.is_empty() {
             return *leaf;
         }
@@ -516,7 +514,7 @@ mod x86_simd {
             cur_h = cur_h.wrapping_add(1);
         }
 
-        let mut out = [0u8; N];
+        let mut out = [0u8; 16];
         out[0..4].copy_from_slice(&_mm_extract_epi32::<0>(cur).cast_unsigned().to_le_bytes());
         out[4..8].copy_from_slice(&_mm_extract_epi32::<1>(cur).cast_unsigned().to_le_bytes());
         out[8..12].copy_from_slice(&_mm_extract_epi32::<2>(cur).cast_unsigned().to_le_bytes());
@@ -616,16 +614,15 @@ mod x86_simd {
 
     #[inline(never)]
     #[target_feature(enable = "ssse3,sse4.1")]
-    pub(super) fn climb_path_sse41<const N: usize>(
+    pub(super) fn climb_path_sse41(
         prefix: &[u8; 12],
         start_h: u8,
         leaf_index: u64,
-        leaf: &[u8; N],
-        siblings: &[[u8; N]],
+        leaf: &[u8; 16],
+        siblings: &[[u8; 16]],
         key: &CVWords,
         flags: u8,
-    ) -> [u8; N] {
-        const { assert!(N == 16) };
+    ) -> [u8; 16] {
         if siblings.is_empty() {
             return *leaf;
         }
@@ -716,7 +713,7 @@ mod x86_simd {
             cur_h = cur_h.wrapping_add(1);
         }
 
-        let mut out = [0u8; N];
+        let mut out = [0u8; 16];
         out[0..4].copy_from_slice(&_mm_extract_epi32::<0>(cur).cast_unsigned().to_le_bytes());
         out[4..8].copy_from_slice(&_mm_extract_epi32::<1>(cur).cast_unsigned().to_le_bytes());
         out[8..12].copy_from_slice(&_mm_extract_epi32::<2>(cur).cast_unsigned().to_le_bytes());
@@ -738,7 +735,7 @@ pub(crate) fn hash_merkle_path_16_on(
     platform: Platform,
 ) -> [u8; 16] {
     if use_inplace_climb() {
-        climb_path_inplace::<16>(prefix, start_h, leaf_index, leaf, siblings, key, flags, platform)
+        climb_path_inplace(prefix, start_h, leaf_index, leaf, siblings, key, flags, platform)
     } else {
         climb_path_scalar::<16, 12, 4>(prefix, start_h, leaf_index, leaf, siblings, key, flags)
     }
@@ -781,7 +778,7 @@ mod tests {
                     for h in [0usize, 1, 7, 14] {
                         let want = climb_path_scalar::<16, 12, 4>(&prefix, start_h, leaf_index, &l16, &s16[..h], &key, flags);
                         for &p in platforms {
-                            assert_eq!(climb_path_inplace::<16>(&prefix, start_h, leaf_index, &l16, &s16[..h], &key, flags, p), want);
+                            assert_eq!(climb_path_inplace(&prefix, start_h, leaf_index, &l16, &s16[..h], &key, flags, p), want);
                         }
                     }
                 }
@@ -813,7 +810,7 @@ mod tests {
             }
             assert_eq!(climb_path_scalar::<16, 12, 4>(&prefix, 0, leaf_index, &l16, &sibs42[..h], &key, 0), want);
             for &p in platforms {
-                assert_eq!(climb_path_inplace::<16>(&prefix, 0, leaf_index, &l16, &sibs42[..h], &key, 0, p), want);
+                assert_eq!(climb_path_inplace(&prefix, 0, leaf_index, &l16, &sibs42[..h], &key, 0, p), want);
             }
         }
     }
