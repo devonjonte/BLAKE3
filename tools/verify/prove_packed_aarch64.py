@@ -339,19 +339,12 @@ def prove_tweak_chain16_strided(obj, name, is_sme2, lpg, groups, steps):
             if i_idx < 16:
                 lane_lo = base_lo + BitVecVal(i_idx, 32) * stride
                 for _ in range(g_idx):
-                    lane_lo = lane_lo + ((stride << 4) + (stride << 2))
+                    lane_lo = lane_lo + ((stride << 4) + (stride << 1))
             else:
                 sc_base = base_lo + (stride << 4)
                 for _ in range(g_idx):
-                    sc_base = sc_base + ((stride << 4) + (stride << 2))
-                if i_idx == 16:
-                    lane_lo = sc_base
-                elif i_idx == 17:
-                    lane_lo = sc_base + stride
-                elif i_idx == 18:
-                    lane_lo = sc_base + (stride << 1)
-                else:
-                    lane_lo = (sc_base + stride) + (stride << 1)
+                    sc_base = sc_base + ((stride << 4) + (stride << 1))
+                lane_lo = sc_base if i_idx == 16 else (sc_base + stride)
         else:
             lane_lo = base_lo
             for _ in range(i_idx):
@@ -524,20 +517,20 @@ def prove_tweak_find32(obj, name, is_sme2, lpg, groups, hit_spec=None):
                     if not same(diffs[i], spec_diff(gbase + i)):
                         raise Unproved(f"{name} g={g}: SME2 lane {i} diff != spec")
                 sp_off = m.reg("sp").offset
-                sc_diffs = [m.load(Ptr("stack", sp_off + 128 + 4 * j), 4) for j in range(4)]
-                for j in range(4):
+                sc_diffs = [m.load(Ptr("stack", sp_off + 128 + 4 * j), 4) for j in range(2)]
+                for j in range(2):
                     if not same(sc_diffs[j], spec_diff(gbase + 16 + j)):
                         raise Unproved(f"{name} g={g}: scalar lane {16 + j} diff != spec")
-                sv = [BitVec(f"sv{i}", 32) for i in range(20)]
-                sub = [(diffs[i], sv[i]) for i in range(16)] + [(sc_diffs[j], sv[16 + j]) for j in range(4)]
+                sv = [BitVec(f"sv{i}", 32) for i in range(18)]
+                sub = [(diffs[i], sv[i]) for i in range(16)] + [(sc_diffs[j], sv[16 + j]) for j in range(2)]
                 want_any = Or(*[sv[i] == BitVecVal(0, 32) for i in range(16)])
                 if not aarch64.unsatisfiable([], substitute(c, *sub) != want_any):
                     raise Unproved(f"{name} g={g}: SME2 b.ne cond != Or(lane==0)")
                 want_sc_mask = BitVecVal(0, 64)
-                for j in range(4):
+                for j in range(2):
                     want_sc_mask = want_sc_mask | (If(sv[16 + j] == BitVecVal(0, 32), BitVecVal(1, 64), BitVecVal(0, 64)) << (16 + j))
                 if not aarch64.unsatisfiable([], substitute(m.x[28], *sub) != want_sc_mask):
-                    raise Unproved(f"{name} g={g}: scalar x28 != 4-bit hit mask at [19:16]")
+                    raise Unproved(f"{name} g={g}: scalar x28 != 2-bit hit mask at [17:16]")
                 state["cur_diffs"] = diffs + sc_diffs
                 if hit_spec == (g, "sme"):
                     state["hit_diffs"] = state["cur_diffs"]
@@ -546,10 +539,10 @@ def prove_tweak_find32(obj, name, is_sme2, lpg, groups, hit_spec=None):
                 return False
             else:
                 diffs = state["cur_diffs"]
-                sv = [BitVec(f"scv{j}", 32) for j in range(4)]
-                sub = [(diffs[16 + j], sv[j]) for j in range(4)]
+                sv = [BitVec(f"scv{j}", 32) for j in range(2)]
+                sub = [(diffs[16 + j], sv[j]) for j in range(2)]
                 want_sc_mask = BitVecVal(0, 64)
-                for j in range(4):
+                for j in range(2):
                     want_sc_mask = want_sc_mask | (If(sv[j] == BitVecVal(0, 32), BitVecVal(1, 64), BitVecVal(0, 64)) << (16 + j))
                 if not aarch64.unsatisfiable([], substitute(c, *sub) != (want_sc_mask == BitVecVal(0, 64))):
                     raise Unproved(f"{name} g={g}: cbnz x28 cond != (sc_mask == 0)")
@@ -630,7 +623,7 @@ def main():
         ):
             for nbytes in widths:
                 name = f"{prefix}{nbytes}"
-                lpg = 19 if (tweak and nbytes == 64) else 16
+                lpg = 18 if (tweak and nbytes == 64) else 16
                 for trunc16 in (False, True):
                     for groups in (0, 1, 2):
                         tk = time.monotonic()
@@ -662,7 +655,7 @@ def main():
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
-                steps = prove_sme2_kernel(sme2_obj, "blake3_servil_sme2_packed_tweak64", 64, groups, trunc16=trunc16, tweak=True, lpg=19)
+                steps = prove_sme2_kernel(sme2_obj, "blake3_servil_sme2_packed_tweak64", 64, groups, trunc16=trunc16, tweak=True, lpg=18)
                 cases += 1
                 mode = "t16" if trunc16 else "f32"
                 print(f"PROVED {'blake3_servil_sme2_packed_tweak64':42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
@@ -679,7 +672,7 @@ def main():
                 print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     for obj, name, is_sme2, lpg in (
-        (sme2_obj, "blake3_servil_sme2_tweak_chain16_strided", True, 20),
+        (sme2_obj, "blake3_servil_sme2_tweak_chain16_strided", True, 18),
         (neon_obj, "blake3_servil_neon_p11_tweak_chain16_strided", False, 11),
     ):
         if r3_only and not is_sme2:
@@ -691,7 +684,7 @@ def main():
             print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     for obj, name, is_sme2, lpg in (
-        (sme2_obj, "blake3_servil_sme2_tweak_range0", True, 20),
+        (sme2_obj, "blake3_servil_sme2_tweak_range0", True, 18),
         (neon_obj, "blake3_servil_neon_p11_tweak_range0", False, 11),
     ):
         if r3_only and not is_sme2:
@@ -705,7 +698,7 @@ def main():
                 print(f"PROVED {name:42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     for obj, name, is_sme2, lpg in (
-        (sme2_obj, "blake3_servil_sme2_tweak_range16", True, 20),
+        (sme2_obj, "blake3_servil_sme2_tweak_range16", True, 18),
         (neon_obj, "blake3_servil_neon_p11_tweak_range16", False, 11),
     ):
         if r3_only and not is_sme2:
@@ -719,7 +712,7 @@ def main():
                 print(f"PROVED {name:42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     for obj, name, is_sme2, lpg in (
-        (sme2_obj, "blake3_servil_sme2_tweak_seq32", True, 20),
+        (sme2_obj, "blake3_servil_sme2_tweak_seq32", True, 18),
         (neon_obj, "blake3_servil_neon_p11_tweak_seq32", False, 11),
     ):
         for trunc16 in (False, True):
@@ -731,7 +724,7 @@ def main():
                 print(f"PROVED {name:42s} {mode} g={groups} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
 
     for obj, name, is_sme2, lpg, hspecs in (
-        (sme2_obj, "blake3_servil_sme2_tweak_find32", True, 20,
+        (sme2_obj, "blake3_servil_sme2_tweak_find32", True, 18,
          [(0, None), (2, None), (2, (0, "sme")), (2, (1, "sme")), (2, (0, "sc")), (2, (1, "sc"))]),
         (neon_obj, "blake3_servil_neon_p11_tweak_find32", False, 11,
          [(0, None), (2, None), (2, (0, "neon")), (2, (1, "neon"))]),

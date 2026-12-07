@@ -673,7 +673,7 @@ def emit_copy_sout_to_out(L, out_reg, n_lanes, trunc16):
 
 
 def emit_sme2_tweak_chain16_strided(name):
-    """Interleaved 20-lane (16 SME2 + 4 register-resident integer) fused multi-step 16-byte
+    """Interleaved 18-lane (16 SME2 + 2 register-resident integer) fused multi-step 16-byte
     counter-tweak chain with arithmetic-strided initial counters (`start_ctr + lane * stride`,
     constant `t_hi`, zero counter array, zero carry!).
     ABI: fn(inputs: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64) -> u64
@@ -740,7 +740,7 @@ def emit_sme2_tweak_chain16_strided(name):
     e("index z24.s, w5, w29")         # SME2 group base t_lo = start_lo + i * stride
     e("lsl w30, w29, #4")             # 16 * stride
     e("add w27, w5, w30")             # w27 = scalar lane 16 group base t_lo (persistent!)
-    e("add w30, w30, w29, lsl #2")    # w30 = 20 * stride (persistent!)
+    e("add w30, w30, w29, lsl #1")    # w30 = 18 * stride (persistent!)
     e("dup z25.s, w30")
     e("mov z22.s, #1")
 
@@ -749,7 +749,7 @@ def emit_sme2_tweak_chain16_strided(name):
     L.append(f"{grp_lbl}:")
 
     e(f"ldr x0, [sp, #{F_IN}]")
-    # Load 16 SME2 inputs (256 B) -> z16..z19, and copy 4 scalar inputs (64 B) -> [sp, #HYB_F_SOUT].
+    # Load 16 SME2 inputs (256 B) -> z16..z19, and copy 2 scalar inputs (32 B) -> [sp, #HYB_F_SOUT].
     e("ld1w { z0.s }, p0/z, [x0]")
     e("add x8, x0, #64")
     e("ld1w { z1.s }, p0/z, [x8]")
@@ -757,10 +757,10 @@ def emit_sme2_tweak_chain16_strided(name):
     e("ld1w { z2.s }, p0/z, [x8]")
     e("add x8, x0, #192")
     e("ld1w { z3.s }, p0/z, [x8]")
-    for lane in range(4):
+    for lane in range(2):
         e(f"ldp x9, x10, [x0, #{256 + 16 * lane}]")
         e(f"stp x9, x10, [sp, #{HYB_F_SOUT + 16 * lane}]")
-    e("add x0, x0, #320")
+    e("add x0, x0, #288")
     e(f"str x0, [sp, #{F_IN}]")
 
     e("uzp1 z4.s, z0.s, z1.s")
@@ -775,7 +775,7 @@ def emit_sme2_tweak_chain16_strided(name):
     e("mov z20.d, z24.d")
     e("add z24.s, z24.s, z25.s")
     e("mov w28, w27")                 # w28 = current step t_lo for scalar lane 16
-    e("add w27, w27, w30")            # advance scalar group base by 20 * stride
+    e("add w27, w27, w30")            # advance scalar group base by 18 * stride
     e(f"ldr w8, [sp, #{F_STEPS}]")
     e(f"str w8, [sp, #{F_STEP_REM}]")
 
@@ -788,20 +788,15 @@ def emit_sme2_tweak_chain16_strided(name):
 
     sme_ops = emit_sme2_rounds_list(4, 2)
     sc_ops = []
-    for lane in range(4):
+    for lane in range(2):
         off = HYB_F_SOUT + 16 * lane
         sc_ops.append(f"    ldp {INT_M4[0]}, {INT_M4[1]}, [sp, #{off}]")
         sc_ops.append(f"    ldp {INT_M4[2]}, {INT_M4[3]}, [sp, #{off + 8}]")
         emit_scalar_load_h0(sc_ops)
         if lane == 0:
             sc_ops.append(f"    mov {INT_S[12]}, w28")
-        elif lane == 1:
-            sc_ops.append(f"    add {INT_S[12]}, w28, w29")
-        elif lane == 2:
-            sc_ops.append(f"    add {INT_S[12]}, w28, w29, lsl #1")
         else:
             sc_ops.append(f"    add {INT_S[12]}, w28, w29")
-            sc_ops.append(f"    add {INT_S[12]}, {INT_S[12]}, w29, lsl #1")
         sc_ops.extend(emit_scalar_rounds_only(4, 2, "regs"))
         for i in range(4):
             sc_ops.append(f"    eor {INT_S[i]}, {INT_S[i]}, {INT_S[8 + i]}")
@@ -834,10 +829,10 @@ def emit_sme2_tweak_chain16_strided(name):
     e("st1w { z2.s }, p0, [x8]")
     e("add x8, x4, #192")
     e("st1w { z3.s }, p0, [x8]")
-    for lane in range(4):
+    for lane in range(2):
         e(f"ldp x9, x10, [sp, #{HYB_F_SOUT + 16 * lane}]")
         e(f"stp x9, x10, [x4, #{256 + 16 * lane}]")
-    e("add x4, x4, #320")
+    e("add x4, x4, #288")
     e(f"str x4, [sp, #{F_OUT}]")
 
     e(f"ldr x8, [sp, #{F_GRPS}]")
@@ -861,10 +856,10 @@ def emit_sme2_tweak_chain16_strided(name):
 
 
 def emit_sme2_tweak_range16(name):
-    """Interleaved 20-lane (16 SME2 + 4 register-resident integer) constant-16B-input sequential
+    """Interleaved 18-lane (16 SME2 + 2 register-resident integer) constant-16B-input sequential
     counter-range kernel (Round-0 Cols 1, 2, AND 3 all hoisted, input16[0..3] live in z16..z19 and w23..w26).
     ABI: fn(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64
-    Bit 8 of flags selects 16-byte truncated output (320 B/group vs 640 B/group)."""
+    Bit 8 of flags selects 16-byte truncated output (288 B/group vs 576 B/group)."""
     L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
     e = lambda s: L.append(f"    {s}")
 
@@ -915,8 +910,8 @@ def emit_sme2_tweak_range16(name):
         e(f"ldr {INT_M4[i]}, [x0, #{4 * i}]")
         e(f"dup z{16 + i}.s, {INT_M4[i]}")
     e("index z20.s, w1, #1")
-    e("mov z21.s, #20")
-    e("add w27, w1, #16")  # persistent scalar lane 16 t_lo!
+    e("mov z21.s, #18")
+    e("add w27, w1, #16")
 
     loop_lbl = f"L_{name}_loop"
     L.append(f"{loop_lbl}:")
@@ -928,12 +923,12 @@ def emit_sme2_tweak_range16(name):
 
     sme_ops = emit_sme2_rounds_list(4, 1)
     sc_ops = []
-    for lane in range(4):
+    for lane in range(2):
         emit_scalar_load_h0(sc_ops)
         if lane == 0:
             sc_ops.append(f"    mov {INT_S[12]}, w27")
         else:
-            sc_ops.append(f"    add {INT_S[12]}, w27, #{lane}")
+            sc_ops.append(f"    add {INT_S[12]}, w27, #1")
         sc_ops.extend(emit_scalar_rounds_only(4, 1, "regs"))
         emit_scalar_store_f32_to_sout(sc_ops, lane)
     L.extend(interleave(sme_ops, sc_ops))
@@ -962,8 +957,8 @@ def emit_sme2_tweak_range16(name):
             e("st1w { z0.s }, p0, [x8]")
         e(f"add x8, x5, #{off0 + 64}")
         e("st1w { z2.s }, p0, [x8]")
-    emit_copy_sout_to_out(L, "x5", 4, trunc16=False)
-    e("add x5, x5, #640")
+    emit_copy_sout_to_out(L, "x5", 2, trunc16=False)
+    e("add x5, x5, #576")
     e(f"str x5, [sp, #{F_OUT}]")
     e(f"b L_{name}_next")
 
@@ -983,13 +978,13 @@ def emit_sme2_tweak_range16(name):
     e("st1w { z2.s }, p0, [x8]")
     e("add x8, x5, #192")
     e("st1w { z3.s }, p0, [x8]")
-    emit_copy_sout_to_out(L, "x5", 4, trunc16=True)
-    e("add x5, x5, #320")
+    emit_copy_sout_to_out(L, "x5", 2, trunc16=True)
+    e("add x5, x5, #288")
     e(f"str x5, [sp, #{F_OUT}]")
 
     L.append(f"L_{name}_next:")
     e("add z20.s, z20.s, z21.s")
-    e("add w27, w27, #20")
+    e("add w27, w27, #18")
     e(f"ldr x8, [sp, #{F_GRPS}]")
     e("subs x8, x8, #1")
     e(f"str x8, [sp, #{F_GRPS}]")
@@ -1011,10 +1006,10 @@ def emit_sme2_tweak_range16(name):
 
 
 def emit_sme2_tweak_range0(name):
-    """Interleaved 20-lane (16 SME2 + 4 register-resident integer) sequential 0-byte counter-range
+    """Interleaved 18-lane (16 SME2 + 2 register-resident integer) sequential 0-byte counter-range
     PRF (Round-0 Cols 1, 2, AND 3 all hoisted, zero message adds, zero loads inside rounds).
     ABI: fn(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64
-    Bit 8 of flags selects 16-byte truncated output (320 B/group vs 640 B/group)."""
+    Bit 8 of flags selects 16-byte truncated output (288 B/group vs 576 B/group)."""
     L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
     e = lambda s: L.append(f"    {s}")
 
@@ -1063,7 +1058,7 @@ def emit_sme2_tweak_range0(name):
     e("mov za2h.s[w13, 0:3], { z12.s - z15.s }")
 
     e("index z16.s, w0, #1")
-    e("mov z17.s, #20")
+    e("mov z17.s, #18")
     e("add w27, w0, #16")
 
     loop_lbl = f"L_{name}_loop"
@@ -1076,12 +1071,12 @@ def emit_sme2_tweak_range0(name):
 
     sme_ops = emit_sme2_rounds_list(0, 1)
     sc_ops = []
-    for lane in range(4):
+    for lane in range(2):
         emit_scalar_load_h0(sc_ops)
         if lane == 0:
             sc_ops.append(f"    mov {INT_S[12]}, w27")
         else:
-            sc_ops.append(f"    add {INT_S[12]}, w27, #{lane}")
+            sc_ops.append(f"    add {INT_S[12]}, w27, #1")
         sc_ops.extend(emit_scalar_rounds_only(0, 1, "zero"))
         emit_scalar_store_f32_to_sout(sc_ops, lane)
     L.extend(interleave(sme_ops, sc_ops))
@@ -1110,8 +1105,8 @@ def emit_sme2_tweak_range0(name):
             e("st1w { z0.s }, p0, [x8]")
         e(f"add x8, x4, #{off0 + 64}")
         e("st1w { z2.s }, p0, [x8]")
-    emit_copy_sout_to_out(L, "x4", 4, trunc16=False)
-    e("add x4, x4, #640")
+    emit_copy_sout_to_out(L, "x4", 2, trunc16=False)
+    e("add x4, x4, #576")
     e(f"str x4, [sp, #{F_OUT}]")
     e(f"b L_{name}_next")
 
@@ -1131,13 +1126,13 @@ def emit_sme2_tweak_range0(name):
     e("st1w { z2.s }, p0, [x8]")
     e("add x8, x4, #192")
     e("st1w { z3.s }, p0, [x8]")
-    emit_copy_sout_to_out(L, "x4", 4, trunc16=True)
-    e("add x4, x4, #320")
+    emit_copy_sout_to_out(L, "x4", 2, trunc16=True)
+    e("add x4, x4, #288")
     e(f"str x4, [sp, #{F_OUT}]")
 
     L.append(f"L_{name}_next:")
     e("add z16.s, z16.s, z17.s")
-    e("add w27, w27, #20")
+    e("add w27, w27, #18")
     e(f"ldr x8, [sp, #{F_GRPS}]")
     e("subs x8, x8, #1")
     e(f"str x8, [sp, #{F_GRPS}]")
@@ -1159,10 +1154,10 @@ def emit_sme2_tweak_range0(name):
 
 
 def emit_sme2_tweak_find32(name):
-    """Interleaved 20-lane (16 SME2 + 4 register-resident integer) early-exit search for constant
+    """Interleaved 18-lane (16 SME2 + 2 register-resident integer) early-exit search for constant
     32 B input over sequential 64-bit counters (Round-0 Cols 1, 2, AND 3 all hoisted).
     ABI: fn(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64
-    Returns u64::MAX if declined, 0 if groups==0, else (groups_done << 20) | hit_mask_20."""
+    Returns u64::MAX if declined, 0 if groups==0, else (groups_done << 18) | hit_mask_18."""
     L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
     e = lambda s: L.append(f"    {s}")
 
@@ -1210,15 +1205,15 @@ def emit_sme2_tweak_find32(name):
     for i in range(8):
         e(f"ldr w8, [x0, #{4 * i}]")
         e(f"dup z{16 + i}.s, w8")
-    e("mov x24, x0")          # x24 = input32 (persistent across rounds!)
-    e("mov w25, w4")          # w25 = mask0 (persistent!)
-    e("lsr x26, x4, #32")     # w26 = mask1 (persistent!)
-    e("index z24.s, w1, #1")  # t_lo
-    e("mov z25.s, #20")
-    e("dup z26.s, w25")       # mask0
-    e("dup z27.s, w26")       # mask1
+    e("mov x24, x0")
+    e("mov w25, w4")
+    e("lsr x26, x4, #32")
+    e("index z24.s, w1, #1")
+    e("mov z25.s, #18")
+    e("dup z26.s, w25")
+    e("dup z27.s, w26")
     e("mov z28.s, #0")
-    e("add w27, w1, #16")     # w27 = scalar lane 16 t_lo (persistent!)
+    e("add w27, w1, #16")
 
     loop_lbl = f"L_{name}_loop"
     L.append(f"{loop_lbl}:")
@@ -1227,18 +1222,17 @@ def emit_sme2_tweak_find32(name):
     e("mov { z8.s - z11.s }, za2h.s[w12, 0:3]")
     e("mov { z12.s - z15.s }, za2h.s[w13, 0:3]")
     e("mov z12.d, z24.d")
-    e("mov x28, #0")          # x28 = 4-bit scalar hit mask at bits [19:16]
+    e("mov x28, #0")
 
     sme_ops = emit_sme2_rounds_list(8, 1)
     sc_ops = []
-    for lane in range(4):
+    for lane in range(2):
         emit_scalar_load_h0(sc_ops)
         if lane == 0:
             sc_ops.append(f"    mov {INT_S[12]}, w27")
         else:
-            sc_ops.append(f"    add {INT_S[12]}, w27, #{lane}")
+            sc_ops.append(f"    add {INT_S[12]}, w27, #1")
         sc_ops.extend(emit_scalar_rounds_only(8, 1, "mem", ptr_reg="x24", tmp_reg="w23"))
-        # Branchless diff == 0 -> bit (16 + lane) in x28!
         sc_ops.append(f"    eor w23, {INT_S[0]}, {INT_S[8]}")
         sc_ops.append("    and w23, w23, w25")
         sc_ops.append(f"    eor w29, {INT_S[1]}, {INT_S[9]}")
@@ -1262,7 +1256,7 @@ def emit_sme2_tweak_find32(name):
     e(f"cbnz x28, L_{name}_hit")
 
     e("add z24.s, z24.s, z25.s")
-    e("add w27, w27, #20")
+    e("add w27, w27, #18")
     e(f"ldr x8, [sp, #{F_GRPS_DONE}]")
     e("add x8, x8, #1")
     e(f"str x8, [sp, #{F_GRPS_DONE}]")
@@ -1272,7 +1266,7 @@ def emit_sme2_tweak_find32(name):
 
     e("smstop za")
     e("smstop sm")
-    e("lsl x0, x8, #20")
+    e("lsl x0, x8, #18")
     e(f"b L_{name}_restore")
 
     L.append(f"L_{name}_hit:")
@@ -1293,7 +1287,7 @@ def emit_sme2_tweak_find32(name):
         else:
             e(f"orr x10, x10, x8, lsl #{lane}")
     e(f"ldr x8, [sp, #{F_GRPS_DONE}]")
-    e("orr x0, x10, x8, lsl #20")
+    e("orr x0, x10, x8, lsl #18")
 
     emit_hyb_restore(L, ret_lbl=f"L_{name}_restore")
 
@@ -1311,7 +1305,7 @@ def emit_sme2_tweak_find32(name):
 
 
 def emit_sme2_tweak_seq32(name):
-    """Interleaved 20-lane (16 SME2 + 4 register-resident integer) sequential-counter 32-byte
+    """Interleaved 18-lane (16 SME2 + 2 register-resident integer) sequential-counter 32-byte
     message kernel (zero counter array, constant t_hi, bit 8 of flags -> trunc16).
     ABI: fn(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64"""
     L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
@@ -1344,7 +1338,6 @@ def emit_sme2_tweak_seq32(name):
     e("mov w14, #8")
     e("mov w15, #12")
 
-    # Initial S0[0..15] (key, IV, t_lo=0, constant t_hi, bl=32, flags&0xff) in ZA3/ZA2 AND [sp, #HYB_F_H0]!
     for i in range(8):
         e(f"ldr w8, [x3, #{4 * i}]")
         e(f"str w8, [sp, #{HYB_F_H0 + 4 * i}]")
@@ -1371,7 +1364,7 @@ def emit_sme2_tweak_seq32(name):
     e("mov za2h.s[w13, 0:3], { z12.s - z15.s }")
 
     e("index z24.s, w1, #1")
-    e("mov z25.s, #20")
+    e("mov z25.s, #18")
     e("add w27, w1, #16")
 
     loop_lbl = f"L_{name}_loop"
@@ -1379,8 +1372,8 @@ def emit_sme2_tweak_seq32(name):
     e(f"ldr x0, [sp, #{F_IN}]")
     for r_idx in range(16):
         L.extend(emit_load_row(r_idx, 32))
-    e("add x24, x0, #512")      # x24 = scalar lane 16 input pointer!
-    e("add x0, x0, #640")       # 20 * 32 B
+    e("add x24, x0, #512")
+    e("add x0, x0, #576")       # 18 * 32 B
     e(f"str x0, [sp, #{F_IN}]")
 
     e("mov { z0.s - z3.s }, za3h.s[w12, 0:3]")
@@ -1393,15 +1386,15 @@ def emit_sme2_tweak_seq32(name):
 
     sme_ops = emit_sme2_rounds_list(8, 4)
     sc_ops = []
-    for lane in range(4):
+    for lane in range(2):
         emit_scalar_load_h0(sc_ops)
         if lane == 0:
             sc_ops.append(f"    mov {INT_S[12]}, w27")
         else:
-            sc_ops.append(f"    add {INT_S[12]}, w27, #{lane}")
+            sc_ops.append(f"    add {INT_S[12]}, w27, #1")
         sc_ops.extend(emit_scalar_rounds_only(8, 4, "mem", ptr_reg="x24", tmp_reg="w23"))
         emit_scalar_store_f32_to_sout(sc_ops, lane)
-        if lane + 1 < 4:
+        if lane == 0:
             sc_ops.append("    add x24, x24, #32")
     L.extend(interleave(sme_ops, sc_ops))
 
@@ -1429,8 +1422,8 @@ def emit_sme2_tweak_seq32(name):
             e("st1w { z0.s }, p0, [x8]")
         e(f"add x8, x5, #{off0 + 64}")
         e("st1w { z2.s }, p0, [x8]")
-    emit_copy_sout_to_out(L, "x5", 4, trunc16=False)
-    e("add x5, x5, #640")
+    emit_copy_sout_to_out(L, "x5", 2, trunc16=False)
+    e("add x5, x5, #576")
     e(f"str x5, [sp, #{F_OUT}]")
     e(f"b L_{name}_next")
 
@@ -1450,13 +1443,13 @@ def emit_sme2_tweak_seq32(name):
     e("st1w { z2.s }, p0, [x8]")
     e("add x8, x5, #192")
     e("st1w { z3.s }, p0, [x8]")
-    emit_copy_sout_to_out(L, "x5", 4, trunc16=True)
-    e("add x5, x5, #320")
+    emit_copy_sout_to_out(L, "x5", 2, trunc16=True)
+    e("add x5, x5, #288")
     e(f"str x5, [sp, #{F_OUT}]")
 
     L.append(f"L_{name}_next:")
     e("add z24.s, z24.s, z25.s")
-    e("add w27, w27, #20")
+    e("add w27, w27, #18")
     e(f"ldr x8, [sp, #{F_GRPS}]")
     e("subs x8, x8, #1")
     e(f"str x8, [sp, #{F_GRPS}]")
@@ -1478,8 +1471,8 @@ def emit_sme2_tweak_seq32(name):
 
 
 def emit_sme2_packed_tweak64_hybrid(name):
-    """Interleaved 19-lane (16 SME2 + 3 register-resident integer) direct-load 64-byte per-lane
-    counter-tweak kernel (WOTS_OTK hot path: 19/16 = +18.75% free throughput on Apple M4/M6!).
+    """Interleaved 18-lane (16 SME2 + 2 register-resident integer) direct-load 64-byte per-lane
+    counter-tweak kernel (WOTS_OTK hot path: 18/16 = +12.5% free throughput on Apple M4/M6!).
     ABI: fn(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64, counters: *const u64) -> u64"""
     L = [f".globl _{name}", f".globl {name}", ".p2align 4", f"_{name}:", f"{name}:"]
     e = lambda s: L.append(f"    {s}")
@@ -1542,8 +1535,8 @@ def emit_sme2_packed_tweak64_hybrid(name):
         else:
             e(f"add x8, x0, #{off}")
             e(f"ld1w {{ za0h.s[{sel}, {sl}] }}, p0/z, [x8]")
-    e("add x24, x0, #1024")     # scalar lane 16 input pointer
-    e("add x0, x0, #1216")      # 19 * 64 B
+    e("add x24, x0, #1024")
+    e("add x0, x0, #1152")      # 18 * 64 B
     e(f"str x0, [sp, #{F_IN}]")
 
     e(f"ldr x5, [sp, #{F_CTRS}]")
@@ -1552,8 +1545,8 @@ def emit_sme2_packed_tweak64_hybrid(name):
     e("ld1w { z15.s }, p0/z, [x8]")
     e("uzp1 z12.s, z14.s, z15.s")
     e("uzp2 z13.s, z14.s, z15.s")
-    e("add x26, x5, #128")      # scalar lane 16 counter pointer!
-    e("add x5, x5, #152")       # 19 * 8 B
+    e("add x26, x5, #128")
+    e("add x5, x5, #144")       # 18 * 8 B
     e(f"str x5, [sp, #{F_CTRS}]")
 
     e("mov { z0.s - z3.s }, za3h.s[w12, 0:3]")
@@ -1569,12 +1562,12 @@ def emit_sme2_packed_tweak64_hybrid(name):
 
     sme_ops = emit_sme2_rounds_list(16, 4)
     sc_ops = []
-    for lane in range(3):
+    for lane in range(2):
         emit_scalar_load_h0(sc_ops)
         sc_ops.append(f"    ldp {INT_S[12]}, {INT_S[13]}, [x26, #{8 * lane}]")
         sc_ops.extend(emit_scalar_rounds_only(16, 4, "mem", ptr_reg="x24", tmp_reg="w23"))
         emit_scalar_store_f32_to_sout(sc_ops, lane)
-        if lane + 1 < 3:
+        if lane == 0:
             sc_ops.append("    add x24, x24, #64")
     L.extend(interleave(sme_ops, sc_ops))
 
@@ -1602,8 +1595,8 @@ def emit_sme2_packed_tweak64_hybrid(name):
             e("st1w { z0.s }, p0, [x8]")
         e(f"add x8, x3, #{off0 + 64}")
         e("st1w { z2.s }, p0, [x8]")
-    emit_copy_sout_to_out(L, "x3", 3, trunc16=False)
-    e("add x3, x3, #608")
+    emit_copy_sout_to_out(L, "x3", 2, trunc16=False)
+    e("add x3, x3, #576")
     e(f"str x3, [sp, #{F_OUT}]")
     e(f"b L_{name}_next")
 
@@ -1623,8 +1616,8 @@ def emit_sme2_packed_tweak64_hybrid(name):
     e("st1w { z2.s }, p0, [x8]")
     e("add x8, x3, #192")
     e("st1w { z3.s }, p0, [x8]")
-    emit_copy_sout_to_out(L, "x3", 3, trunc16=True)
-    e("add x3, x3, #304")
+    emit_copy_sout_to_out(L, "x3", 2, trunc16=True)
+    e("add x3, x3, #288")
     e(f"str x3, [sp, #{F_OUT}]")
 
     L.append(f"L_{name}_next:")

@@ -587,7 +587,7 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
 
     #[cfg(target_arch = "aarch64")]
     if matches!(platform, Platform::SME2 { .. }) {
-        let lpg = if len == 64 { 19 } else { 16 };
+        let lpg = if len == 64 { 18 } else { 16 };
         let groups = outputs.len() / lpg;
         if groups > 0 {
             let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64, *const u64) -> u64 = match len {
@@ -1016,24 +1016,24 @@ fn compress_range0_on<const OUT: usize>(
         #[cfg(target_arch = "aarch64")]
         {
             if matches!(platform, Platform::SME2) {
-                let g20 = (seg_len - done) / 20;
-                if g20 > 0 {
+                let g18 = (seg_len - done) / 18;
+                if g18 > 0 {
                     let ctr = cur_ctr.wrapping_add(done as u64);
                     crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_range0 as *const ());
                     // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
                     // TPIDR2_EL0 before entering streaming mode; `seg_out[done..]` covers
-                    // `20 * g20` writable slots without `u32` wrap.
+                    // `18 * g18` writable slots without `u32` wrap.
                     let svl = unsafe {
                         ffi_sme2::blake3_servil_sme2_tweak_range0(
                             ctr,
-                            g20 as u64,
+                            g18 as u64,
                             key.as_ptr(),
                             root_flags,
                             seg_out[done..].as_mut_ptr().cast(),
                         )
                     };
                     if svl == 16 {
-                        done += g20 * 20;
+                        done += g18 * 18;
                     }
                 }
             }
@@ -1195,25 +1195,25 @@ fn compress_range16_on<const OUT: usize>(
         #[cfg(target_arch = "aarch64")]
         {
             if matches!(platform, Platform::SME2) {
-                let g20 = (seg_len - done) / 20;
-                if g20 > 0 {
+                let g18 = (seg_len - done) / 18;
+                if g18 > 0 {
                     let ctr = cur_ctr.wrapping_add(done as u64);
                     crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_range16 as *const ());
                     // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
                     // TPIDR2_EL0 before entering streaming mode; `input16` has 4 `u32`s and
-                    // `seg_out[done..]` covers `20 * g20` writable slots without `u32` wrap.
+                    // `seg_out[done..]` covers `18 * g18` writable slots without `u32` wrap.
                     let svl = unsafe {
                         ffi_sme2::blake3_servil_sme2_tweak_range16(
                             input16.as_ptr(),
                             ctr,
-                            g20 as u64,
+                            g18 as u64,
                             key.as_ptr(),
                             root_flags,
                             seg_out[done..].as_mut_ptr().cast(),
                         )
                     };
                     if svl == 16 {
-                        done += g20 * 20;
+                        done += g18 * 18;
                     }
                 }
             }
@@ -1531,17 +1531,17 @@ pub(crate) fn compress_chains_16_strided_on(
         #[cfg(target_arch = "aarch64")]
         {
             if matches!(platform, Platform::SME2) {
-                let g20 = (seg_len - done) / 20;
-                if g20 > 0 {
+                let g18 = (seg_len - done) / 18;
+                if g18 > 0 {
                     let ctr = cur_ctr.wrapping_add((done as u64).wrapping_mul(u64::from(lane_stride)));
                     crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_chain16_strided as *const ());
                     // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
-                    // TPIDR2_EL0 before entering streaming mode; slices cover `20 * g20` lanes
+                    // TPIDR2_EL0 before entering streaming mode; slices cover `18 * g18` lanes
                     // inside `[0..seg_len)` without `u32` wrap.
                     let svl = unsafe {
                         ffi_sme2::blake3_servil_sme2_tweak_chain16_strided(
                             seg_in[done..].as_ptr().cast(),
-                            g20 as u64,
+                            g18 as u64,
                             key.as_ptr(),
                             flags_steps_stride,
                             seg_out[done..].as_mut_ptr().cast(),
@@ -1549,7 +1549,7 @@ pub(crate) fn compress_chains_16_strided_on(
                         )
                     };
                     if svl == 16 {
-                        done += g20 * 20;
+                        done += g18 * 18;
                     }
                 }
             }
@@ -1703,25 +1703,25 @@ pub(crate) fn compress_many_32_seq_on<const OUT: usize>(
         #[cfg(target_arch = "aarch64")]
         {
             if matches!(platform, Platform::SME2) {
-                let g20 = (seg_len - done) / 20;
-                if g20 > 0 {
+                let g18 = (seg_len - done) / 18;
+                if g18 > 0 {
                     let ctr = cur_ctr.wrapping_add(done as u64);
                     crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_seq32 as *const ());
                     // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
-                    // TPIDR2_EL0 before entering streaming mode; slices cover `20 * g20` lanes
+                    // TPIDR2_EL0 before entering streaming mode; slices cover `18 * g18` lanes
                     // without `u32` counter wrap.
                     let svl = unsafe {
                         ffi_sme2::blake3_servil_sme2_tweak_seq32(
                             seg_in[done..].as_ptr().cast(),
                             ctr,
-                            g20 as u64,
+                            g18 as u64,
                             key.as_ptr(),
                             root_flags,
                             seg_out[done..].as_mut_ptr().cast(),
                         )
                     };
                     if svl == 16 {
-                        done += g20 * 20;
+                        done += g18 * 18;
                     }
                 }
             }
@@ -2187,12 +2187,12 @@ pub(crate) fn find_counter_range_at_on(
             #[cfg(target_arch = "aarch64")]
             {
                 if matches!(platform, Platform::SME2) {
-                    let g20 = (seg - seg_done) / 20;
-                    if g20 > 0 {
+                    let g18 = (seg - seg_done) / 18;
+                    if g18 > 0 {
                         let ctr = cur_ctr.wrapping_add(u64::from(seg_done));
                         crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_find32 as *const ());
                         // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
-                        // TPIDR2_EL0 before entering streaming mode; `20 * g20` lanes do not wrap `u32`.
+                        // TPIDR2_EL0 before entering streaming mode; `18 * g18` lanes do not wrap `u32`.
                         let res = unsafe {
                             ffi_sme2::blake3_servil_sme2_tweak_find32(
                                 input32.as_ptr(),
@@ -2200,16 +2200,16 @@ pub(crate) fn find_counter_range_at_on(
                                 key.as_ptr(),
                                 root_flags,
                                 masks_01,
-                                u64::from(g20),
+                                u64::from(g18),
                             )
                         };
                         if res != u64::MAX {
-                            let hit_mask = u32::try_from(res & 0xFFFFF).expect("20-bit mask");
-                            let g_done = u32::try_from(res >> 20).expect("bounded by g20: u32");
+                            let hit_mask = u32::try_from(res & 0x3FFFF).expect("18-bit mask");
+                            let g_done = u32::try_from(res >> 18).expect("bounded by g18: u32");
                             if hit_mask != 0 {
-                                return Some(offset + seg_done + g_done * 20 + hit_mask.trailing_zeros());
+                                return Some(offset + seg_done + g_done * 18 + hit_mask.trailing_zeros());
                             }
-                            seg_done += g_done * 20;
+                            seg_done += g_done * 18;
                         }
                     }
                 }
