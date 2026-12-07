@@ -881,22 +881,30 @@ pub(crate) fn compress_counter_range_on<const OUT: usize>(
         return;
     }
     #[cfg(target_arch = "arm")]
-    const CHUNK: usize = 16;
+    const CHUNK16: usize = 16;
     #[cfg(not(target_arch = "arm"))]
-    const CHUNK: usize = 64;
+    const CHUNK16: usize = 512;
+    #[cfg(target_arch = "arm")]
+    const CHUNK32: usize = 16;
+    #[cfg(not(target_arch = "arm"))]
+    const CHUNK32: usize = 256;
+    #[cfg(target_arch = "arm")]
+    const CHUNK64: usize = 16;
+    #[cfg(not(target_arch = "arm"))]
+    const CHUNK64: usize = 128;
 
     match input.len() {
         0 => {
             compress_range0_on::<OUT>(start_counter, key, flags, outputs, platform);
         }
         16 => {
-            let mut tile = [[0u8; 16]; CHUNK];
+            let mut tile = [[0u8; 16]; CHUNK16];
             let block: [u8; 16] = input.try_into().expect("len == 16");
             tile.fill(block);
-            let mut ctrs = [0u64; CHUNK];
+            let mut ctrs = [0u64; CHUNK16];
             let mut offset = 0usize;
             while offset < outputs.len() {
-                let take = (outputs.len() - offset).min(CHUNK);
+                let take = (outputs.len() - offset).min(CHUNK16);
                 for (i, slot) in ctrs[..take].iter_mut().enumerate() {
                     *slot = start_counter.wrapping_add((offset + i) as u64);
                 }
@@ -905,13 +913,13 @@ pub(crate) fn compress_counter_range_on<const OUT: usize>(
             }
         }
         32 => {
-            let mut tile = [[0u8; 32]; CHUNK];
+            let mut tile = [[0u8; 32]; CHUNK32];
             let block: [u8; 32] = input.try_into().expect("len == 32");
             tile.fill(block);
-            let mut ctrs = [0u64; CHUNK];
+            let mut ctrs = [0u64; CHUNK32];
             let mut offset = 0usize;
             while offset < outputs.len() {
-                let take = (outputs.len() - offset).min(CHUNK);
+                let take = (outputs.len() - offset).min(CHUNK32);
                 for (i, slot) in ctrs[..take].iter_mut().enumerate() {
                     *slot = start_counter.wrapping_add((offset + i) as u64);
                 }
@@ -920,13 +928,13 @@ pub(crate) fn compress_counter_range_on<const OUT: usize>(
             }
         }
         64 => {
-            let mut tile = [[0u8; 64]; CHUNK];
+            let mut tile = [[0u8; 64]; CHUNK64];
             let block: [u8; 64] = input.try_into().expect("len == 64");
             tile.fill(block);
-            let mut ctrs = [0u64; CHUNK];
+            let mut ctrs = [0u64; CHUNK64];
             let mut offset = 0usize;
             while offset < outputs.len() {
-                let take = (outputs.len() - offset).min(CHUNK);
+                let take = (outputs.len() - offset).min(CHUNK64);
                 for (i, slot) in ctrs[..take].iter_mut().enumerate() {
                     *slot = start_counter.wrapping_add((offset + i) as u64);
                 }
