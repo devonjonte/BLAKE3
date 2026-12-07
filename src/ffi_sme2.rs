@@ -1476,7 +1476,7 @@ mod test {
             16
         );
         let packed_flags = (crate::CHUNK_START | crate::CHUNK_END | crate::ROOT) as u32;
-        for len in [16usize, 32, 48] {
+        for len in [16usize, 32, 48, 64] {
             assert_eq!(
                 run_with_dormant_za([0, 0, 1, 0, 0, 0], false, &mut || unsafe {
                     crate::ffi_packed::call_sme2_packed(len, chunks_buf.as_ptr(), crate::IV.as_ptr(), packed_flags, out_18.as_flattened_mut().as_mut_ptr(), 1)
@@ -1490,6 +1490,38 @@ mod test {
                 16
             );
             assert_eq!(out_18[0], *blake3::hash(&chunks_buf[..len]).as_bytes());
+            // Also verify 16-byte truncated output mode (`0x100` flag bit) on packed64.
+            if len == 64 {
+                let mut out_t16 = [[0u8; 16]; 16];
+                assert_eq!(
+                    run_with_dormant_za([0, 0, 0, 1, 0, 0], false, &mut || unsafe {
+                        crate::ffi_packed::call_sme2_packed(
+                            len,
+                            chunks_buf.as_ptr(),
+                            crate::IV.as_ptr(),
+                            packed_flags | 0x100,
+                            out_t16.as_flattened_mut().as_mut_ptr(),
+                            1,
+                        )
+                    }),
+                    0
+                );
+                assert!(out_t16.iter().all(|s| *s == [0u8; 16]), "declined packed64 trunc16 must leave output untouched");
+                assert_eq!(
+                    run_with_dormant_za([0; 6], true, &mut || unsafe {
+                        crate::ffi_packed::call_sme2_packed(
+                            len,
+                            chunks_buf.as_ptr(),
+                            crate::IV.as_ptr(),
+                            packed_flags | 0x100,
+                            out_t16.as_flattened_mut().as_mut_ptr(),
+                            1,
+                        )
+                    }),
+                    16
+                );
+                assert_eq!(out_t16[0], blake3::hash(&chunks_buf[..64]).as_bytes()[..16]);
+            }
         }
         let mut tmpl_bytes = [0u8; BLOCK_LEN];
         tmpl_bytes[..52].copy_from_slice(&chunks_buf[..52]);

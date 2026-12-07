@@ -224,8 +224,9 @@ impl<const N: usize> core::ops::DerefMut for Packed<N> {
 }
 
 // Sound: `Packed<N>` can only be constructed via `Packed::new`, which enforces
-// `const FITS: () = assert!(N == 16 || N == 32 || N == 48)` at compile time,
-// and stores `count` contiguous `N`-byte messages with `message_len == slot == N`.
+// `const FITS: () = assert!(N == 16 || N == 32 || N == 48 || N == 64)` at
+// compile time, and stores `count` contiguous `N`-byte messages with
+// `message_len == slot == N`.
 #[doc(hidden)]
 unsafe impl<const N: usize> PreparedSealed for Packed<N> {}
 impl<const N: usize> Prepared for Packed<N> {

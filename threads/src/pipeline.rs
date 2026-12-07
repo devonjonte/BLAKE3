@@ -1371,7 +1371,7 @@ struct PipelineBufs {
 // bytes under the workers). Borrowed bytes are [`Pipeline::lent`]'s, which
 // is unsafe for that reason.
 // `P: Prepared + 'static`: prepared batches passed to [`Pipeline::batch`]
-// (`OwnedBatch` by default, or `Packed<16>`, `Packed<32>`, `Packed<48>`)
+// (`OwnedBatch` by default, or `Packed<16>`, `Packed<32>`, `Packed<48>`, `Packed<64>`)
 // must likewise outlive any forgotten pipeline.
 impl<T, B: 'static, P: Prepared + 'static> Pipeline<T, B, P> {
     /// Create a pipeline in `mode` with fixed memory `limits`.

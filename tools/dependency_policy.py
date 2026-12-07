@@ -6,10 +6,10 @@
     python3 tools/dependency_policy.py vet ARGS...  cargo vet ARGS on the release workspace and the tree's
                                                     audits (diff, certify, add-exemption, prune ...)
 
-What is checked is the locked release workspace (tools/release/workspace.toml
-and tools/release/Cargo.lock), under every feature, covering all five crates
-in the release workspace (`blake3-servil-version`, `blake3-servil-core`,
-`blake3-servil`, `blake3-servil-c`, and `test_vectors`).
+What is checked is the locked release workspace (root `Cargo.toml`
+and `tools/release/Cargo.lock`), under every feature, covering all four crates
+in the workspace (`blake3-servil-version`, `blake3-servil-core`,
+`blake3-servil`, and `test_vectors`).
 
 Each invocation stages its own private temporary directory under target/ (cleaned up on exit), holding a
 copy of the tracked files as the working tree has them, so concurrent runs never collide and a planted
@@ -33,7 +33,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 AUDITS = Path("tools") / "release" / "supply-chain"
-# All five crates in the repository workspace (tools/release/workspace.toml).
+# All four crates in the repository workspace (root Cargo.toml).
 OURS = {
     "blake3-servil-version": "version",
     "blake3-servil-core": ".",

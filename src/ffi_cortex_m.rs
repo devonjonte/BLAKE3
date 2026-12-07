@@ -109,9 +109,9 @@ pub(crate) fn hash_chain_one<const IN: usize, const OUT: usize>(init: &[u8; IN],
     out
 }
 
-/// Advance 4 independent 32-byte (`IN == 32, OUT == 16`), 36-byte (`IN == 36, OUT == 20`),
-/// or 40-byte (`IN == 40, OUT == 24`) WOTS chains in parallel using the Z3-proved 4-lane
-/// Helium MVE in-loop kernel (`c/blake3_mve_thumbv8m.S`).
+/// Advance 4 independent 32-byte (`IN == 32, OUT == 16`) hash chains in
+/// parallel using the Z3-proved 4-lane Helium MVE in-loop kernel
+/// (`c/blake3_mve_thumbv8m.S`).
 #[cfg(blake3_cortex_m_mve)]
 fn hash_chains_4_mve<const IN: usize, const OUT: usize>(inits: [&[u8; IN]; 4], steps: NonZeroU32, key: &CVWords, root_flags: u8) -> [[u8; OUT]; 4] {
     let kernel = const { mve_chain_kernel::<IN, OUT>() };

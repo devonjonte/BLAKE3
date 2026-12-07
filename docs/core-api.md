@@ -13,7 +13,7 @@ Call `initialize()` once at startup before hashing. Hashing functions live in tw
 
 This crate is strictly `#![no_std]` with zero `alloc` and zero Cargo features. The crate does not wipe what it held from memory.
 
-`blake3-servil` wraps this crate with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), heap-allocated `Batch::new` and `Packed<N>`, and multithreading via a shared thread pool.
+`blake3-servil` wraps this crate with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), heap-allocated `OwnedBatch::new` and `Packed<N>`, and multithreading via a shared thread pool.
 
 ## Crate root
 

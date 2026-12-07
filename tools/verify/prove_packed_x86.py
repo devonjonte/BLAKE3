@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Formally prove c/blake3_packed_x86-64_unix.S (all six direct-load
-Packed<16/32/48> kernels: AVX-512 and AVX2) equal to BLAKE3's Lean spec
+"""Formally prove c/blake3_packed_x86-64_unix.S (all eleven direct-load
+Packed<16/32/48/64> kernels: AVX-512 x32/x16 and AVX2) equal to BLAKE3's Lean spec
 for ALL inputs, keys, and flags across groups in {0, 1, 2} under the
 System V x86-64 ABI.
 """

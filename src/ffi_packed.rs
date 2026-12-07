@@ -8,7 +8,7 @@
 //! `8..=10`-message remainders also finish in one 11-lane call — in place over
 //! the final 11 messages when a prior group already ran (`done > 0`, zero
 //! scratch and zero copies), or via an out-of-line size-matched `[[u8; N]; 11]`
-//! input scratch (`176`/`352`/`528`/`616` B) and `[[u8; OUT]; 11]` output
+//! input scratch (`176`/`352`/`528`/`704` B) and `[[u8; OUT]; 11]` output
 //! scratch for a lone `8..=10`-message batch (#583).
 
 use crate::{CHUNK_END, CHUNK_START, CVWords, ROOT, platform::Platform};
@@ -209,9 +209,10 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
             };
             // Sound: `Platform::SME2` verified SME2 support; `input` holds at
             // least `16 * groups * len` bytes and `outputs` holds at least
-            // `16 * groups` 32-byte slots. The kernel checks SVL == 16 via
-            // `rdsvl` before touching ZA/streaming state and returns the live
-            // SVL; only when it returns 16 were the outputs written.
+            // `16 * groups` writable `OUT`-byte slots (matching mode bits in `root_flags`).
+            // The kernel checks SVL == 16 via `rdsvl` before touching ZA/streaming
+            // state and returns the live SVL; only when it returns 16 were the
+            // outputs written.
             let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64) };
             if svl == 16 {
                 crate::ran_kernel(kernel as *const ());
@@ -231,7 +232,7 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
             // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`;
             // `input[done * len..]` has at least `11 * groups * len` readable
             // bytes and `outputs[done..]` has at least `11 * groups` writable
-            // 32-byte slots.
+            // `OUT`-byte slots (matching mode bits in `root_flags`).
             unsafe {
                 call_neon_packed(kernel, input[done * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast());
             }
@@ -617,6 +618,50 @@ mod tests {
                 }
             }
         }
+
+        // Verify direct packed64 dispatch for `hash_many_trunc16` (AVX-512,
+        // SME2, NEON) and 32-byte `hash_many` (AVX-512, non-Apple NEON; #639).
+        #[cfg(target_arch = "x86_64")]
+        if matches!(platform, Platform::AVX512 { .. }) {
+            for (count, expected) in [
+                (16usize, ffi_x86::blake3_servil_avx512_packed64 as *const () as usize),
+                (32usize, ffi_x86::blake3_servil_avx512_packed64_x32 as *const () as usize),
+            ] {
+                let input = std::vec![0x5Au8; count * 64];
+                let mut out32 = std::vec![[0u8; OUT_LEN]; count];
+                let mut out16 = std::vec![[0u8; 16]; count];
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                crate::many::hash_many_on(&input, 64, 64, &crate::IV, 0, &mut out32, platform);
+                let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert!(ran32.contains(&expected) && ran32.len() == 1, "avx512 packed64 full32 count={count}: {ran32:?}");
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                crate::many::hash_many_trunc16_on(&input, 64, 64, &crate::IV, 0, &mut out16, platform);
+                let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert!(ran16.contains(&expected) && ran16.len() == 1, "avx512 packed64 trunc16 count={count}: {ran16:?}");
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            let expected64 = match platform {
+                Platform::SME2 { .. } => ffi_sme2::blake3_servil_sme2_packed64 as *const () as usize,
+                Platform::NEON { .. } => ffi_neon::blake3_servil_neon_p11_packed64 as *const () as usize,
+            };
+            for count in [group_len, 2 * group_len] {
+                let input = std::vec![0x5Au8; count * 64];
+                let mut out16 = std::vec![[0u8; 16]; count];
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                crate::many::hash_many_trunc16_on(&input, 64, 64, &crate::IV, 0, &mut out16, platform);
+                let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert!(ran16.contains(&expected64) && ran16.len() == 1, "aarch64 packed64 trunc16 count={count}: {ran16:?}");
+                if matches!(platform, Platform::NEON { .. }) && !crate::neon_hybrid::apple_cores() {
+                    let mut out32 = std::vec![[0u8; OUT_LEN]; count];
+                    crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                    crate::many::hash_many_on(&input, 64, 64, &crate::IV, 0, &mut out32, platform);
+                    let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                    assert!(ran32.contains(&expected64) && ran32.len() == 1, "non-Apple NEON packed64 full32 count={count}: {ran32:?}");
+                }
+            }
+        }
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -797,7 +842,7 @@ mod tests {
         let own = Platform::own_core();
         let platforms: &[Platform] = if own == detected { &[detected] } else { &[detected, own] };
         for &platform in platforms {
-            for len in [16usize, 32, 48] {
+            for len in [16usize, 32, 48, 64] {
                 for count in [8usize, 10, 11, 16, 19, 21, 22, 24, 26, 27, 32, 43] {
                     for at_end in [false, true] {
                         let mut input = Guarded::new(count * len, at_end);

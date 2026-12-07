@@ -130,4 +130,41 @@ fn threads_pipeline_and_pool_never_overread_under_guard_pages() {
         }
     }
     assert_eq!(seen_tags, vec![1, 2, 3, 4, 5], "pipeline must deliver all five distinct events in FIFO end order");
+
+    // 3. Packed<64> through both hash_many_multithreaded and Pipeline::batch under trailing guard pages (#639).
+    let mut p64_mt = Packed::<64>::new(2049);
+    for (i, slot) in p64_mt.iter_mut().enumerate() {
+        for (j, b) in slot.iter_mut().enumerate() {
+            *b = low_byte(i * 37 + j * 11 + 5);
+        }
+    }
+    let mut p64_mt_out = vec![[0u8; 32]; p64_mt.len()];
+    hash_many_multithreaded(Mode::Plain, &p64_mt, &mut p64_mt_out);
+    for (i, (slot, got)) in p64_mt.iter().zip(&p64_mt_out).enumerate() {
+        assert_eq!(got, blake3::hash(slot).as_bytes(), "Packed<64> mt {i}");
+    }
+
+    let mut p64_pipe = Pipeline::<usize, (), Packed<64>>::new(Mode::Plain, Limits { messages: 4, rooms: 0 });
+    for &(tag, count) in &[(10usize, 37usize), (11usize, 17_000usize)] {
+        let mut p = Packed::<64>::new(count);
+        for (i, slot) in p.iter_mut().enumerate() {
+            for (j, b) in slot.iter_mut().enumerate() {
+                *b = low_byte(tag * 13 + i * 29 + j * 7);
+            }
+        }
+        let msg = block_on(p64_pipe.message(tag, None));
+        p64_pipe.batch(msg, p, vec![[0u8; 32]; count].into_boxed_slice());
+    }
+    let mut p64_seen = Vec::new();
+    while p64_seen.len() < 2 {
+        if let Some(Event::Batch { tag, batch, digests }) = p64_pipe.next_event() {
+            for i in [0, batch.len() / 2, batch.len() - 1] {
+                assert_eq!(&digests[i], blake3::hash(&batch[i]).as_bytes(), "Packed<64> pipe tag={tag} i={i}");
+            }
+            p64_seen.push(tag);
+        } else {
+            block_on(p64_pipe.ready());
+        }
+    }
+    assert_eq!(p64_seen, vec![10, 11]);
 }

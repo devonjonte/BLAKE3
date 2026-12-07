@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Formally prove c/blake3_packed_sme2_aarch64.S and c/blake3_packed_neon_aarch64.S
-(all six direct-load AArch64 Packed<16/32/48> kernels: SME2 and NEON 8+3)
-equal to BLAKE3's Lean spec for ALL inputs, keys, and flags across
-groups in {0, 1, 2} under AAPCS64.
+(all eight direct-load AArch64 Packed<16/32/48/64> kernels: four 16-lane SME2
+and four 11-lane (8+3) NEON) equal to BLAKE3's Lean spec for ALL inputs, keys,
+and flags across groups in {0, 1, 2} under AAPCS64.
 """
 import os
 import shutil

@@ -112,10 +112,10 @@ pub fn hash_many<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; OU
 /// The first 16 bytes of each digest in a batch, in `mode`.
 ///
 /// `out[i]` becomes the first 16 bytes of `hash(message i)`. For packed 16-,
-/// 32-, and 48-byte batches (`&[[u8; N]]`, or `Packed<N>` in
-/// `blake3-servil`), the AVX-512, AVX2, Apple/AArch64 SME2, AArch64 NEON, and
-/// Arm Cortex-M55/M85 MVE packed kernels write 16-byte digests directly
-/// without a caller-side 32-to-16 byte scratch buffer or copy.
+/// 32-, 48-, and 64-byte batches (`&[[u8; N]]`, or `Packed<N>` in
+/// `blake3-servil`), the AVX-512, AVX2 (16/32/48 B), Apple/AArch64 SME2,
+/// AArch64 NEON, and Arm Cortex-M55/M85 MVE packed kernels write 16-byte
+/// digests directly without a caller-side 32-to-16 byte scratch buffer or copy.
 ///
 /// Requires one output a message (`out.len() == batch.count()`).
 ///

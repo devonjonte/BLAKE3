@@ -18,7 +18,7 @@ The gates of a commit, from what it changes against next:
   nothing but *.md files           none (the fast-forward alone)
   anything else                    the jobs of the tests' workflow on the
                                    commit (ci.yml), all green; check-builds;
-                                   causal (tools/causal_check.py);
+                                   causal (cargo-causal);
                                    tests on aarch64 and arm64
   benchmarked library code (src/, c/, build.rs, Cargo.toml, Cargo.lock,
                             threads/src/, threads/build.rs,
@@ -33,7 +33,7 @@ The gates of a commit, from what it changes against next:
 
 (November 28, 2026: Zooko approved replacing blind per-landing mutation
 testing (`tools/mutants/`, 5,225 lines + 12 survivor lists) with Causal
-Testing: `tools/causal_check.py` [fast deterministic red->green split
+Testing: `cargo-causal` [fast deterministic red->green split
 check] + cross-family semantic fault planting in Rule 2 reviews. See
 Servil Software Factory Manual, Chapter 2: Causal Testing.)
 
