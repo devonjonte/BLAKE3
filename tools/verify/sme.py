@@ -165,6 +165,15 @@ def step(m, pc, mnem, ops):
         a, b = m.v[zreg(ops[1])[0]], m.v[zreg(ops[2])[0]]
         m.v[d] = [x & y for x, y in zip(a, b)]
         return True
+    if mnem == "orr" and size == "d" and len(ops) == 3:
+        a, b = m.v[zreg(ops[1])[0]], m.v[zreg(ops[2])[0]]
+        m.v[d] = [x | y for x, y in zip(a, b)]
+        return True
+    if mnem == "mov" and size == "d" and len(ops) == 2:
+        src_r, src_sz = zreg(ops[1])
+        if src_r is not None and src_sz == "d":
+            m.v[d] = list(m.v[src_r])
+            return True
     if mnem == "ext" and size == "b" and len(ops) == 4:
         k = aarch64.imm(ops[3])
         assert zreg(ops[1])[0] == d and k % 4 == 0 and 0 <= k < 4 * LANES

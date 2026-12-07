@@ -1144,6 +1144,34 @@ impl TreeHasher {
         crate::ffi_packed::compress_chains_16_on(init, base_counters, steps, self.domain.key(), self.domain.flags(), out, self.platform());
     }
 
+    /// Find the smallest offset `i < count` where compressing single-block
+    /// `input` (`0..=64` bytes) at 64-bit counter
+    /// `start_counter.wrapping_add(i as u64)` produces output words `(w0, w1)`
+    /// satisfying `(w0 & word0_mask) == 0` and `(w1 & word1_mask) == 0`.
+    /// Returns `None` when no counter in `[0, count)` matches.
+    ///
+    /// Respects [`Self::on_this_core`] on Apple/AArch64 SME2 hosts. Panics if
+    /// `input.len() > BLOCK_LEN`.
+    pub fn find_counter_range_at(
+        &self,
+        input: &[u8],
+        start_counter: u64,
+        count: u32,
+        word0_mask: u32,
+        word1_mask: u32,
+    ) -> Option<u32> {
+        crate::ffi_packed::find_counter_range_at_on(
+            input,
+            start_counter,
+            count,
+            word0_mask,
+            word1_mask,
+            self.domain.key(),
+            self.domain.flags(),
+            self.platform(),
+        )
+    }
+
     /// Evaluate `init.len()` independent 32-byte iterated hash chains in this
     /// `TreeHasher`'s mode, advancing each chain by `steps` iterations and
     /// writing its final 16-byte state to `out[i]` (#584).
