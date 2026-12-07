@@ -400,6 +400,18 @@ mod tests {
                 platforms.push(p);
             }
         }
+        #[cfg(target_arch = "riscv64")]
+        {
+            if let Some(p) = Platform::riscv_zvkb() {
+                platforms.push(p);
+            }
+            if let Some(p) = Platform::riscv_zve32x() {
+                platforms.push(p);
+            }
+            if let Some(p) = Platform::riscv() {
+                platforms.push(p);
+            }
+        }
         platforms
     }
 

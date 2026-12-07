@@ -273,6 +273,14 @@ pub(crate) fn hash_packed_groups<const OUT: usize>(input: &[u8], len: usize, key
         done += hash_packed_groups_x86::<OUT>(input, len, key, root_flags, outputs, platform, crate::platform::wide_avx512());
     }
 
+    #[cfg(target_arch = "riscv64")]
+    if OUT <= 32 && matches!(platform, Platform::RiscvZve32x | Platform::RiscvZvkb) {
+        // Sound: `Platform::RiscvZve32x`/`RiscvZvkb` verified RVV (+Zvkb) and VLEN >= 128.
+        done += unsafe {
+            crate::riscv::hash_packed_rvv::<OUT>(input, len, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs, matches!(platform, Platform::RiscvZvkb))
+        };
+    }
+
     #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
     if OUT <= 32 {
         done += crate::cortex_m::hash_packed_mve::<OUT>(input, len, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs);

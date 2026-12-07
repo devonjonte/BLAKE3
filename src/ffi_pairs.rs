@@ -251,6 +251,22 @@ fn hash_pairs_on<const N: usize, const MSG_LEN: usize>(
         done += hash_pairs_x86::<N>(&prefix_w, start_u, children, key, root_flags, out, platform, crate::platform::wide_avx512());
     }
 
+    #[cfg(target_arch = "riscv64")]
+    if matches!(platform, Platform::RiscvZve32x | Platform::RiscvZvkb) {
+        // Sound: `Platform::RiscvZve32x`/`RiscvZvkb` verified RVV (+Zvkb) and VLEN >= 128.
+        done += unsafe {
+            crate::riscv::hash_pairs_rvv::<N, MSG_LEN>(
+                &prefix_w,
+                start_u,
+                children,
+                key,
+                flags | CHUNK_START | CHUNK_END | ROOT,
+                out,
+                matches!(platform, Platform::RiscvZvkb),
+            )
+        };
+    }
+
     #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
     {
         done += crate::cortex_m::hash_pairs_mve::<N, MSG_LEN>(&prefix_w, start_u, children, key, flags | CHUNK_START | CHUNK_END | ROOT, out);
