@@ -550,6 +550,28 @@ impl Platform {
             // The current assembly implementation always outputs at least 1 block.
             return;
         }
+        #[cfg(target_arch = "x86_64")]
+        const XOF0_MIN_BYTES: usize = 8 * BLOCK_LEN;
+        #[cfg(target_arch = "aarch64")]
+        const XOF0_MIN_BYTES: usize = 11 * BLOCK_LEN;
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let out = if block_len == 0 && out.len() >= XOF0_MIN_BYTES && *block == [0u8; BLOCK_LEN] {
+            #[cfg(target_arch = "aarch64")]
+            let done = {
+                let turn = Sme2Turn::take(*self, out.len() >= 16 * BLOCK_LEN);
+                crate::ffi_packed::xof_many_zero_on(cv, counter, flags, out, turn.platform())
+            };
+            #[cfg(target_arch = "x86_64")]
+            let done = crate::ffi_packed::xof_many_zero_on(cv, counter, flags, out, *self);
+            counter = counter.wrapping_add((done / BLOCK_LEN) as u64);
+            let rem = &mut out[done..];
+            if rem.is_empty() {
+                return;
+            }
+            rem
+        } else {
+            out
+        };
         match self {
             // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verification.
             #[cfg(target_arch = "x86_64")]

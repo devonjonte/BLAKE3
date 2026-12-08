@@ -66,26 +66,39 @@ fn neon_packed_tweak_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, 
 fn neon_packed_tweak_tail<const N: usize, const OUT: usize>(input: &[u8], counters: &[u64], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT]]) {
     const { assert!(N == 0 || N == 16 || N == 32 || N == 64, "tweak messages are 0, 16, 32, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
-    assert!((NEON_TWEAK_PAD_MIN..11).contains(&outputs.len()), "NEON tweak tail count must be in {NEON_TWEAK_PAD_MIN}..11");
-    assert_eq!(counters.len(), outputs.len(), "NEON tweak tail counters size mismatch");
-    assert_eq!(input.len(), outputs.len() * N, "NEON tweak tail input size mismatch");
+    let rem = outputs.len();
+    assert!((NEON_TWEAK_PAD_MIN..11).contains(&rem), "NEON tweak tail count must be in {NEON_TWEAK_PAD_MIN}..11");
+    assert_eq!(counters.len(), rem, "NEON tweak tail counters size mismatch");
+    assert_eq!(input.len(), rem * N, "NEON tweak tail input size mismatch");
     let kernel = neon_packed_tweak_kernel(N);
-    let mut pad_in = [[0u8; N]; 11];
+    let mut pad_in = core::mem::MaybeUninit::<[[u8; N]; 11]>::uninit();
     if N > 0 {
-        pad_in.as_flattened_mut()[..input.len()].copy_from_slice(input);
+        // Sound: `pad_in` holds `11 * N` bytes; we initialize `[0..input.len()]`
+        // from `input` and zero `[input.len()..11 * N]` so all `11 * N` bytes
+        // read by the assembly kernel are initialized.
+        unsafe {
+            let dst = pad_in.as_mut_ptr().cast::<u8>();
+            core::ptr::copy_nonoverlapping(input.as_ptr(), dst, input.len());
+            core::ptr::write_bytes(dst.add(input.len()), 0, 11 * N - input.len());
+        }
     }
-    let mut pad_ctrs = [0u64; 11];
-    pad_ctrs[..counters.len()].copy_from_slice(counters);
-    let mut pad_out = [[0u8; OUT]; 11];
+    let mut pad_ctrs = core::mem::MaybeUninit::<[u64; 11]>::uninit();
+    // Sound: initializes `[0..rem]` from `counters` and zeros `[rem..11]`.
+    unsafe {
+        let dst = pad_ctrs.as_mut_ptr().cast::<u64>();
+        core::ptr::copy_nonoverlapping(counters.as_ptr(), dst, rem);
+        core::ptr::write_bytes(dst.add(rem), 0, 11 - rem);
+    }
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; OUT]; 11]>::uninit();
     crate::ran_kernel(kernel as *const ());
     // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `kernel`
     // matches `N`, `pad_in` holds `11 * N` initialized readable bytes,
     // `pad_ctrs` holds 11 initialized `u64` counters, and `pad_out` holds 11
-    // writable `OUT`-byte slots (matching mode bits in `root_flags`).
+    // writable `OUT`-byte slots wholly written by the kernel.
     unsafe {
-        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast(), pad_ctrs.as_ptr());
+        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast(), pad_ctrs.as_ptr().cast());
+        core::ptr::copy_nonoverlapping(pad_out.as_ptr().cast::<[u8; OUT]>(), outputs.as_mut_ptr(), rem);
     }
-    outputs.copy_from_slice(&pad_out[..outputs.len()]);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -192,25 +205,37 @@ fn x86_packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
     const { assert!(N == 0 || N == 16 || N == 32 || N == 64, "tweak messages are 0, 16, 32, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
     const { assert!(W == 8 || W == 16 || W == 32, "x86 packed tweak tail width is 8, 16, or 32") };
-    assert!((X86_PACKED_PAD_MIN..W).contains(&outputs.len()), "x86 tweak tail count must be in {X86_PACKED_PAD_MIN}..{W}");
-    assert_eq!(counters.len(), outputs.len(), "x86 tweak tail counters size mismatch");
-    assert_eq!(input.len(), outputs.len() * N, "x86 tweak tail input size mismatch");
-    let mut pad_in = [[0u8; N]; W];
+    let rem = outputs.len();
+    assert!((X86_PACKED_PAD_MIN..W).contains(&rem), "x86 tweak tail count must be in {X86_PACKED_PAD_MIN}..{W}");
+    assert_eq!(counters.len(), rem, "x86 tweak tail counters size mismatch");
+    assert_eq!(input.len(), rem * N, "x86 tweak tail input size mismatch");
+    let mut pad_in = core::mem::MaybeUninit::<[[u8; N]; W]>::uninit();
     if N > 0 {
-        pad_in.as_flattened_mut()[..input.len()].copy_from_slice(input);
+        // Sound: `pad_in` holds `W * N` bytes; we initialize `[0..input.len()]`
+        // from `input` and zero `[input.len()..W * N]`.
+        unsafe {
+            let dst = pad_in.as_mut_ptr().cast::<u8>();
+            core::ptr::copy_nonoverlapping(input.as_ptr(), dst, input.len());
+            core::ptr::write_bytes(dst.add(input.len()), 0, W * N - input.len());
+        }
     }
-    let mut pad_ctrs = [0u64; W];
-    pad_ctrs[..counters.len()].copy_from_slice(counters);
-    let mut pad_out = [[0u8; OUT]; W];
+    let mut pad_ctrs = core::mem::MaybeUninit::<[u64; W]>::uninit();
+    // Sound: initializes `[0..rem]` from `counters` and zeros `[rem..W]`.
+    unsafe {
+        let dst = pad_ctrs.as_mut_ptr().cast::<u64>();
+        core::ptr::copy_nonoverlapping(counters.as_ptr(), dst, rem);
+        core::ptr::write_bytes(dst.add(rem), 0, W - rem);
+    }
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; OUT]; W]>::uninit();
     crate::ran_kernel(kernel as *const ());
     // Sound: caller verified AVX-512 (W in {16, 32}) or AVX2 (W == 8), `kernel`
     // matches `(N, W)`, `pad_in` holds `W * N` initialized readable bytes,
     // `pad_ctrs` holds `W` initialized `u64` counters, and `pad_out` holds `W`
-    // writable `OUT`-byte slots (matching mode bits in `root_flags`).
+    // writable `OUT`-byte slots wholly written by the kernel.
     unsafe {
-        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast(), pad_ctrs.as_ptr());
+        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast(), pad_ctrs.as_ptr().cast());
+        core::ptr::copy_nonoverlapping(pad_out.as_ptr().cast::<[u8; OUT]>(), outputs.as_mut_ptr(), rem);
     }
-    outputs.copy_from_slice(&pad_out[..outputs.len()]);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -908,6 +933,122 @@ pub(crate) fn compress_counter_range_on<const OUT: usize>(
     }
 }
 
+/// Zero-input sequential XOF (`block_len == 0`, 64-byte full output blocks)
+/// using Round-0-hoisted `xof0` kernels across non-`u32`-wrapping segments.
+/// Returns the number of output bytes written (a multiple of `BLOCK_LEN`).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) fn xof_many_zero_on(cv: &CVWords, start_counter: u64, flags: u8, out: &mut [u8], platform: Platform) -> usize {
+    assert_eq!(out.len() % crate::BLOCK_LEN, 0, "whole blocks only");
+    let n_blocks = out.len() / crate::BLOCK_LEN;
+    #[cfg(target_arch = "x86_64")]
+    if !matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
+        return 0;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if !matches!(platform, Platform::NEON | Platform::SME2) {
+        return 0;
+    }
+
+    let flags32 = u32::from(flags);
+    let mut offset = 0usize;
+    while offset < n_blocks {
+        let cur_ctr = start_counter.wrapping_add(offset as u64);
+        let non_wrap = (u64::from(u32::MAX) - (cur_ctr & 0xFFFF_FFFF)) + 1;
+        let seg_len = (n_blocks - offset).min(usize::try_from(non_wrap).unwrap_or(usize::MAX));
+        let seg_out = &mut out[offset * crate::BLOCK_LEN..(offset + seg_len) * crate::BLOCK_LEN];
+        let mut done = 0usize;
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            if matches!(platform, Platform::AVX512 { .. }) {
+                let g32 = (seg_len - done) / 32;
+                if g32 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_x86::blake3_servil_avx512_xof0_x32 as *const ());
+                    // Sound: `Platform::AVX512` verified AVX-512F+VL; `seg_out[done*64..]` covers
+                    // `32 * g32` 64-byte slots and `ctr as u32` plus `32 * g32 - 1` does not wrap.
+                    unsafe {
+                        ffi_x86::blake3_servil_avx512_xof0_x32(ctr, g32 as u64, cv.as_ptr(), flags32, seg_out[done * crate::BLOCK_LEN..].as_mut_ptr());
+                    }
+                    done += g32 * 32;
+                }
+                let g16 = (seg_len - done) / 16;
+                if g16 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_x86::blake3_servil_avx512_xof0 as *const ());
+                    // Sound: `Platform::AVX512` verified AVX-512F+VL; `seg_out[done*64..]` covers
+                    // `16 * g16` 64-byte slots without `u32` wrap.
+                    unsafe {
+                        ffi_x86::blake3_servil_avx512_xof0(ctr, g16 as u64, cv.as_ptr(), flags32, seg_out[done * crate::BLOCK_LEN..].as_mut_ptr());
+                    }
+                    done += g16 * 16;
+                }
+            }
+            if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
+                let g8 = (seg_len - done) / 8;
+                if g8 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_x86::blake3_servil_avx2_xof0 as *const ());
+                    // Sound: `Platform::AVX2`/`AVX512` verified AVX2; `seg_out[done*64..]` covers
+                    // `8 * g8` 64-byte slots without `u32` wrap.
+                    unsafe {
+                        ffi_x86::blake3_servil_avx2_xof0(ctr, g8 as u64, cv.as_ptr(), flags32, seg_out[done * crate::BLOCK_LEN..].as_mut_ptr());
+                    }
+                    done += g8 * 8;
+                }
+            }
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        {
+            if matches!(platform, Platform::SME2) {
+                let g16 = (seg_len - done) / 16;
+                if g16 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_xof0 as *const ());
+                    // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
+                    // TPIDR2_EL0 before entering streaming mode; `seg_out[done*64..]` covers
+                    // `16 * g16` 64-byte slots without `u32` wrap.
+                    let svl =
+                        unsafe { ffi_sme2::blake3_servil_sme2_xof0(ctr, g16 as u64, cv.as_ptr(), flags32, seg_out[done * crate::BLOCK_LEN..].as_mut_ptr()) };
+                    if svl == 16 {
+                        done += g16 * 16;
+                    }
+                }
+            }
+            if matches!(platform, Platform::NEON | Platform::SME2) {
+                let g11 = (seg_len - done) / 11;
+                if g11 > 0 {
+                    let ctr = cur_ctr.wrapping_add(done as u64);
+                    crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_xof0 as *const ());
+                    // Sound: AArch64 NEON is architectural; `seg_out[done*64..]` covers
+                    // `11 * g11` 64-byte slots without `u32` wrap.
+                    unsafe {
+                        ffi_neon::blake3_servil_neon_p11_xof0(ctr, g11 as u64, cv.as_ptr(), flags32, seg_out[done * crate::BLOCK_LEN..].as_mut_ptr());
+                    }
+                    done += g11 * 11;
+                }
+            }
+        }
+
+        if offset + seg_len < n_blocks {
+            // Crossing a 32-bit counter wrap boundary with more blocks ahead:
+            // finish this segment's tiny remainder so the next segment uses `xof0`.
+            let zero = [0u8; crate::BLOCK_LEN];
+            for i in done..seg_len {
+                let blk = platform.compress_xof(cv, &zero, 0, cur_ctr.wrapping_add(i as u64), flags);
+                seg_out[i * crate::BLOCK_LEN..(i + 1) * crate::BLOCK_LEN].copy_from_slice(&blk);
+            }
+            offset += seg_len;
+        } else {
+            // Final segment: leave `< 8` (x86) / `< 11` (AArch64) tail for the caller's SIMD tail.
+            offset += done;
+            break;
+        }
+    }
+    offset * crate::BLOCK_LEN
+}
+
 /// Zero-input sequential counter-range dispatch using Round-0-hoisted
 /// `tweak_range0` kernels across non-`u32`-wrapping segments.
 fn compress_range0_on<const OUT: usize>(start_counter: u64, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) {
@@ -1393,6 +1534,26 @@ pub(crate) fn compress_chains_16_strided_on(
                 }
             }
             if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
+                if matches!(platform, Platform::AVX2 { .. }) {
+                    let g9 = (seg_len - done) / 9;
+                    if g9 >= 2 {
+                        let ctr = cur_ctr.wrapping_add((done as u64).wrapping_mul(u64::from(lane_stride)));
+                        crate::ran_kernel(ffi_x86::blake3_servil_avx2_tweak_chain16_strided_p9 as *const ());
+                        // Sound: `Platform::AVX2` verified AVX2; slices cover `9 * g9` lanes
+                        // inside `[0..seg_len)` without `u32` wrap.
+                        unsafe {
+                            ffi_x86::blake3_servil_avx2_tweak_chain16_strided_p9(
+                                seg_in[done..].as_ptr().cast(),
+                                g9 as u64,
+                                key.as_ptr(),
+                                flags_steps_stride,
+                                seg_out[done..].as_mut_ptr().cast(),
+                                ctr,
+                            );
+                        }
+                        done += g9 * 9;
+                    }
+                }
                 let g8 = (seg_len - done) / 8;
                 if g8 > 0 {
                     let ctr = cur_ctr.wrapping_add((done as u64).wrapping_mul(u64::from(lane_stride)));
@@ -1716,18 +1877,60 @@ fn x86_tweak_chain16_tail<const W: usize>(
 ) {
     let rem = out.len();
     assert!(rem > 0 && rem < W, "chain tail count must be in 1..{W}");
-    let mut pad_in = [[0u8; 16]; W];
-    let mut pad_ctrs = [0u64; W];
-    let mut pad_out = [[0u8; 16]; W];
-    pad_in[..rem].copy_from_slice(init);
-    pad_ctrs[..rem].copy_from_slice(counters);
-    crate::ran_kernel(kernel as *const ());
-    // Sound: caller verified the target ISA; `pad_in`, `pad_ctrs`, and `pad_out`
-    // hold `W` contiguous slots covering 1 group.
+    let mut pad_in = core::mem::MaybeUninit::<[[u8; 16]; W]>::uninit();
+    let mut pad_ctrs = core::mem::MaybeUninit::<[u64; W]>::uninit();
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; 16]; W]>::uninit();
+    // Sound: initializes `[0..rem]` from `init`/`counters` and zeros `[rem..W]`.
     unsafe {
-        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), flags_and_steps, pad_out.as_mut_ptr().cast(), pad_ctrs.as_ptr());
+        let di = pad_in.as_mut_ptr().cast::<[u8; 16]>();
+        core::ptr::copy_nonoverlapping(init.as_ptr(), di, rem);
+        core::ptr::write_bytes(di.add(rem), 0, W - rem);
+        let dc = pad_ctrs.as_mut_ptr().cast::<u64>();
+        core::ptr::copy_nonoverlapping(counters.as_ptr(), dc, rem);
+        core::ptr::write_bytes(dc.add(rem), 0, W - rem);
     }
-    out.copy_from_slice(&pad_out[..rem]);
+    crate::ran_kernel(kernel as *const ());
+    // Sound: caller verified the target ISA; `pad_in` and `pad_ctrs` hold `W`
+    // initialized slots and `pad_out` holds `W` writable 16-byte slots wholly
+    // written by the kernel.
+    unsafe {
+        kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), flags_and_steps, pad_out.as_mut_ptr().cast(), pad_ctrs.as_ptr().cast());
+        core::ptr::copy_nonoverlapping(pad_out.as_ptr().cast::<[u8; 16]>(), out.as_mut_ptr(), rem);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn neon_tweak_chain16_tail(init: &[[u8; 16]], counters: &[u64], key: &CVWords, flags_and_steps: u64, out: &mut [[u8; 16]]) {
+    let rem = out.len();
+    assert!((NEON_TWEAK_PAD_MIN..11).contains(&rem), "NEON chain tail count must be in {NEON_TWEAK_PAD_MIN}..11");
+    let mut pad_in = core::mem::MaybeUninit::<[[u8; 16]; 11]>::uninit();
+    let mut pad_ctrs = core::mem::MaybeUninit::<[u64; 11]>::uninit();
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; 16]; 11]>::uninit();
+    // Sound: initializes `[0..rem]` from `init`/`counters` and zeros `[rem..11]`.
+    unsafe {
+        let di = pad_in.as_mut_ptr().cast::<[u8; 16]>();
+        core::ptr::copy_nonoverlapping(init.as_ptr(), di, rem);
+        core::ptr::write_bytes(di.add(rem), 0, 11 - rem);
+        let dc = pad_ctrs.as_mut_ptr().cast::<u64>();
+        core::ptr::copy_nonoverlapping(counters.as_ptr(), dc, rem);
+        core::ptr::write_bytes(dc.add(rem), 0, 11 - rem);
+    }
+    crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_tweak_chain16 as *const ());
+    // Sound: AArch64 NEON is architectural; `pad_in` and `pad_ctrs` hold 11
+    // initialized slots and `pad_out` holds 11 writable 16-byte slots wholly
+    // written by the kernel.
+    unsafe {
+        ffi_neon::blake3_servil_neon_p11_tweak_chain16(
+            pad_in.as_ptr().cast(),
+            1,
+            key.as_ptr(),
+            flags_and_steps,
+            pad_out.as_mut_ptr().cast(),
+            pad_ctrs.as_ptr().cast(),
+        );
+        core::ptr::copy_nonoverlapping(pad_out.as_ptr().cast::<[u8; 16]>(), out.as_mut_ptr(), rem);
+    }
 }
 
 /// Evaluate `steps` iterated 16-byte single-block compressions per lane,
@@ -1930,6 +2133,27 @@ pub(crate) fn compress_chains_16_on(init: &[[u8; 16]], base_counters: &[u64], st
                     );
                 }
                 done += g11 * 11;
+            }
+            let rem = out.len() - done;
+            if rem >= NEON_TWEAK_PAD_MIN {
+                if done > 0 {
+                    let tail = out.len() - 11;
+                    crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_tweak_chain16 as *const ());
+                    // Sound: `done > 0` guarantees `out.len() >= 11`; recomputing trailing lanes writes identical bytes.
+                    unsafe {
+                        ffi_neon::blake3_servil_neon_p11_tweak_chain16(
+                            init[tail..].as_ptr().cast(),
+                            1,
+                            key.as_ptr(),
+                            flags_and_steps,
+                            out[tail..].as_mut_ptr().cast(),
+                            base_counters[tail..].as_ptr(),
+                        );
+                    }
+                } else {
+                    neon_tweak_chain16_tail(&init[done..], &base_counters[done..], key, flags_and_steps, &mut out[done..]);
+                }
+                done += rem;
             }
         }
     }
@@ -2180,11 +2404,23 @@ mod ffi_x86 {
             out: *mut u8,
             start_ctr: u64,
         );
+        pub fn blake3_servil_avx2_tweak_chain16_strided_p9(
+            input: *const u8,
+            groups: u64,
+            key: *const u32,
+            flags_steps_stride: u64,
+            out: *mut u8,
+            start_ctr: u64,
+        );
         pub fn blake3_servil_avx2_tweak_chain16_strided(input: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64);
 
         pub fn blake3_servil_avx512_tweak_range0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx2_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+
+        pub fn blake3_servil_avx512_xof0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx512_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_avx2_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
 
         pub fn blake3_servil_avx512_tweak_range16_x32(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
@@ -2244,6 +2480,7 @@ mod ffi_sme2 {
             start_ctr: u64,
         ) -> u64;
         pub fn blake3_servil_sme2_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
+        pub fn blake3_servil_sme2_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_seq32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_find32(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64;
@@ -2273,6 +2510,7 @@ mod ffi_neon {
             start_ctr: u64,
         );
         pub fn blake3_servil_neon_p11_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
+        pub fn blake3_servil_neon_p11_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_tweak_seq32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_tweak_find32(input32: *const u32, start_ctr: u64, key: *const u32, flags: u32, masks_01: u64, groups: u64) -> u64;
@@ -2960,7 +3198,7 @@ mod tests {
         for start in [((0x9u64) << 54) | (0x60u64 << 46), 0x0001_0000_FFFF_FFCCu64, 0x0001_0000_FFFF_FFFEu64] {
             for stride in [0u32, 1, 4, 7] {
                 for steps in [0u32, 1, 3] {
-                    for count in [0usize, 1, 2, 3, 7, 8, 9, 11, 16, 17, 22, 31, 32, 33, 48, 64, 67] {
+                    for count in [0usize, 1, 2, 3, 7, 8, 9, 11, 16, 17, 18, 19, 22, 31, 32, 33, 38, 48, 64, 67, 68, 70, 105] {
                         let mut init = std::vec![[0u8; 16]; count];
                         for i in 0..count {
                             for j in 0..16 {
@@ -3014,6 +3252,67 @@ mod tests {
                         let want = ref_compress_at(&key_words, crate::KEYED_HASH, &inputs[i], start.wrapping_add(i as u64));
                         assert_eq!(out32[i], want, "seq32 start={start:#x} count={count} i={i}");
                         assert_eq!(out16[i], want[..16], "seq32_t16 start={start:#x} count={count} i={i}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn xof_many_zero_matches_official_blake3_across_lengths_and_wraps() {
+        crate::initialize();
+        let key = [0x63u8; 32];
+        let mut key_words = [0u32; 8];
+        for (w, ch) in key_words.iter_mut().zip(key.chunks_exact(4)) {
+            *w = u32::from_le_bytes(ch.try_into().unwrap());
+        }
+        let mut platforms = std::vec![Platform::detect()];
+        #[cfg(target_arch = "x86_64")]
+        if let Some(p) = Platform::avx2() {
+            platforms.push(p);
+        }
+        #[cfg(target_arch = "aarch64")]
+        platforms.push(Platform::NEON);
+
+        // 1. Public OutputReader XOF API with 0-byte input at normal, BLINCS-0x63, and u32-wrap positions.
+        let starts: [u64; 3] = [0, ((0x8u64) << 54) | ((0x63u64) << 46), 0x0000_0001_FFFF_FFFBu64];
+        for start in starts {
+            for blocks in [0usize, 1, 7, 8, 9, 11, 15, 16, 17, 22, 31, 32, 33, 47, 48, 64, 67, 99] {
+                let nbytes = blocks * crate::BLOCK_LEN;
+                let mut got = std::vec![0u8; nbytes];
+                let mut rdr = crate::Hasher::new(Mode::Keyed(&key), None).finalize_xof();
+                rdr.set_position(start * 64);
+                rdr.fill(&mut got);
+
+                let mut want = std::vec![0u8; nbytes];
+                let mut ref_rdr = blake3::Hasher::new_keyed(&key).finalize_xof();
+                ref_rdr.set_position(start * 64);
+                ref_rdr.fill(&mut want);
+                assert_eq!(got, want, "OutputReader 0B XOF mismatch start={start:#x} blocks={blocks}");
+            }
+        }
+
+        // 2. Direct Platform::xof_many across platforms including u32::MAX wrap, 58-bit BLINCS
+        //    counter, and non-zero block with block_len == 0 (must not take xof0).
+        let flags = crate::KEYED_HASH | CHUNK_START | CHUNK_END | ROOT;
+        let zero_blk = [0u8; crate::BLOCK_LEN];
+        let nonzero_blk = [0xA5u8; crate::BLOCK_LEN];
+        for platform in platforms {
+            for start in [0u64, 0xFFFF_FFFCu64, (1u64 << 58) - 5] {
+                for blocks in [0usize, 1, 7, 8, 11, 16, 17, 32, 35, 64, 71] {
+                    let nbytes = blocks * crate::BLOCK_LEN;
+                    let mut got = std::vec![0u8; nbytes];
+                    platform.xof_many(&key_words, &zero_blk, 0, start, flags, &mut got);
+                    for b in 0..blocks {
+                        let want = platform.compress_xof(&key_words, &zero_blk, 0, start.wrapping_add(b as u64), flags);
+                        assert_eq!(&got[b * 64..(b + 1) * 64], &want, "xof_many 0B mismatch start={start:#x} blocks={blocks} b={b}");
+                    }
+
+                    let mut got_nz = std::vec![0u8; nbytes];
+                    platform.xof_many(&key_words, &nonzero_blk, 0, start, flags, &mut got_nz);
+                    for b in 0..blocks {
+                        let want = platform.compress_xof(&key_words, &nonzero_blk, 0, start.wrapping_add(b as u64), flags);
+                        assert_eq!(&got_nz[b * 64..(b + 1) * 64], &want, "xof_many nonzero-block mismatch start={start:#x} blocks={blocks} b={b}");
                     }
                 }
             }
