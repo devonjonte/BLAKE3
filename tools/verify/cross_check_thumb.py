@@ -412,7 +412,7 @@ SECTIONS {
 HARNESS_MVE_C = """\
 #include <stdint.h>
 
-extern void blake3_servil_compress4_mve(
+extern void MVE_KERNEL(
     uint32_t *cv4,
     const uint32_t *msg4,
     const uint32_t *meta4);
@@ -475,7 +475,7 @@ static uint32_t call_mve_checked(
         "ldmia r3, {r4-r11}\\n"          /* 4th arg: saved_r -> seed r4..r11 */
         "push.w {r3, r12}\\n"            /* +8 -> 108 bytes */
         "sub.w sp, sp, #4\\n"            /* +4 -> 112 bytes (8-byte AAPCS aligned!) */
-        "bl blake3_servil_compress4_mve\\n"
+        "bl MVE_KERNEL_SYM\\n"
         "add.w sp, sp, #4\\n"
         "pop.w {r3, r12}\\n"
         /* Check r4..r11 against saved_r into r0. */
@@ -511,16 +511,17 @@ static uint32_t call_mve_checked(
 
 __attribute__((noinline, used))
 void run_mve_tests(void) {
-    uint32_t cv4[32];
+    uint32_t cv4[MVE_OUT_WORDS];
     for (uint32_t i = 0; i < NUM_MVE_CASES; i++) {
         const struct MveCase *tc = &MVE_CASES[i];
         for (int w = 0; w < 32; w++) cv4[w] = tc->cv4[w];
+        for (int w = 32; w < MVE_OUT_WORDS; w++) cv4[w] = 0u;
         uint32_t abi_err = call_mve_checked(cv4, tc->msg4, tc->meta4, tc->saved_r, tc->saved_q);
         put_str("MVE ");
         put_hex32(i);
         put_str(" ");
         put_hex32(abi_err);
-        for (int w = 0; w < 32; w++) {
+        for (int w = 0; w < MVE_OUT_WORDS; w++) {
             put_str(" ");
             put_hex32(cv4[w]);
         }
@@ -568,12 +569,14 @@ def make_mve_cases(n):
     return cases
 
 
-def run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q):
-    cv4_b = b"".join(struct.pack("<I", w) for w in cv4)
+def run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q, out_words=8):
+    out_u32 = 4 * out_words
+    out_b = 16 * out_words
+    cv4_b = b"".join(struct.pack("<I", w) for w in cv4) + b"\x00" * (out_b - 128)
     msg4_b = b"".join(struct.pack("<I", w) for w in msg4)
     meta4_b = b"".join(struct.pack("<I", w) for w in meta4)
     regions = {
-        "cv4": Region("cv4", 128, True, lambda o: BitVecVal(cv4_b[o], 8), align=4),
+        "cv4": Region("cv4", out_b, True, lambda o: BitVecVal(cv4_b[o], 8), align=4),
         "msg4": Region("msg4", 256, False, lambda o: BitVecVal(msg4_b[o], 8), align=4),
         "meta4": Region("meta4", 64, False, lambda o: BitVecVal(meta4_b[o], 8), align=4),
         "stack": Region("stack", 4096, True, None, align=8),
@@ -588,25 +591,26 @@ def run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q):
     m.r["r1"] = Ptr("msg4", 0)
     m.r["r2"] = Ptr("meta4", 0)
     thumb.run(m, entry)
-    out_bytes = bytes(simplify(regions["cv4"].read_byte(o)).as_long() for o in range(128))
-    out_words = list(struct.unpack("<32I", out_bytes))
+    out_bytes = bytes(simplify(regions["cv4"].read_byte(o)).as_long() for o in range(out_b))
+    out_words_res = list(struct.unpack(f"<{out_u32}I", out_bytes))
     if [simplify(m.r[f"r{4 + i}"]).as_long() for i in range(8)] != saved_r:
         raise AssertionError("MVE model r4..r11 clobbered")
     for q in range(4):
         got_q = [simplify(v).as_long() for v in m.qreg(f"q{4 + q}")]
         if got_q != saved_q[4 * q:4 * q + 4]:
             raise AssertionError(f"MVE model q{4 + q} clobbered")
-    return out_words
+    return out_words_res
 
 
-def check_mve(qemu, n):
+def check_mve(qemu, n, name="blake3_servil_compress4_mve", out_words=8):
     cases = make_mve_cases(n)
+    out_u32 = 4 * out_words
     src_asm = os.path.join(ROOT_DIR, "c", "blake3_mve_thumbv8m.S")
     obj_asm = thumb.assemble(src_asm, mcpu="cortex-m55")
     syms = thumb.symbols(obj_asm)
-    entry = syms["blake3_servil_compress4_mve"]
-    stop = syms["blake3_servil_compress4_mve_end"]
-    code = thumb.disassemble(obj_asm, entry, stop, mcpu="cortex-m55", section=".text.blake3_servil_compress4_mve")
+    entry = syms[name]
+    stop = syms[f"{name}_end"]
+    code = thumb.disassemble(obj_asm, entry, stop, mcpu="cortex-m55", section=f".text.{name}")
 
     d = tempfile.mkdtemp()
     with open(os.path.join(d, "mve_cases.h"), "w") as f:
@@ -627,7 +631,13 @@ def check_mve(qemu, n):
     ld_path = os.path.join(d, "m55.ld")
     elf_path = os.path.join(d, "mve_harness.elf")
     with open(c_path, "w") as f:
-        f.write(HARNESS_MVE_C)
+        c_src = (
+            HARNESS_MVE_C
+            .replace("MVE_KERNEL_SYM", name)
+            .replace("MVE_KERNEL", name)
+            .replace("MVE_OUT_WORDS", str(out_u32))
+        )
+        f.write(c_src)
     with open(ld_path, "w") as f:
         f.write(LINKER_SCRIPT_M55)
 
@@ -668,16 +678,16 @@ def check_mve(qemu, n):
         abi_err = int(parts[2], 16)
         if abi_err != 0:
             raise AssertionError(f"MVE case {idx}: QEMU reported callee-saved GPR/Q clobber mask {abi_err:#x}")
-        qemu_words = [int(w, 16) for w in parts[3:35]]
+        qemu_words = [int(w, 16) for w in parts[3:3 + out_u32]]
         cv4, msg4, meta4, saved_r, saved_q = cases[idx]
-        mod_words = run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q)
+        mod_words = run_mve_model(code, entry, cv4, msg4, meta4, saved_r, saved_q, out_words=out_words)
         if qemu_words != mod_words:
-            raise AssertionError(f"MVE case {idx} mismatch:\n  QEMU : {qemu_words}\n  model: {mod_words}")
+            raise AssertionError(f"MVE {name} case {idx} mismatch:\n  QEMU : {qemu_words}\n  model: {mod_words}")
         seen_indices.add(idx)
 
     if seen_indices != set(range(len(cases))):
         raise AssertionError(f"expected MVE cases 0..{len(cases) - 1}, parsed {len(seen_indices)} distinct (stderr={proc.stderr!r})")
-    print(f"cross_check_thumb: {len(seen_indices)}/{len(cases)} random 4-lane MVE cases ({4 * len(seen_indices)} compressions, UNALIGN_TRP=1, r4..r11 + q4..q7 ABI check) match QEMU cortex-m55 bit-for-bit")
+    print(f"cross_check_thumb: {len(seen_indices)}/{len(cases)} random 4-lane {name} cases ({4 * len(seen_indices)} compressions, out={out_words}w, UNALIGN_TRP=1, r4..r11 + q4..q7 ABI check) match QEMU cortex-m55 bit-for-bit")
 
 
 HARNESS_CHAIN_C = """\
@@ -1161,5 +1171,7 @@ if __name__ == "__main__":
     qemu = _qemu()
     if qemu:
         check_chains(qemu)
-        check_mve(qemu, int(sys.argv[1]) if len(sys.argv) > 1 else 40)
+        n_mve = int(sys.argv[1]) if len(sys.argv) > 1 else 40
+        check_mve(qemu, n_mve, "blake3_servil_compress4_mve", out_words=8)
+        check_mve(qemu, n_mve, "blake3_servil_compress4_xof_mve", out_words=16)
         check_mve_chains(qemu)

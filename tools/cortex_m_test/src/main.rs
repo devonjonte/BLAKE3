@@ -613,7 +613,36 @@ fn run_tests() {
 
     puts(b"  [ok] TreeHasher batch, trunc16, pairs16, chains, merkle-path, counter-range, find\n\0");
 
-    // 5. Constant-time Hash::eq (ct::eq_32)
+    // 5. Multi-block XOF (`OutputReader::fill` -> 4-lane Helium MVE `xof_many` on M55):
+    // verifies 1..=16 block fills, unaligned output slices (+1/+2/+3) under
+    // `CCR.UNALIGN_TRP = 1`, and 32-bit block-counter wraparound against
+    // block-by-block seeking.
+    {
+        let mut h = Hasher::new(Mode::Keyed(TEST_KEY), None);
+        h.update(b"cortex-m multi-block XOF test payload for 4-lane MVE");
+        let base_pos = (u64::from(u32::MAX) - 2) * 64;
+        for &start_pos in &[0u64, base_pos] {
+            let mut single = [0u8; 16 * 64];
+            for blk in 0..16usize {
+                let mut r1 = h.finalize_xof();
+                r1.set_position(start_pos + (blk as u64) * 64);
+                r1.fill(&mut single[blk * 64..(blk + 1) * 64]);
+            }
+            for &nblocks in &[1usize, 2, 3, 4, 5, 7, 8, 9, 16] {
+                let mut raw = [0u8; 16 * 64 + 4];
+                for align in 0..4usize {
+                    let dst = &mut raw[align..align + nblocks * 64];
+                    let mut r = h.finalize_xof();
+                    r.set_position(start_pos);
+                    r.fill(dst);
+                    check(dst == &single[..nblocks * 64], b"multi-block XOF fill mismatch\0");
+                }
+            }
+        }
+    }
+    puts(b"  [ok] multi-block XOF (1..16 blocks, unaligned +1..+3, u32 counter wrap)\n\0");
+
+    // 6. Constant-time Hash::eq (ct::eq_32)
     let h1 = hash(b"cortex-m constant-time equality test");
     let h2 = Hash::from_bytes(*h1.as_bytes());
     check(h1 == h2, b"Hash::eq equal failed\0");

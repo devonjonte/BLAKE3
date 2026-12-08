@@ -554,6 +554,9 @@ impl Platform {
             // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verification.
             #[cfg(target_arch = "x86_64")]
             Platform::AVX512 => unsafe { crate::avx512::xof_many(cv, block, block_len, counter, flags, out) },
+            // Sound: `Platform::AVX2` is constructed only after CPUID + XCR0 verification.
+            #[cfg(target_arch = "x86_64")]
+            Platform::AVX2 => unsafe { crate::avx2::xof_many(cv, block, block_len, counter, flags, out) },
             _ => {
                 // On SME2, whole groups of sixteen blocks on the extended-
                 // output kernel, under the process's turn; the rest below.
@@ -579,11 +582,19 @@ impl Platform {
                         crate::neon_hybrid::xof_tail(cv, block, block_len, counter.wrapping_add((done / BLOCK_LEN) as u64), flags, &mut out[done..]);
                     }
                 }
-                // SSE4.1/AVX2 (x86-64) and Tier 2 scalar targets, without an xof_many kernel: block by block.
+                // On Arm Cortex-M55/M85 with Helium MVE, run 4-lane MVE XOF for
+                // full 4-block groups and 2..=3 block tails; at most 1 block falls through.
+                #[cfg(blake3_cortex_m_mve)]
+                let out = {
+                    let done = crate::cortex_m::xof_many(cv, block, block_len, counter, flags, out);
+                    counter = counter.wrapping_add((done / BLOCK_LEN) as u64);
+                    &mut out[done..]
+                };
+                // SSE4.1 (x86-64), Cortex-M scalar tails, and Tier 2 scalar targets: block by block.
                 #[cfg(not(target_arch = "aarch64"))]
                 for out_array in out.as_chunks_mut::<BLOCK_LEN>().0 {
                     *out_array = self.compress_xof(cv, block, block_len, counter, flags);
-                    counter += 1;
+                    counter = counter.wrapping_add(1);
                 }
             }
         }

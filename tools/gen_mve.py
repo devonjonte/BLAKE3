@@ -326,17 +326,18 @@ def _emit_chain_mve(out, name, nwords, out_words):
 
 def _emit_compress4_mve(out, name, nwords=16, out_words=8):
     """Emit a 4-lane vertical Helium MVE BLAKE3 compression kernel with
-    zero-word pruning (`nwords` in {4, 8, 12, 16}) and `out_words` in {8, 12}.
+    zero-word pruning (`nwords` in {4, 8, 12, 16}) and `out_words` in {8, 12, 16}.
 
     ABI: fn(cv4: *mut u32, msg4: *const u32, meta4: *const u32)
-      - cv4: 8 (or 12 when out_words == 12) transposed 4-lane words; input
+      - cv4: 8 (or 12 / 16 when out_words > 8) transposed 4-lane words; input
         cv4[0..8] holds the 8 chaining-value words and is overwritten in place
-        with output words 0..out_words (when out_words == 12, cv4[8..12] is
-        written with state[8..12] ^ input_cv4[0..4] for 40/48 B single-block XOF).
+        with output words 0..out_words (when out_words > 8, cv4[8..out_words] is
+        written with state[8..out_words] ^ input_cv4[0..(out_words - 8)] for
+        48/64 B XOF output).
       - msg4: at least `nwords` transposed 4-lane words (`msg4[nwords..16] == 0`).
       - meta4: [counter_lo[4], counter_hi[4], block_len[4], flags[4]].
     """
-    assert out_words in (8, 12) and 1 <= nwords <= 16
+    assert out_words in (8, 12, 16) and 1 <= nwords <= 16
     out.extend([
         f'.section .text.{name},"ax",%progbits',
         ".balign 4",
@@ -365,10 +366,10 @@ def _emit_compress4_mve(out, name, nwords=16, out_words=8):
             _g_pruned(out, a, b, c, d, sched[2 * g_idx], sched[2 * g_idx + 1], nwords)
         for g_idx, (a, b, c, d) in enumerate(DIAGS):
             _g_pruned(out, a, b, c, d, sched[8 + 2 * g_idx], sched[8 + 2 * g_idx + 1], nwords)
-    # When out_words == 12 (single-block XOF <= 48 B), compute cv4[8..12] = state[8..12] ^ input_cv4[0..4]
-    # BEFORE overwriting cv4[0..8]!
-    if out_words == 12:
-        for i in range(4):
+    # When out_words > 8 (XOF output), compute cv4[8..out_words] =
+    # state[8..out_words] ^ input_cv4[0..(out_words - 8)] BEFORE overwriting cv4[0..8]!
+    if out_words > 8:
+        for i in range(out_words - 8):
             out.append(f"    vldrw.u32 q0, [r0, #{16 * i}]")
             out.append(f"    vldrw.u32 q1, [sp, #{_state_off(8 + i)}]")
             out.append("    veor q0, q0, q1")
@@ -399,6 +400,7 @@ def generate():
         ".thumb",
     ]
     _emit_compress4_mve(out, "blake3_servil_compress4_mve", nwords=16, out_words=8)
+    _emit_compress4_mve(out, "blake3_servil_compress4_xof_mve", nwords=16, out_words=16)
     _emit_compress4_mve(out, "blake3_servil_compress4_w4_mve", nwords=4, out_words=8)
     _emit_compress4_mve(out, "blake3_servil_compress4_w8_mve", nwords=8, out_words=8)
     _emit_compress4_mve(out, "blake3_servil_compress4_w12_mve", nwords=12, out_words=8)

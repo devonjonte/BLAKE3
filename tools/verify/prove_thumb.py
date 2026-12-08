@@ -402,6 +402,28 @@ def prove_chain_mve(obj, name, active_words, out_words, steps_list=(1, 2, 3)):
     return len(code)
 
 
+def prove_mve_xof_control():
+    """Planted-fault control: verify `prove_compress4_mve(..., out_words=16)`
+    rejects a kernel that drops the upper-half CV XOR (`vstrw q1` instead of
+    `veor q0, q0, q1; vstrw q0`)."""
+    import tempfile
+    src_text = open(os.path.join(ROOT_DIR, "c", "blake3_mve_thumbv8m.S")).read()
+    marker = "blake3_servil_compress4_xof_mve:"
+    assert marker in src_text
+    head, tail = src_text.split(marker, 1)
+    old = "    veor q0, q0, q1\n    vstrw.32 q0, [r0, #128]"
+    new = "    veor q0, q0, q1\n    vstrw.32 q1, [r0, #128]"
+    assert old in tail, "compress4_xof_mve upper-half XOR pattern not found"
+    mut_path = os.path.join(tempfile.mkdtemp(), "bad_mve_xof.S")
+    open(mut_path, "w").write(head + marker + tail.replace(old, new, 1))
+    bad_obj = thumb.assemble(mut_path, mcpu="cortex-m55")
+    try:
+        prove_compress4_mve(bad_obj, "blake3_servil_compress4_xof_mve", active_words=16, out_words=16)
+    except Unproved:
+        return
+    raise AssertionError("planted fault in blake3_servil_compress4_xof_mve unexpectedly passed prove_compress4_mve!")
+
+
 def main():
     t0 = time.time()
     obj_scalar = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_scalar_thumbv8m.S"), mcpu="cortex-m33")
@@ -432,6 +454,7 @@ def main():
     obj_mve = thumb.assemble(os.path.join(ROOT_DIR, "c/blake3_mve_thumbv8m.S"), mcpu="cortex-m55")
     for name, nw, ow in (
         ("blake3_servil_compress4_mve", 16, 8),
+        ("blake3_servil_compress4_xof_mve", 16, 16),
         ("blake3_servil_compress4_w4_mve", 4, 8),
         ("blake3_servil_compress4_w8_mve", 8, 8),
         ("blake3_servil_compress4_w12_mve", 12, 8),
@@ -439,6 +462,9 @@ def main():
         ts = time.time()
         n_m = prove_compress4_mve(obj_mve, name, active_words=nw, out_words=ow)
         print(f"prove_thumb: {name} proved ({n_m} instructions, 4 lanes, out={ow}, {time.time() - ts:.1f}s)")
+    ts = time.time()
+    prove_mve_xof_control()
+    print(f"prove_thumb: compress4_xof_mve planted-fault control rejected ({time.time() - ts:.1f}s)")
     t6 = time.time()
 
     n_mve32 = prove_chain_mve(obj_mve, "blake3_servil_chain32_trunc16_mve", active_words=8, out_words=4)

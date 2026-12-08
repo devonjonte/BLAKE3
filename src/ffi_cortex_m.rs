@@ -24,6 +24,8 @@ mod asm {
         #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_compress4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
         #[cfg(blake3_cortex_m_mve)]
+        pub fn blake3_servil_compress4_xof_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
+        #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_compress4_w4_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
         #[cfg(blake3_cortex_m_mve)]
         pub fn blake3_servil_compress4_w8_mve(cv4: *mut u32, msg4: *const u32, meta4: *const u32);
@@ -700,6 +702,63 @@ fn hash4_mve<const N: usize>(
             unsafe { write_le_u32_unalign(ptr.add(w * 4), cv4[w][lane]) };
         }
     }
+}
+
+/// Extend output blocks 4 at a time on Cortex-M55/M85 Helium MVE
+/// (`blake3_servil_compress4_xof_mve`, Z3-proved across all 16 output words and
+/// 4 lanes by `prove_thumb.py`). Handles full 4-block groups and 2..=3 block
+/// tails, returning bytes written (leaving at most 1 trailing block for scalar
+/// `compress_xof`), while preserving `CCR.UNALIGN_TRP = 1` safety on
+/// arbitrarily aligned `block` and `out`.
+#[cfg(blake3_cortex_m_mve)]
+pub(crate) fn xof_many(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, mut counter: u64, flags: u8, out: &mut [u8]) -> usize {
+    assert_eq!(0, out.len() % BLOCK_LEN, "whole blocks only");
+    if out.len() < 2 * BLOCK_LEN {
+        return 0;
+    }
+    let mut msg4 = [[0u32; 4]; 16];
+    let bp = block.as_ptr();
+    for w in 0..16 {
+        // Sound: `block` has length `BLOCK_LEN == 64` and `w * 4 + 4 <= 64`.
+        let word = unsafe { read_le_u32_unalign(bp.add(w * 4)) };
+        msg4[w] = [word; 4];
+    }
+    let lo = |c: u64| u32::try_from(c & u64::from(u32::MAX)).expect("masked to u32");
+    let hi = |c: u64| u32::try_from(c >> 32).expect("shifted to u32");
+    let blen4 = [u32::from(block_len); 4];
+    let flags4 = [u32::from(flags); 4];
+    let mut done = 0usize;
+    while (out.len() - done) >= 2 * BLOCK_LEN {
+        let take = ((out.len() - done) / BLOCK_LEN).min(4);
+        let c0 = counter;
+        let c1 = counter.wrapping_add(1);
+        let c2 = counter.wrapping_add(2);
+        let c3 = counter.wrapping_add(3);
+        let mut cv4 = [[0u32; 4]; 16];
+        for w in 0..8 {
+            cv4[w] = [cv[w]; 4];
+        }
+        let meta4 = [[lo(c0), lo(c1), lo(c2), lo(c3)], [hi(c0), hi(c1), hi(c2), hi(c3)], blen4, flags4];
+        // Sound: `cv4` is 64 writable 4-byte-aligned u32 words (256 B), `msg4`
+        // is 64 readable 4-byte-aligned u32 words (256 B), and `meta4` is 16
+        // readable 4-byte-aligned u32 words (64 B). `blake3_servil_compress4_xof_mve`
+        // reads/writes only those bounds and preserves r4..r11, q4..q7, and sp
+        // (Z3-proved by `prove_thumb.py` and QEMU-checked by `cross_check_thumb.py`).
+        unsafe {
+            asm::blake3_servil_compress4_xof_mve(cv4.as_mut_ptr().cast(), msg4.as_ptr().cast(), meta4.as_ptr().cast());
+        }
+        for lane in 0..take {
+            let dest = &mut out[done + lane * BLOCK_LEN..done + (lane + 1) * BLOCK_LEN];
+            let ptr = dest.as_mut_ptr();
+            for w in 0..16 {
+                // Sound: `dest` has verified length `BLOCK_LEN == 64` and `w * 4 + 4 <= 64`.
+                unsafe { write_le_u32_unalign(ptr.add(w * 4), cv4[w][lane]) };
+            }
+        }
+        done += take * BLOCK_LEN;
+        counter = counter.wrapping_add(take as u64);
+    }
+    done
 }
 
 include!("ffi_scalar_tier2.rs");

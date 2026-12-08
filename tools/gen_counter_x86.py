@@ -1011,9 +1011,196 @@ def emit_avx512_x32(name, n_words):
     return "\n".join(L)
 
 
+def emit_avx2_xof_many(name):
+    """8-lane AVX2 extended-output kernel (`blake3_servil_xof_many_avx2`).
+
+    System V x86-64 ABI (6 register arguments, zero stack args):
+      rdi: cv        (*const u32, 8 readable u32 chaining-value words)
+      rsi: block     (*const u8, 64 readable bytes, arbitrary alignment)
+      rdx: len_flags (u64: low byte = block_len 0..=64, byte 1 = flags)
+      rcx: counter   (u64: starting block counter; group g lane i uses counter + 8*g + i mod 2^64)
+      r8:  groups    (usize: number of 8-block groups; writes 512 * groups bytes)
+      r9:  out       (*mut u8, 512 * groups writable bytes)
+
+    All 8 lanes share cv, block, block_len, and flags; counters are computed in
+    exact 64-bit arithmetic before entering each 7-round compression so carries
+    across 2^32 and wraparound across 2^64 are exact. Each group outputs 8
+    contiguous 64-byte XOF blocks (words 0..8 = s[0..8] ^ s[8..16], words 8..16
+    = s[8..16] ^ cv[0..8]). Preserves all callee-saved registers and clears upper
+    YMM state with vzeroupper before ret.
+    """
+    XF_MSG = 0       # 16 * 32 = 512 B (broadcast block words 0..15)
+    XF_D = 512       # 4 * 32  = 128 B (state row 3: ctr_lo, ctr_hi, blen, flags)
+    XF_S8 = 640      # 4 * 32  = 128 B (saved s[8..11] before first 4x4 transpose)
+    XF_BLEN = 768    # 32 B (broadcast block_len)
+    XF_FLAGS = 800   # 32 B (broadcast flags)
+    XF_SCR = 832     # 32 B (scratch for ROT16 / ROT8 setup)
+    XF_FRAME = 864   # multiple of 32
+
+    L = [
+        f".globl {name}",
+        f".hidden {name}",
+        f".type {name}, @function",
+        ".p2align 6",
+        f"{name}:",
+        ".cfi_startproc",
+    ]
+    e = lambda s: L.append(f"    {s}")
+
+    done_lbl = f".L_{name}_done"
+    loop_lbl = f".L_{name}_loop"
+
+    e("endbr64")
+    e("test r8, r8")
+    e(f"jz {done_lbl}")
+
+    e("push rbp")
+    L.append(".cfi_def_cfa_offset 16")
+    L.append(".cfi_offset rbp, -16")
+    e("mov rbp, rsp")
+    L.append(".cfi_def_cfa_register rbp")
+    e("and rsp, -32")
+    e(f"sub rsp, {XF_FRAME}")
+
+    # Build ROT16 (ymm13) and ROT8 (ymm14) once; preserved across all groups.
+    e(f"movabs rax, {ROT16_LO}")
+    e(f"mov qword ptr [rsp + {XF_SCR}], rax")
+    e(f"mov qword ptr [rsp + {XF_SCR + 16}], rax")
+    e(f"movabs rax, {ROT16_HI}")
+    e(f"mov qword ptr [rsp + {XF_SCR + 8}], rax")
+    e(f"mov qword ptr [rsp + {XF_SCR + 24}], rax")
+    e(f"vmovdqa ymm13, ymmword ptr [rsp + {XF_SCR}]")
+
+    e(f"movabs rax, {ROT8_LO}")
+    e(f"mov qword ptr [rsp + {XF_SCR}], rax")
+    e(f"mov qword ptr [rsp + {XF_SCR + 16}], rax")
+    e(f"movabs rax, {ROT8_HI}")
+    e(f"mov qword ptr [rsp + {XF_SCR + 8}], rax")
+    e(f"mov qword ptr [rsp + {XF_SCR + 24}], rax")
+    e(f"vmovdqa ymm14, ymmword ptr [rsp + {XF_SCR}]")
+
+    # Broadcast all 16 message words once before the group loop.
+    for w in range(16):
+        e(f"vpbroadcastd ymm0, dword ptr [rsi + {4 * w}]")
+        e(f"vmovdqa ymmword ptr [rsp + {XF_MSG + 32 * w}], ymm0")
+
+    # Broadcast block_len (rdx & 0xff) and flags ((rdx >> 8) & 0xff) once.
+    e("mov eax, edx")
+    e("and eax, 0xff")
+    e("vmovd xmm0, eax")
+    e("vpbroadcastd ymm0, xmm0")
+    e(f"vmovdqa ymmword ptr [rsp + {XF_BLEN}], ymm0")
+
+    e("mov eax, edx")
+    e("shr eax, 8")
+    e("and eax, 0xff")
+    e("vmovd xmm0, eax")
+    e("vpbroadcastd ymm0, xmm0")
+    e(f"vmovdqa ymmword ptr [rsp + {XF_FLAGS}], ymm0")
+
+    L.append(f"{loop_lbl}:")
+    # Load chaining value into ymm0..ymm7 and IV[0..3] into ymm8..ymm11.
+    for i in range(8):
+        e(f"vpbroadcastd ymm{i}, dword ptr [rdi + {4 * i}]")
+    for i in range(4):
+        e(f"mov eax, {IV[i]}")
+        e("vmovd xmm12, eax")
+        e(f"vpbroadcastd ymm{8 + i}, xmm12")
+
+    # Exact 64-bit counters (counter + 0..7 mod 2^64) into state[12] (lo) and state[13] (hi).
+    for i in range(8):
+        e(f"mov dword ptr [rsp + {XF_D + 4 * i}], ecx")
+        e("mov rax, rcx")
+        e("shr rax, 32")
+        e(f"mov dword ptr [rsp + {XF_D + 32 + 4 * i}], eax")
+        e("add rcx, 1")
+
+    # Reload block_len and flags into state[14] and state[15].
+    e(f"vmovdqa ymm12, ymmword ptr [rsp + {XF_BLEN}]")
+    e(f"vmovdqa ymmword ptr [rsp + {XF_D + 64}], ymm12")
+    e(f"vmovdqa ymm12, ymmword ptr [rsp + {XF_FLAGS}]")
+    e(f"vmovdqa ymmword ptr [rsp + {XF_D + 96}], ymm12")
+
+    # 7 full BLAKE3 rounds.
+    for r in range(7):
+        sched = SCHEDULE[r]
+        for quads, base in ((COLS, 0), (DIAGS, 8)):
+            for (ai, bi, ci, di), k in zip(quads, range(0, 8, 2)):
+                a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
+                doff = XF_D + 32 * (di - 12)
+                mx, my = sched[base + k], sched[base + k + 1]
+                e(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
+                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {XF_MSG + 32 * mx}]")
+                e(f"vpaddd {a}, {a}, {b}")
+                e(f"vpxor ymm12, ymm12, {a}")
+                e("vpshufb ymm12, ymm12, ymm13")
+                e(f"vpaddd {c}, {c}, ymm12")
+                e(f"vpxor {b}, {b}, {c}")
+                e(f"vpsrld ymm15, {b}, 12")
+                e(f"vpslld {b}, {b}, 20")
+                e(f"vpor {b}, {b}, ymm15")
+                e(f"vpaddd {a}, {a}, ymmword ptr [rsp + {XF_MSG + 32 * my}]")
+                e(f"vpaddd {a}, {a}, {b}")
+                e(f"vpxor ymm12, ymm12, {a}")
+                e("vpshufb ymm12, ymm12, ymm14")
+                e(f"vpaddd {c}, {c}, ymm12")
+                e(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
+                e(f"vpxor {b}, {b}, {c}")
+                e(f"vpsrld ymm15, {b}, 7")
+                e(f"vpslld {b}, {b}, 25")
+                e(f"vpor {b}, {b}, ymm15")
+
+    # Save s[8..11] before transpose4x4 reuses ymm8..ymm11.
+    for i in range(4):
+        e(f"vmovdqa ymmword ptr [rsp + {XF_S8 + 32 * i}], ymm{8 + i}")
+
+    # Lower 32 B of each block: s[0..8] ^ s[8..16].
+    for i in range(4):
+        e(f"vpxor ymm{i}, ymm{i}, ymm{8 + i}")
+    for i in range(4):
+        e(f"vpxor ymm{4 + i}, ymm{4 + i}, ymmword ptr [rsp + {XF_D + 32 * i}]")
+    L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
+    L.extend(transpose4x4("ymm4", "ymm5", "ymm6", "ymm7", "ymm8", "ymm9", "ymm10", "ymm11"))
+    for p in range(4):
+        e(f"vperm2i128 ymm8, ymm{p}, ymm{4 + p}, 0x20")
+        e(f"vperm2i128 ymm9, ymm{p}, ymm{4 + p}, 0x31")
+        e(f"vmovdqu ymmword ptr [r9 + {64 * p}], ymm8")
+        e(f"vmovdqu ymmword ptr [r9 + {64 * (p + 4)}], ymm9")
+
+    # Upper 32 B of each block: s[8..16] ^ cv[0..8].
+    for i in range(4):
+        e(f"vpbroadcastd ymm12, dword ptr [rdi + {4 * i}]")
+        e(f"vpxor ymm{i}, ymm12, ymmword ptr [rsp + {XF_S8 + 32 * i}]")
+    for i in range(4):
+        e(f"vpbroadcastd ymm12, dword ptr [rdi + {4 * (4 + i)}]")
+        e(f"vpxor ymm{4 + i}, ymm12, ymmword ptr [rsp + {XF_D + 32 * i}]")
+    L.extend(transpose4x4("ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm9", "ymm10", "ymm11"))
+    L.extend(transpose4x4("ymm4", "ymm5", "ymm6", "ymm7", "ymm8", "ymm9", "ymm10", "ymm11"))
+    for p in range(4):
+        e(f"vperm2i128 ymm8, ymm{p}, ymm{4 + p}, 0x20")
+        e(f"vperm2i128 ymm9, ymm{p}, ymm{4 + p}, 0x31")
+        e(f"vmovdqu ymmword ptr [r9 + {64 * p + 32}], ymm8")
+        e(f"vmovdqu ymmword ptr [r9 + {64 * (p + 4) + 32}], ymm9")
+
+    e("add r9, 512")
+    e("dec r8")
+    e(f"jnz {loop_lbl}")
+
+    e("vzeroupper")
+    e("mov rsp, rbp")
+    e("pop rbp")
+    L.append(".cfi_def_cfa rsp, 8")
+    L.append(".cfi_restore rbp")
+    L.append(f"{done_lbl}:")
+    e("ret")
+    L.append(".cfi_endproc")
+    L.append(f".size {name}, .-{name}")
+    return "\n".join(L)
+
+
 def main():
     parts = [
-        "// Generated by tools/gen_counter_x86.py; zero-word-pruned AVX-512 & AVX2 counter & find kernels (#511, #585).",
+        "// Generated by tools/gen_counter_x86.py; zero-word-pruned AVX-512 & AVX2 counter, find, and XOF kernels (#511, #585).",
         ".intel_syntax noprefix\n.text",
     ]
     for w in (4, 9, 13, 16):
@@ -1026,6 +1213,7 @@ def main():
         parts.append(emit_avx2(f"blake3_servil_avx2_counter_w{w}", w, "counter"))
     for w in (4, 9, 16):
         parts.append(emit_avx2(f"blake3_servil_avx2_find_w{w}", w, "find"))
+    parts.append(emit_avx2_xof_many("blake3_servil_xof_many_avx2"))
     parts.append('.section .note.GNU-stack,"",@progbits')
     print("\n\n".join(parts))
 
