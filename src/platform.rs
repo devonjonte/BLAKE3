@@ -719,8 +719,6 @@ mod x86_bits {
     pub const AVX512: u8 = 8;
     /// AVX-512 on a CPU where the 32-input kernels pay ([`super::wide_cpu`]).
     pub const WIDE: u8 = 16;
-    /// CPUID leaf 0 vendor is `"AuthenticAMD"`.
-    pub const AMD: u8 = 32;
     pub const READ: u8 = 128;
 }
 
@@ -811,9 +809,6 @@ fn read_cpu_words() -> CpuWords {
 const fn features_of(words: CpuWords) -> u8 {
     use x86_bits::*;
     let mut features = READ;
-    if words.amd {
-        features |= AMD;
-    }
     let sse41_bits = (1 << 9) | (1 << 19);
     let has_sse41 = words.leaf1_ecx & sse41_bits == sse41_bits;
     if has_sse41 {
@@ -870,13 +865,6 @@ const fn wide_cpu(amd: bool, family: u32) -> bool {
 pub fn wide_avx512() -> bool {
     // The bit comes only with AVX-512 (read_x86_features).
     x86_features() & x86_bits::WIDE != 0
-}
-
-/// Whether this x86-64 CPU reports vendor `"AuthenticAMD"` in CPUID leaf 0.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-pub(crate) fn amd_x86() -> bool {
-    x86_features() & x86_bits::AMD != 0
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1296,7 +1284,6 @@ mod x86_features_test {
                                 let avx512 = avx2 && [1, 2, 5, 6, 7].iter().all(|&n| bit(xcr0, n)) && bit(ebx, 16) && bit(ebx, 31);
                                 let wide = avx512 && amd && family >= 0x1A;
                                 let want = READ
-                                    | if amd { AMD } else { 0 }
                                     | if sse41 { SSE41 } else { 0 }
                                     | if avx2 { AVX2 } else { 0 }
                                     | if avx512 { AVX512 } else { 0 }
@@ -1386,7 +1373,6 @@ mod x86_features_test {
         #[cfg(target_arch = "x86_64")]
         {
             assert_eq!(super::wide_avx512(), want, "wide_avx512 on vendor {amd}, family {family:#x}");
-            assert_eq!(super::amd_x86(), amd, "amd_x86 on vendor {amd}");
         }
     }
 

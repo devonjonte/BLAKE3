@@ -183,33 +183,6 @@ fn hash_packed_expand(input: &[u8], len: usize, key: &CVWords, flags: u8, output
     }
 }
 
-#[inline(never)]
-fn hash_packed_expand_trunc<const OUT: usize>(input: &[u8], len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) {
-    let mut full = [[0u8; OUT_LEN]; 16];
-    if len == BLOCK_LEN {
-        for (messages, digests) in input.chunks(BLOCK_LEN * 16).zip(outputs.chunks_mut(16)) {
-            let n = digests.len();
-            hash_run(messages, key, flags, &mut full[..n], platform);
-            for (dst, src) in digests.iter_mut().zip(&full[..n]) {
-                dst.copy_from_slice(&src[..OUT]);
-            }
-        }
-        return;
-    }
-    let mut blocks = [crate::block::Block::ZERO; 16];
-    for (messages, digests) in input.chunks(len * 16).zip(outputs.chunks_mut(16)) {
-        let bytes = crate::block::Block::bytes_mut(&mut blocks);
-        for (i, message) in messages.chunks_exact(len).enumerate() {
-            bytes[i * BLOCK_LEN..][..len].copy_from_slice(message);
-        }
-        let n = digests.len();
-        hash_run_short(&bytes[..n * BLOCK_LEN], key, flags, &mut full[..n], platform, len);
-        for (dst, src) in digests.iter_mut().zip(&full[..n]) {
-            dst.copy_from_slice(&src[..OUT]);
-        }
-    }
-}
-
 #[inline]
 fn packed_rem_serial_limit(platform: Platform) -> usize {
     #[cfg(target_arch = "x86_64")]
@@ -230,90 +203,6 @@ fn packed_rem_serial_limit(platform: Platform) -> usize {
         let _ = platform;
         0
     }
-}
-
-/// Contiguous fixed-length single-block messages routed directly through
-/// `ffi_packed` truncated kernels (`16`, `32`, `48`, or `64` B).
-///
-/// On x86-64 below AVX-512 (`AVX2` / `SSE41`), `output8`/`sse41` + `TRUNC_TILE`
-/// beats `packed64` for 64-byte truncated digests (`13.02` vs `13.50 ns/comp`
-/// on Zen 3); on AVX-512 (`-36.9%`), NEON (`-14.1%`), SME2, and MVE
-/// (`hash_packed_mve` in `ffi_cortex_m`), `packed64` wins cleanly (#639).
-#[inline]
-fn use_packed_for_trunc(len: usize, slot: usize, platform: Platform) -> bool {
-    if !(matches!(len, 16 | 32 | 48 | 64) && slot == len) {
-        return false;
-    }
-    #[cfg(target_arch = "x86_64")]
-    if len == BLOCK_LEN && !matches!(platform, Platform::AVX512 { .. }) {
-        return false;
-    }
-    let _ = platform;
-    true
-}
-
-/// `outputs[i] = hash(input[i * slot..][..len])[..OUT]` (`OUT == 16`)
-/// for every message, writing truncated digests directly from the packed SIMD
-/// kernels when `use_packed_for_trunc(len, slot, platform)` holds (`16`, `32`,
-/// `48`, or `64` B).
-pub(crate) fn hash_many_trunc_on<const OUT: usize>(
-    input: &[u8],
-    len: usize,
-    slot: usize,
-    key: &CVWords,
-    flags: u8,
-    outputs: &mut [[u8; OUT]],
-    platform: Platform,
-) {
-    const { assert!(OUT == 16, "truncated hash_many output is 16 bytes") };
-    assert_slots(input, len, slot, outputs.len());
-    if outputs.len() <= 1 {
-        if let Some(first) = outputs.first_mut() {
-            crate::ran(crate::Ran::MessageAlone);
-            let h = crate::hash_serial_on(&input[..len], key, flags, platform);
-            first.copy_from_slice(&h.as_bytes()[..OUT]);
-        }
-        return;
-    }
-    if use_packed_for_trunc(len, slot, platform) {
-        let done = crate::ffi_packed::hash_packed_groups::<OUT>(input, len, key, flags, outputs, platform);
-        let rem = outputs.len() - done;
-        if rem > 0 {
-            if rem <= packed_rem_serial_limit(platform) {
-                for (dst, msg) in outputs[done..].iter_mut().zip(input[done * len..].chunks_exact(len)) {
-                    let h = crate::hash_serial_on(msg, key, flags, platform);
-                    dst.copy_from_slice(&h.as_bytes()[..OUT]);
-                }
-                return;
-            }
-            hash_packed_expand_trunc::<OUT>(&input[done * len..], len, key, flags, &mut outputs[done..], platform);
-        }
-        return;
-    }
-    if len == 0 {
-        let digest = crate::hash_serial_on(&[], key, flags, platform);
-        let mut trunc = [0u8; OUT];
-        trunc.copy_from_slice(&digest.as_bytes()[..OUT]);
-        outputs.fill(trunc);
-        return;
-    }
-    const TRUNC_TILE: usize = if cfg!(target_arch = "arm") { 16 } else { TABLE };
-    let mut full = [[0u8; OUT_LEN]; TRUNC_TILE];
-    let mut offset = 0usize;
-    for digests in outputs.chunks_mut(TRUNC_TILE) {
-        let n = digests.len();
-        let bytes = n * slot;
-        hash_many_on(&input[offset..offset + bytes], len, slot, key, flags, &mut full[..n], platform);
-        for (dst, src) in digests.iter_mut().zip(&full[..n]) {
-            dst.copy_from_slice(&src[..OUT]);
-        }
-        offset += bytes;
-    }
-}
-
-/// `outputs[i] = hash(input[i * slot..][..len])[..16]` for every message.
-pub fn hash_many_trunc16_on(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; 16]], platform: Platform) {
-    hash_many_trunc_on::<16>(input, len, slot, key, flags, outputs, platform);
 }
 
 /// Packed messages (`len` bytes each, at a stride of `len`): full SIMD

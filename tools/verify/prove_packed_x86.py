@@ -153,12 +153,12 @@ def prove_tweak_chain16(so, name, lanes_per_group, groups, steps):
     return m.steps
 
 
-def prove_tweak_range0(so, name, lanes_per_group, groups, trunc16=False, xof64=False):
-    """Prove sequential 0 B counter-range PRF kernel equal to `lean_spec.compress`
+def prove_xof0(so, name, lanes_per_group, groups):
+    """Prove sequential 0 B XOF kernel equal to `lean_spec.compress` (full 64 B)
     at counter `Concat(t_hi, base_lo + lane)` for ALL keys, flags, base_lo, t_hi."""
     n = lanes_per_group * groups
-    out_stride = 64 if xof64 else (16 if trunc16 else 32)
-    out_words = 16 if xof64 else (4 if trunc16 else 8)
+    out_stride = 64
+    out_words = 16
     key = byte_symbols("key", 32)
     regions = {
         "key": Region("key", 32, False, lambda o: key[o]),
@@ -168,12 +168,11 @@ def prove_tweak_range0(so, name, lanes_per_group, groups, trunc16=False, xof64=F
     t_hi = BitVec("t_hi", 32)
     start_ctr = Concat(t_hi, base_lo)
     flags = BitVec("flags", 8)
-    flags_arg = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
     args = [
         start_ctr,
         BitVecVal(groups, 64),
         Ptr("key", 0),
-        flags_arg,
+        ZeroExt(56, flags),
         Ptr("out", 0),
     ]
     s = prove_x86.Setup(so, name, regions, args)
@@ -198,7 +197,7 @@ def prove_tweak_range0(so, name, lanes_per_group, groups, trunc16=False, xof64=F
         got = spec.words([out.bytes[out_stride * lane + j] for j in range(out_stride)])
         for wi in range(out_words):
             if not same(got[wi], want[wi]):
-                raise Unproved(f"{name} t16={trunc16} g={groups}: lane {lane} word {wi} differs!")
+                raise Unproved(f"{name} g={groups}: lane {lane} word {wi} differs!")
     return m.steps
 
 
@@ -493,6 +492,88 @@ def prove_tweak_seq32(so, name, lanes, groups, trunc16=False):
     return m.steps
 
 
+def prove_avx2_xof_many(so, groups):
+    """Prove `blake3_servil_xof_many_avx2(cv, block, len_flags, counter, groups, out)`
+    equal to BLAKE3's Lean spec across all 8*groups symbolic 64-byte XOF blocks
+    for all 32-byte CVs, 64-byte blocks, 8-bit block lengths, 8-bit flags, and
+    arbitrary 64-bit counters (including 2^32 carry and 2^64 wraparound)."""
+    n = 8 * groups
+    cv = byte_symbols("xof_cv", 32)
+    block = byte_symbols("xof_blk", 64)
+    block_len = BitVec("xof_blen", 8)
+    flags = BitVec("xof_flags", 8)
+    counter = BitVec("counter", 64)
+    regions = {
+        "cv": Region("cv", 32, False, lambda o: cv[o]),
+        "block": Region("block", 64, False, lambda o: block[o]),
+        "out": Region("out", max(64 * n, 1), True, None),
+    }
+    len_flags = ZeroExt(56, block_len) | (ZeroExt(56, flags) << 8)
+    args = [
+        Ptr("cv", 0),
+        Ptr("block", 0),
+        len_flags,
+        counter,
+        BitVecVal(groups, 64),
+        Ptr("out", 0),
+    ]
+    s = prove_x86.Setup(so, "blake3_servil_xof_many_avx2", regions, args)
+    if n > 0:
+        prove_x86.d_row_facts(s.m, counter, n, [ZeroExt(24, block_len), ZeroExt(24, flags)])
+    m = s.run()
+
+    out = m.regions["out"]
+    if groups == 0:
+        if out.bytes:
+            raise Unproved("blake3_servil_xof_many_avx2: groups=0 wrote output bytes")
+        return m.steps
+
+    if set(out.bytes) != set(range(64 * n)):
+        raise Unproved("blake3_servil_xof_many_avx2: output not wholly written")
+
+    cv_words = [simplify(w) for w in spec.words(cv)]
+    blk_words = [simplify(w) for w in spec.words(block)]
+    bl = ZeroExt(24, block_len)
+    f32 = ZeroExt(24, flags)
+
+    for i in range(n):
+        want = spec.compress(cv_words, blk_words, counter + BitVecVal(i, 64) if i else counter, bl, f32)
+        got = spec.words([out.bytes[64 * i + j] for j in range(64)])
+        for wi in range(16):
+            if not same(got[wi], want[wi]):
+                raise Unproved(f"blake3_servil_xof_many_avx2 g={groups}: block {i} word {wi} differs!")
+    return m.steps
+
+
+def prove_avx2_xof_many_controls():
+    """Planted-fault negative controls proving `prove_avx2_xof_many` rejects:
+    (1) broken upper-32B CV XOR, (2) dropped high-32-bit counter word."""
+    src_text = open(os.path.join(ROOT, "c", "blake3_packed_x86-64_unix.S")).read()
+    clang = x86.tool("clang")
+    marker = "blake3_servil_xof_many_avx2:"
+    assert marker in src_text
+    head, tail = src_text.split(marker, 1)
+
+    faults = [
+        ("corrupt_upper_cv_xor", "vpxor ymm0, ymm12, ymmword ptr [rsp + 640]", "vmovdqa ymm0, ymmword ptr [rsp + 640]"),
+        ("corrupt_counter_hi", "shr rax, 32", "xor eax, eax"),
+    ]
+    for fname, old, new in faults:
+        assert old in tail, f"control {fname}: pattern {old!r} not found"
+        mut_src = head + marker + tail.replace(old, new, 1)
+        d = tempfile.mkdtemp()
+        s_path = os.path.join(d, f"{fname}.S")
+        o_path = os.path.join(d, f"{fname}.o")
+        open(s_path, "w").write(mut_src)
+        subprocess.run([clang, "--target=x86_64-linux-gnu", "-c", s_path, "-o", o_path], check=True)
+        bad_so = x86.link(o_path)
+        try:
+            prove_avx2_xof_many(bad_so, 1)
+        except Unproved:
+            continue
+        raise AssertionError(f"control {fname} unexpectedly passed prove_avx2_xof_many!")
+
+
 def main():
     t0 = time.monotonic()
     so = assemble_so()
@@ -505,9 +586,9 @@ def main():
             ("blake3_servil_avx512_packed", 32, "_x32", (16, 32, 48, 64), False),
             ("blake3_servil_avx512_packed", 16, "", (16, 32, 48, 64), False),
             ("blake3_servil_avx2_packed", 8, "", (16, 32, 48), False),
-            ("blake3_servil_avx512_packed_tweak", 32, "_x32", (0, 16, 32, 64), True),
-            ("blake3_servil_avx512_packed_tweak", 16, "", (0, 16, 32, 64), True),
-            ("blake3_servil_avx2_packed_tweak", 8, "", (0, 16, 32, 64), True),
+            ("blake3_servil_avx512_packed_tweak", 32, "_x32", (16, 32, 64), True),
+            ("blake3_servil_avx512_packed_tweak", 16, "", (16, 32, 64), True),
+            ("blake3_servil_avx2_packed_tweak", 8, "", (16, 32, 64), True),
         ]
         for prefix, lpg, suffix, widths, tweak in specs:
             for nbytes in widths:
@@ -533,17 +614,6 @@ def main():
                 steps = prove_tweak_chain16(so, name, lpg, groups, st)
                 cases += 1
                 print(f"PROVED {name:42s} g={groups} st={st} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
-        for name, lpg in (
-            ("blake3_servil_avx512_tweak_range0_x32", 32),
-            ("blake3_servil_avx512_tweak_range0", 16),
-            ("blake3_servil_avx2_tweak_range0", 8),
-        ):
-            for trunc16 in (False, True):
-                for groups in (0, 1, 2):
-                    tk = time.monotonic()
-                    steps = prove_tweak_range0(so, name, lpg, groups, trunc16=trunc16)
-                    cases += 1
-                    print(f"PROVED {name:42s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
     for name, lpg in (
         ("blake3_servil_avx512_xof0_x32", 32),
         ("blake3_servil_avx512_xof0", 16),
@@ -551,7 +621,7 @@ def main():
     ):
         for groups in (0, 1, 2):
             tk = time.monotonic()
-            steps = prove_tweak_range0(so, name, lpg, groups, xof64=True)
+            steps = prove_xof0(so, name, lpg, groups)
             cases += 1
             print(f"PROVED {name:42s} x64 g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
     if not r2_only and not r3_only:
@@ -599,6 +669,15 @@ def main():
                 steps = prove_tweak_seq32(so, name, lpg, groups, trunc16=trunc16)
                 cases += 1
                 print(f"PROVED {name:48s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+    if not r2_only and not r3_only:
+        for groups in (0, 1, 2):
+            tk = time.monotonic()
+            steps = prove_avx2_xof_many(so, groups)
+            cases += 1
+            print(f"PROVED {'blake3_servil_xof_many_avx2':48s} g={groups} ({8 * groups:2d} x 64 B symbolic blocks, {steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+        tk = time.monotonic()
+        prove_avx2_xof_many_controls()
+        print(f"CONTROLS blake3_servil_xof_many_avx2 (2/2 planted faults rejected) in {time.monotonic() - tk:.2f}s")
     print(f"prove_packed_x86: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
     sys.stdout.flush()
     os._exit(0)

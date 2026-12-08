@@ -27,9 +27,9 @@ class Gates(unittest.TestCase):
         self.assertEqual(land.required(["c/blake3_sse_header.h"]), shipped_perf + ("long proofs",))
         # Non-macOS/arm64 `.S` assembly (x86-64, RISC-V, Cortex-M) cannot be observed by
         # Apple M6 `cells`, so it requires review + long proofs without demanding cells.
-        for path in ("c/blake3_scalar_riscv64.S", "c/blake3_scalar_thumbv8m.S", "c/blake3_chain_x86-64_unix.S"):
+        for path in ("c/blake3_scalar_riscv64.S", "c/blake3_scalar_thumbv8m.S", "c/blake3_packed_x86-64_unix.S"):
             self.assertEqual(land.required([path]), base + ("review", "long proofs"), path)
-        for path in ("tools/verify/canon.py", "tools/gen_neon_hybrid.py", "tools/gen_chain_x86.py", "tools/gen_riscv_scalar.py", "c2sp/BLAKE3/Blake3.lean"):
+        for path in ("tools/verify/canon.py", "tools/gen_neon_hybrid.py", "tools/gen_packed_x86.py", "tools/gen_riscv_scalar.py", "c2sp/BLAKE3/Blake3.lean"):
             self.assertEqual(land.required([path]), base + ("long proofs",), path)
 
     def test_the_newest_status_of_a_gate_stands(self):

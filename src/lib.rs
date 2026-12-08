@@ -136,9 +136,6 @@
 //! - **Every call uses bounded stack buffers only**: [`convenience::hash`],
 //!   [`throughput::hash`], [`throughput::hash_many`], [`throughput::hash_each`],
 //!   [`throughput::update_each`], [`throughput::finalize_each`],
-//!   [`throughput::hash_counter_range`], [`throughput::hash_chains_32_trunc16`],
-//!   [`throughput::hash_chains_varlen_32_trunc16`],
-//!   [`throughput::hash_merkle_path_16`],
 //!   [`Hasher::update`](convenience::Hasher::update),
 //!   [`Hasher::finalize`](convenience::Hasher::finalize), and [`OutputReader`].
 //!   On AArch64 Linux/macOS hosts with 512-bit SME2, the first post-init whole
@@ -248,15 +245,12 @@ mod avx512_32;
 #[cfg(target_arch = "x86_64")]
 #[path = "ffi_chunk_root.rs"]
 mod chunk_root;
-mod ffi_chain;
-mod ffi_counter;
 #[cfg(target_arch = "x86_64")]
 mod ffi_output;
 #[cfg(target_arch = "aarch64")]
 #[path = "ffi_output_aarch64.rs"]
 mod ffi_output;
 mod ffi_packed;
-mod ffi_pairs;
 #[cfg(target_arch = "aarch64")]
 #[path = "ffi_neon_hybrid.rs"]
 mod neon_hybrid;
@@ -278,7 +272,6 @@ mod riscv;
 mod sse41;
 
 mod many;
-mod merkle_path;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod output_common;
 #[cfg(target_arch = "x86_64")]
@@ -1650,13 +1643,6 @@ pub(crate) fn hash_many_serial(input: &[u8], message_len: usize, slot: usize, ke
 fn hash_many_serial_from(platform: Platform, input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
     let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
     many::hash_many_on(input, message_len, slot, key, flags, out, turn.platform());
-}
-
-#[inline]
-pub(crate) fn hash_many_trunc16_serial(input: &[u8], message_len: usize, slot: usize, key: &CVWords, flags: u8, out: &mut [[u8; 16]]) {
-    let platform = Platform::detect();
-    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(message_len, slot, out.len()));
-    many::hash_many_trunc16_on(input, message_len, slot, key, flags, out, turn.platform());
 }
 
 mod hasher;

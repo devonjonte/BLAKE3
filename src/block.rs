@@ -428,13 +428,10 @@ mod test {
 
                 let s64: Vec<[u8; 64]> = (0..count).map(|i| [(i as u8).wrapping_mul(11); 64]).collect();
                 let mut out64 = vec![[0u8; 32]; count];
-                let mut out64_t16 = vec![[0u8; 16]; count];
                 hash_many(mode, s64.as_slice(), &mut out64);
-                crate::throughput::hash_many_trunc16(mode, s64.as_slice(), &mut out64_t16);
                 for (i, m) in s64.iter().enumerate() {
                     let want = *crate::convenience::hash_with(mode, m).as_bytes();
                     assert_eq!(out64[i], want);
-                    assert_eq!(out64_t16[i], want[..16]);
                 }
             }
         }
@@ -448,13 +445,10 @@ mod test {
         assert!(rem.is_empty());
         assert_eq!((chunks.as_ptr() as usize) & 1, 1);
         let mut out = vec![[0u8; 32]; count];
-        let mut out_t16 = vec![[0u8; 16]; count];
         hash_many(Mode::Plain, chunks, &mut out);
-        crate::throughput::hash_many_trunc16(Mode::Plain, chunks, &mut out_t16);
         for i in 0..count {
             let want = *crate::convenience::hash(&chunks[i]).as_bytes();
             assert_eq!(out[i], want);
-            assert_eq!(out_t16[i], want[..16]);
         }
     }
 }

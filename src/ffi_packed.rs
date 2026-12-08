@@ -53,18 +53,17 @@ const NEON_TWEAK_PAD_MIN: usize = 3;
 #[inline]
 fn neon_packed_tweak_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, *const u64) {
     match len {
-        0 => ffi_neon::blake3_servil_neon_p11_packed_tweak0,
         16 => ffi_neon::blake3_servil_neon_p11_packed_tweak16,
         32 => ffi_neon::blake3_servil_neon_p11_packed_tweak32,
         64 => ffi_neon::blake3_servil_neon_p11_packed_tweak64,
-        _ => unreachable!("asserted tweak len in {{0, 16, 32, 64}}"),
+        _ => unreachable!("asserted tweak len in {{16, 32, 64}}"),
     }
 }
 
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
 fn neon_packed_tweak_tail<const N: usize, const OUT: usize>(input: &[u8], counters: &[u64], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT]]) {
-    const { assert!(N == 0 || N == 16 || N == 32 || N == 64, "tweak messages are 0, 16, 32, or 64 bytes") };
+    const { assert!(N == 16 || N == 32 || N == 64, "tweak messages are 16, 32, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
     let rem = outputs.len();
     assert!((NEON_TWEAK_PAD_MIN..11).contains(&rem), "NEON tweak tail count must be in {NEON_TWEAK_PAD_MIN}..11");
@@ -160,11 +159,10 @@ const X86_PACKED_OVERLAP_MIN: usize = 2;
 #[inline]
 fn avx512_packed_tweak_x32_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, *const u64) {
     match len {
-        0 => ffi_x86::blake3_servil_avx512_packed_tweak0_x32,
         16 => ffi_x86::blake3_servil_avx512_packed_tweak16_x32,
         32 => ffi_x86::blake3_servil_avx512_packed_tweak32_x32,
         64 => ffi_x86::blake3_servil_avx512_packed_tweak64_x32,
-        _ => unreachable!("asserted tweak len in {{0, 16, 32, 64}}"),
+        _ => unreachable!("asserted tweak len in {{16, 32, 64}}"),
     }
 }
 
@@ -172,11 +170,10 @@ fn avx512_packed_tweak_x32_kernel(len: usize) -> unsafe extern "C" fn(*const u8,
 #[inline]
 fn avx512_packed_tweak_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, *const u64) {
     match len {
-        0 => ffi_x86::blake3_servil_avx512_packed_tweak0,
         16 => ffi_x86::blake3_servil_avx512_packed_tweak16,
         32 => ffi_x86::blake3_servil_avx512_packed_tweak32,
         64 => ffi_x86::blake3_servil_avx512_packed_tweak64,
-        _ => unreachable!("asserted tweak len in {{0, 16, 32, 64}}"),
+        _ => unreachable!("asserted tweak len in {{16, 32, 64}}"),
     }
 }
 
@@ -184,11 +181,10 @@ fn avx512_packed_tweak_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64
 #[inline]
 fn avx2_packed_tweak_kernel(len: usize) -> unsafe extern "C" fn(*const u8, u64, *const u32, u32, *mut u8, *const u64) {
     match len {
-        0 => ffi_x86::blake3_servil_avx2_packed_tweak0,
         16 => ffi_x86::blake3_servil_avx2_packed_tweak16,
         32 => ffi_x86::blake3_servil_avx2_packed_tweak32,
         64 => ffi_x86::blake3_servil_avx2_packed_tweak64,
-        _ => unreachable!("asserted tweak len in {{0, 16, 32, 64}}"),
+        _ => unreachable!("asserted tweak len in {{16, 32, 64}}"),
     }
 }
 
@@ -202,7 +198,7 @@ fn x86_packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
     root_flags: u32,
     outputs: &mut [[u8; OUT]],
 ) {
-    const { assert!(N == 0 || N == 16 || N == 32 || N == 64, "tweak messages are 0, 16, 32, or 64 bytes") };
+    const { assert!(N == 16 || N == 32 || N == 64, "tweak messages are 16, 32, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
     const { assert!(W == 8 || W == 16 || W == 32, "x86 packed tweak tail width is 8, 16, or 32") };
     let rem = outputs.len();
@@ -584,7 +580,7 @@ pub(crate) fn compress_one_at<const OUT: usize>(input: &[u8], counter: u64, key:
 
 /// Hash full SIMD groups (and padded or overlapping remainders on x86-64
 /// AVX-512/AVX2, AArch64 SME2/NEON, and Cortex-M55 Helium MVE) of `len`-byte
-/// packed messages (`len` in `{0, 16, 32, 64}`) with per-lane 64-bit
+/// packed messages (`len` in `{16, 32, 64}`) with per-lane 64-bit
 /// `counters`, returning the number of messages hashed.
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unused_variables, unused_mut))]
 pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
@@ -597,7 +593,7 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
     platform: Platform,
 ) -> usize {
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
-    assert!(matches!(len, 0 | 16 | 32 | 64), "packed tweak messages are 0, 16, 32, or 64 bytes, not {len}");
+    assert!(matches!(len, 16 | 32 | 64), "packed tweak messages are 16, 32, or 64 bytes, not {len}");
     assert_eq!(counters.len(), outputs.len(), "counters length must match outputs length");
     assert_eq!(input.len(), len.checked_mul(outputs.len()).expect("packed input size overflow"), "packed input length must equal len * outputs.len()");
     let out_bit = if OUT == 16 { PACKED_TRUNC16_BIT } else { 0 };
@@ -610,11 +606,10 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
         let groups = outputs.len() / lpg;
         if groups > 0 {
             let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64, *const u64) -> u64 = match len {
-                0 => ffi_sme2::blake3_servil_sme2_packed_tweak0,
                 16 => ffi_sme2::blake3_servil_sme2_packed_tweak16,
                 32 => ffi_sme2::blake3_servil_sme2_packed_tweak32,
                 64 => ffi_sme2::blake3_servil_sme2_packed_tweak64,
-                _ => unreachable!("asserted len in {{0, 16, 32, 64}}"),
+                _ => unreachable!("asserted len in {{16, 32, 64}}"),
             };
             // Sound: `Platform::SME2` verified SME2 support; `input` holds at
             // least `lpg * groups * len` bytes, `counters` holds `lpg * groups`
@@ -666,11 +661,10 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
                 }
             } else {
                 match len {
-                    0 => neon_packed_tweak_tail::<0, OUT>(input, counters, key, root_flags, outputs),
                     16 => neon_packed_tweak_tail::<16, OUT>(input, counters, key, root_flags, outputs),
                     32 => neon_packed_tweak_tail::<32, OUT>(input, counters, key, root_flags, outputs),
                     64 => neon_packed_tweak_tail::<64, OUT>(input, counters, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{0, 16, 32, 64}}"),
+                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
                 }
             }
             done += rem;
@@ -740,11 +734,10 @@ fn hash_packed_tweak_groups_x86<const OUT: usize>(
                 }
             } else {
                 match len {
-                    0 => x86_packed_tweak_tail::<0, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
                     16 => x86_packed_tweak_tail::<16, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
                     32 => x86_packed_tweak_tail::<32, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
                     64 => x86_packed_tweak_tail::<64, OUT, 32>(kernel, input, counters, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{0, 16, 32, 64}}"),
+                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
                 }
             }
             done += rem;
@@ -781,11 +774,10 @@ fn hash_packed_tweak_groups_x86<const OUT: usize>(
                 }
             } else {
                 match len {
-                    0 => x86_packed_tweak_tail::<0, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
                     16 => x86_packed_tweak_tail::<16, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
                     32 => x86_packed_tweak_tail::<32, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
                     64 => x86_packed_tweak_tail::<64, OUT, 16>(kernel, input, counters, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{0, 16, 32, 64}}"),
+                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
                 }
             }
             done += rem;
@@ -826,11 +818,10 @@ fn hash_packed_tweak_groups_x86<const OUT: usize>(
                 }
             } else {
                 match len {
-                    0 => x86_packed_tweak_tail::<0, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
                     16 => x86_packed_tweak_tail::<16, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
                     32 => x86_packed_tweak_tail::<32, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
                     64 => x86_packed_tweak_tail::<64, OUT, 8>(kernel, input, counters, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{0, 16, 32, 64}}"),
+                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
                 }
             }
             done += rem;
@@ -889,9 +880,6 @@ pub(crate) fn compress_counter_range_on<const OUT: usize>(
     const CHUNK64: usize = 128;
 
     match input.len() {
-        0 => {
-            compress_range0_on::<OUT>(start_counter, key, flags, outputs, platform);
-        }
         16 => {
             compress_range16_on::<OUT>(input, start_counter, key, flags, outputs, platform);
         }
@@ -1044,136 +1032,6 @@ pub(crate) fn xof_many_zero_on(cv: &CVWords, start_counter: u64, flags: u8, out:
     }
     let _ = min_width;
     offset * crate::BLOCK_LEN
-}
-
-/// Zero-input sequential counter-range dispatch using Round-0-hoisted
-/// `tweak_range0` kernels across non-`u32`-wrapping segments.
-fn compress_range0_on<const OUT: usize>(start_counter: u64, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT]], platform: Platform) {
-    #[allow(unused_variables)]
-    let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | if OUT == 16 { 0x100 } else { 0 };
-    let mut offset = 0usize;
-    while offset < outputs.len() {
-        let cur_ctr = start_counter.wrapping_add(offset as u64);
-        let non_wrap = (u64::from(u32::MAX) - (cur_ctr & 0xFFFF_FFFF)) + 1;
-        let seg_len = (outputs.len() - offset).min(usize::try_from(non_wrap).unwrap_or(usize::MAX));
-        let seg_out = &mut outputs[offset..offset + seg_len];
-        let mut done = 0usize;
-
-        #[cfg(target_arch = "x86_64")]
-        {
-            if matches!(platform, Platform::AVX512 { .. }) {
-                let g32 = (seg_len - done) / 32;
-                if g32 > 0 {
-                    let ctr = cur_ctr.wrapping_add(done as u64);
-                    crate::ran_kernel(ffi_x86::blake3_servil_avx512_tweak_range0_x32 as *const ());
-                    // Sound: `Platform::AVX512` verified AVX-512F+VL; `seg_len - done >= 32 * g32`
-                    // and `ctr as u32` plus `32 * g32 - 1` does not wrap `u32`.
-                    unsafe {
-                        ffi_x86::blake3_servil_avx512_tweak_range0_x32(ctr, g32 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast());
-                    }
-                    done += g32 * 32;
-                }
-                let g16 = (seg_len - done) / 16;
-                if g16 > 0 {
-                    let ctr = cur_ctr.wrapping_add(done as u64);
-                    crate::ran_kernel(ffi_x86::blake3_servil_avx512_tweak_range0 as *const ());
-                    // Sound: `Platform::AVX512` verified AVX-512F+VL; `seg_len - done >= 16 * g16`
-                    // and `ctr as u32` plus `16 * g16 - 1` does not wrap `u32`.
-                    unsafe {
-                        ffi_x86::blake3_servil_avx512_tweak_range0(ctr, g16 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast());
-                    }
-                    done += g16 * 16;
-                }
-            }
-            if matches!(platform, Platform::AVX2 { .. } | Platform::AVX512 { .. }) {
-                let g8 = (seg_len - done) / 8;
-                if g8 > 0 {
-                    let ctr = cur_ctr.wrapping_add(done as u64);
-                    crate::ran_kernel(ffi_x86::blake3_servil_avx2_tweak_range0 as *const ());
-                    // Sound: `Platform::AVX2`/`AVX512` verified AVX2; `seg_len - done >= 8 * g8`
-                    // and `ctr as u32` plus `8 * g8 - 1` does not wrap `u32`.
-                    unsafe {
-                        ffi_x86::blake3_servil_avx2_tweak_range0(ctr, g8 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast());
-                    }
-                    done += g8 * 8;
-                }
-            }
-        }
-
-        #[cfg(target_arch = "aarch64")]
-        {
-            if matches!(platform, Platform::SME2) {
-                let g16 = (seg_len - done) / 16;
-                if g16 > 0 {
-                    let ctr = cur_ctr.wrapping_add(done as u64);
-                    crate::ran_kernel(ffi_sme2::blake3_servil_sme2_tweak_range0 as *const ());
-                    // Sound: `Platform::SME2` verified FEAT_SME2; kernel checks SVL == 16 and
-                    // TPIDR2_EL0 before entering streaming mode; `seg_out[done..]` covers
-                    // `16 * g16` writable slots without `u32` wrap.
-                    let svl =
-                        unsafe { ffi_sme2::blake3_servil_sme2_tweak_range0(ctr, g16 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast()) };
-                    if svl == 16 {
-                        done += g16 * 16;
-                    }
-                }
-            }
-            if matches!(platform, Platform::NEON | Platform::SME2) {
-                let g11 = (seg_len - done) / 11;
-                if g11 > 0 {
-                    let ctr = cur_ctr.wrapping_add(done as u64);
-                    crate::ran_kernel(ffi_neon::blake3_servil_neon_p11_tweak_range0 as *const ());
-                    // Sound: AArch64 NEON is architectural; `seg_out[done..]` covers `11 * g11`
-                    // writable slots without `u32` wrap.
-                    unsafe {
-                        ffi_neon::blake3_servil_neon_p11_tweak_range0(ctr, g11 as u64, key.as_ptr(), root_flags, seg_out[done..].as_mut_ptr().cast());
-                    }
-                    done += g11 * 11;
-                }
-            }
-        }
-
-        #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
-        {
-            let rem = seg_len - done;
-            if rem >= 4 {
-                let mut ctrs = [0u64; 16];
-                while seg_len - done >= 4 {
-                    let take = ((seg_len - done) & !3).min(16);
-                    for (i, slot) in ctrs[..take].iter_mut().enumerate() {
-                        *slot = cur_ctr.wrapping_add((done + i) as u64);
-                    }
-                    let got = hash_packed_tweak_groups::<OUT>(&[], 0, &ctrs[..take], key, flags, &mut seg_out[done..done + take], platform);
-                    if got == 0 {
-                        break;
-                    }
-                    done += got;
-                }
-            }
-        }
-
-        // Remaining short tail (< min SIMD group width, or crossing u32::MAX):
-        // on x86/AArch64 use padded packed_tweak0 when `rem >= 4` and non-empty,
-        // else scalar fallback.
-        let rem = seg_len - done;
-        if rem > 0 {
-            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-            let use_padded = rem >= 4 && rem <= 16;
-            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-            let use_padded = false;
-            if use_padded {
-                let mut ctrs = [0u64; 16];
-                for (i, slot) in ctrs[..rem].iter_mut().enumerate() {
-                    *slot = cur_ctr.wrapping_add((done + i) as u64);
-                }
-                let got = hash_packed_tweak_groups::<OUT>(&[], 0, &ctrs[..rem], key, flags, &mut seg_out[done..], platform);
-                done += got;
-            }
-            for i in done..seg_len {
-                seg_out[i] = compress_one_at::<OUT>(&[], cur_ctr.wrapping_add(i as u64), key, flags, platform);
-            }
-        }
-        offset += seg_len;
-    }
 }
 
 /// Constant-16-byte-input sequential counter-range dispatch using Round-0
@@ -2366,17 +2224,14 @@ mod ffi_x86 {
         pub fn blake3_servil_avx2_packed32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx2_packed48(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
 
-        pub fn blake3_servil_avx512_packed_tweak0_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx512_packed_tweak16_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx512_packed_tweak32_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx512_packed_tweak64_x32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
 
-        pub fn blake3_servil_avx512_packed_tweak0(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx512_packed_tweak16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx512_packed_tweak32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx512_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
 
-        pub fn blake3_servil_avx2_packed_tweak0(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx2_packed_tweak16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx2_packed_tweak32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_avx2_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
@@ -2410,10 +2265,6 @@ mod ffi_x86 {
             start_ctr: u64,
         );
         pub fn blake3_servil_avx2_tweak_chain16_strided(input: *const u8, groups: u64, key: *const u32, flags_steps_stride: u64, out: *mut u8, start_ctr: u64);
-
-        pub fn blake3_servil_avx512_tweak_range0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx512_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
-        pub fn blake3_servil_avx2_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
 
         pub fn blake3_servil_avx512_xof0_x32(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_avx512_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
@@ -2455,7 +2306,6 @@ mod ffi_sme2 {
         pub fn blake3_servil_sme2_packed48(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64;
         pub fn blake3_servil_sme2_packed64(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64;
 
-        pub fn blake3_servil_sme2_packed_tweak0(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64, counters: *const u64) -> u64;
         pub fn blake3_servil_sme2_packed_tweak16(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64, counters: *const u64) -> u64;
         pub fn blake3_servil_sme2_packed_tweak32(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64, counters: *const u64) -> u64;
         pub fn blake3_servil_sme2_packed_tweak64(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64, counters: *const u64) -> u64;
@@ -2476,7 +2326,6 @@ mod ffi_sme2 {
             out: *mut u8,
             start_ctr: u64,
         ) -> u64;
-        pub fn blake3_servil_sme2_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
         pub fn blake3_servil_sme2_tweak_seq32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8) -> u64;
@@ -2492,7 +2341,6 @@ mod ffi_neon {
         pub fn blake3_servil_neon_p11_packed48(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_packed64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8);
 
-        pub fn blake3_servil_neon_p11_packed_tweak0(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_p11_packed_tweak16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_p11_packed_tweak32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_p11_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
@@ -2506,7 +2354,6 @@ mod ffi_neon {
             out: *mut u8,
             start_ctr: u64,
         );
-        pub fn blake3_servil_neon_p11_tweak_range0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_tweak_range16(input16: *const u32, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_tweak_seq32(inputs: *const u8, start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
@@ -2636,8 +2483,8 @@ mod tests {
             }
         }
 
-        // Verify direct packed64 dispatch for `hash_many_trunc16` (AVX-512,
-        // SME2, NEON) and 32-byte `hash_many` (AVX-512, non-Apple NEON; #639).
+        // Verify direct packed64 dispatch for 32-byte `hash_many` (AVX-512,
+        // non-Apple NEON; #639).
         #[cfg(target_arch = "x86_64")]
         if matches!(platform, Platform::AVX512 { .. }) {
             for (count, expected) in [
@@ -2646,37 +2493,22 @@ mod tests {
             ] {
                 let input = std::vec![0x5Au8; count * 64];
                 let mut out32 = std::vec![[0u8; OUT_LEN]; count];
-                let mut out16 = std::vec![[0u8; 16]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                 crate::many::hash_many_on(&input, 64, 64, &crate::IV, 0, &mut out32, platform);
                 let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert!(ran32.contains(&expected) && ran32.len() == 1, "avx512 packed64 full32 count={count}: {ran32:?}");
-                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                crate::many::hash_many_trunc16_on(&input, 64, 64, &crate::IV, 0, &mut out16, platform);
-                let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                assert!(ran16.contains(&expected) && ran16.len() == 1, "avx512 packed64 trunc16 count={count}: {ran16:?}");
             }
         }
         #[cfg(target_arch = "aarch64")]
-        {
-            let expected64 = match platform {
-                Platform::SME2 { .. } => ffi_sme2::blake3_servil_sme2_packed64 as *const () as usize,
-                Platform::NEON { .. } => ffi_neon::blake3_servil_neon_p11_packed64 as *const () as usize,
-            };
+        if matches!(platform, Platform::NEON { .. }) && !crate::neon_hybrid::apple_cores() {
+            let expected64 = ffi_neon::blake3_servil_neon_p11_packed64 as *const () as usize;
             for count in [group_len, 2 * group_len] {
                 let input = std::vec![0x5Au8; count * 64];
-                let mut out16 = std::vec![[0u8; 16]; count];
+                let mut out32 = std::vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                crate::many::hash_many_trunc16_on(&input, 64, 64, &crate::IV, 0, &mut out16, platform);
-                let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                assert!(ran16.contains(&expected64) && ran16.len() == 1, "aarch64 packed64 trunc16 count={count}: {ran16:?}");
-                if matches!(platform, Platform::NEON { .. }) && !crate::neon_hybrid::apple_cores() {
-                    let mut out32 = std::vec![[0u8; OUT_LEN]; count];
-                    crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                    crate::many::hash_many_on(&input, 64, 64, &crate::IV, 0, &mut out32, platform);
-                    let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                    assert!(ran32.contains(&expected64) && ran32.len() == 1, "non-Apple NEON packed64 full32 count={count}: {ran32:?}");
-                }
+                crate::many::hash_many_on(&input, 64, 64, &crate::IV, 0, &mut out32, platform);
+                let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert!(ran32.contains(&expected64) && ran32.len() == 1, "non-Apple NEON packed64 full32 count={count}: {ran32:?}");
             }
         }
     }
@@ -2915,11 +2747,11 @@ mod tests {
                                 *b = ((msg_idx.wrapping_mul(37) ^ j.wrapping_mul(17) ^ 0x43) & 0xff) as u8;
                             }
                         }
-                        let mut out = Guarded::new(count * 16, at_end);
-                        let out_slice = out.bytes().as_chunks_mut::<16>().0;
-                        crate::many::hash_many_trunc16_on(input.bytes(), len, len, &crate::IV, 0, out_slice, platform);
+                        let mut out = Guarded::new(count * OUT_LEN, at_end);
+                        let out_slice = out.bytes().as_chunks_mut::<OUT_LEN>().0;
+                        crate::many::hash_many_on(input.bytes(), len, len, &crate::IV, 0, out_slice, platform);
                         for (i, (msg, got)) in input.bytes().chunks_exact(len).zip(out_slice.iter()).enumerate() {
-                            assert_eq!(*got, crate::test::official::hash(Mode::Plain, msg)[..16], "trunc16 len={len} count={count} at_end={at_end} i={i}");
+                            assert_eq!(*got, crate::test::official::hash(Mode::Plain, msg), "packed len={len} count={count} at_end={at_end} i={i}");
                         }
                     }
                 }
@@ -3035,13 +2867,10 @@ mod tests {
                 };
             }
             for hasher in [&th, &th_core] {
-                let mut out32 = std::vec![[0u8; OUT_LEN]; count];
                 let mut out16 = std::vec![[0u8; 16]; count];
-                hasher.compress_many_at(&inputs, &counters, &mut out32);
                 hasher.compress_many_at_trunc16(&inputs, &counters, &mut out16);
                 for i in 0..count {
                     let want = ref_compress_at(&key_words, crate::KEYED_HASH, &inputs[i], counters[i]);
-                    assert_eq!(out32[i], want, "compress_many_at<{N}> count={count} i={i}");
                     assert_eq!(out16[i], want[..16], "compress_many_at_trunc16<{N}> count={count} i={i}");
                     // For t < 2^58, verify bit-exact parity with standard official BLAKE3 keyed XOF seek (64 * t).
                     if counters[i] < (1u64 << 58) {
@@ -3051,7 +2880,7 @@ mod tests {
                         reader.set_position(counters[i] * 64);
                         let mut xof_out = [0u8; 32];
                         reader.fill(&mut xof_out);
-                        assert_eq!(out32[i], xof_out, "XOF seek parity mismatch for N={N} i={i}");
+                        assert_eq!(out16[i], xof_out[..16], "XOF seek parity mismatch for N={N} i={i}");
                     }
                 }
             }
@@ -3241,13 +3070,10 @@ mod tests {
                     }
                 }
                 for hasher in [&th, &th_core] {
-                    let mut out32 = std::vec![[0u8; OUT_LEN]; count];
                     let mut out16 = std::vec![[0u8; 16]; count];
-                    hasher.compress_many_32_sequential(&inputs, start, &mut out32);
                     hasher.compress_many_32_sequential_trunc16(&inputs, start, &mut out16);
                     for i in 0..count {
                         let want = ref_compress_at(&key_words, crate::KEYED_HASH, &inputs[i], start.wrapping_add(i as u64));
-                        assert_eq!(out32[i], want, "seq32 start={start:#x} count={count} i={i}");
                         assert_eq!(out16[i], want[..16], "seq32_t16 start={start:#x} count={count} i={i}");
                     }
                 }

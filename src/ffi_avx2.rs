@@ -50,7 +50,7 @@ pub unsafe fn xof_many(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, mut
         let done = groups * (8 * BLOCK_LEN);
         // Sound: caller verified AVX2 support; `cv` holds 8 u32s, `block` holds
         // 64 bytes, and `out[..done]` holds `groups * 512` writable bytes.
-        // Proved equal to BLAKE3's Lean spec by `tools/verify/prove_counter_x86.py`.
+        // Proved equal to BLAKE3's Lean spec by `tools/verify/prove_packed_x86.py`.
         unsafe {
             ffi::blake3_servil_xof_many_avx2(cv.as_ptr(), block.as_ptr(), len_flags, counter, groups, out.as_mut_ptr());
         }

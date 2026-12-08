@@ -274,7 +274,6 @@ jobs:
     - name: Thumb-2 & Helium MVE generator byte-match, Z3 formal proofs, and QEMU model cross-checks
       run: |
         python3 tools/gen_thumb_scalar.py | cmp - c/blake3_scalar_thumbv8m.S
-        python3 tools/gen_chain_thumb.py | cmp - c/blake3_chain_thumbv8m.S
         python3 tools/gen_mve.py | cmp - c/blake3_mve_thumbv8m.S
         llvm_bin="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/{print $2}')/bin"
         url="https://files.pythonhosted.org/packages/04/bd/0f7c575074092d7606751245a1e3577cf5ab922c2a59389f39c4f037c749/z3_solver-5.4.1.0-py3-none-manylinux_2_27_x86_64.whl"
