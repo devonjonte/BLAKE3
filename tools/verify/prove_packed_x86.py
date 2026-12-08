@@ -153,12 +153,12 @@ def prove_tweak_chain16(so, name, lanes_per_group, groups, steps):
     return m.steps
 
 
-def prove_tweak_range0(so, name, lanes_per_group, groups, trunc16=False):
+def prove_tweak_range0(so, name, lanes_per_group, groups, trunc16=False, xof64=False):
     """Prove sequential 0 B counter-range PRF kernel equal to `lean_spec.compress`
     at counter `Concat(t_hi, base_lo + lane)` for ALL keys, flags, base_lo, t_hi."""
     n = lanes_per_group * groups
-    out_stride = 16 if trunc16 else 32
-    out_words = 4 if trunc16 else 8
+    out_stride = 64 if xof64 else (16 if trunc16 else 32)
+    out_words = 16 if xof64 else (4 if trunc16 else 8)
     key = byte_symbols("key", 32)
     regions = {
         "key": Region("key", 32, False, lambda o: key[o]),
@@ -362,17 +362,27 @@ def prove_tweak_chain16_strided(so, name, lanes, groups, steps):
     zero32 = BitVecVal(0, 32)
     bl = BitVecVal(16, 32)
     f32 = ZeroExt(24, flags)
-    sh = 5 if lanes == 32 else (4 if lanes == 16 else 3)
+    if lanes == 9:
+        gstep = (stride << 3) + stride
+    else:
+        sh = 5 if lanes == 32 else (4 if lanes == 16 else 3)
+        gstep = stride << sh
 
     for lane in range(n):
         state = spec.words(raw[16 * lane:16 * (lane + 1)])
         g_idx = lane // lanes
         i_idx = lane % lanes
         lane_lo = base_lo
-        for _ in range(i_idx):
-            lane_lo = lane_lo + stride
-        for _ in range(g_idx):
-            lane_lo = lane_lo + (stride << sh)
+        if lanes == 9 and i_idx == 8:
+            for _ in range(8):
+                lane_lo = lane_lo + stride
+            for _ in range(g_idx):
+                lane_lo = lane_lo + gstep
+        else:
+            for _ in range(i_idx):
+                lane_lo = lane_lo + stride
+            for _ in range(g_idx):
+                lane_lo = lane_lo + gstep
         if not aarch64.unsatisfiable([], lane_lo != base_lo + BitVecVal(lane, 32) * stride):
             raise Unproved(f"{name}: strided lane_lo != base_lo + {lane}*stride")
         for st in range(steps):
@@ -534,6 +544,17 @@ def main():
                     steps = prove_tweak_range0(so, name, lpg, groups, trunc16=trunc16)
                     cases += 1
                     print(f"PROVED {name:42s} {'t16' if trunc16 else 'f32'} g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+    for name, lpg in (
+        ("blake3_servil_avx512_xof0_x32", 32),
+        ("blake3_servil_avx512_xof0", 16),
+        ("blake3_servil_avx2_xof0", 8),
+    ):
+        for groups in (0, 1, 2):
+            tk = time.monotonic()
+            steps = prove_tweak_range0(so, name, lpg, groups, xof64=True)
+            cases += 1
+            print(f"PROVED {name:42s} x64 g={groups} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+    if not r2_only and not r3_only:
         for name, lpg in (
             ("blake3_servil_avx512_tweak_find32_x32", 32),
             ("blake3_servil_avx512_tweak_find32", 16),
@@ -548,6 +569,7 @@ def main():
         for name, lpg in (
             ("blake3_servil_avx512_tweak_chain16_strided_x32", 32),
             ("blake3_servil_avx512_tweak_chain16_strided", 16),
+            ("blake3_servil_avx2_tweak_chain16_strided_p9", 9),
             ("blake3_servil_avx2_tweak_chain16_strided", 8),
         ):
             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):

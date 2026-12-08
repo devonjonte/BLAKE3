@@ -11456,6 +11456,652 @@ L_blake3_servil_sme2_tweak_range0_early:
 _blake3_servil_sme2_tweak_range0_end:
 blake3_servil_sme2_tweak_range0_end:
 
+.globl _blake3_servil_sme2_xof0
+.globl blake3_servil_sme2_xof0
+.p2align 4
+_blake3_servil_sme2_xof0:
+blake3_servil_sme2_xof0:
+    rdsvl x8, #1
+    lsr x8, x8, #2
+    cmp x8, #16
+    b.ne L_blake3_servil_sme2_xof0_early
+    cbz x1, L_blake3_servil_sme2_xof0_early
+    mrs x16, tpidr2_el0
+    cbz x16, L_blake3_servil_sme2_xof0_tpidr2_ok
+    ldrh w15, [x16, #10]
+    ldr w14, [x16, #12]
+    orr w15, w15, w14
+    cbz w15, L_blake3_servil_sme2_xof0_tpidr2_ok
+    mov x8, #0
+    b L_blake3_servil_sme2_xof0_early
+L_blake3_servil_sme2_xof0_tpidr2_ok:
+    sub sp, sp, #64
+    stp d8, d9, [sp, #0]
+    stp d10, d11, [sp, #16]
+    stp d12, d13, [sp, #32]
+    stp d14, d15, [sp, #48]
+    mrs x16, tpidr2_el0
+    cbz x16, L_blake3_servil_sme2_xof0_za_ok
+    ldr x14, [x16]
+    cbz x14, L_blake3_servil_sme2_xof0_za_clr
+    ldrh w15, [x16, #8]
+    cbz w15, L_blake3_servil_sme2_xof0_za_clr
+    mov w12, #0
+L_blake3_servil_sme2_xof0_za_save:
+    str za[w12, 0], [x14]
+    addsvl x14, x14, #1
+    add w12, w12, #1
+    cmp w12, w15
+    b.lo L_blake3_servil_sme2_xof0_za_save
+L_blake3_servil_sme2_xof0_za_clr:
+    msr tpidr2_el0, xzr
+L_blake3_servil_sme2_xof0_za_ok:
+    smstart sm
+    smstart za
+    ptrue p0.s
+    mov w12, #0
+    mov w13, #4
+    mov w14, #8
+    mov w15, #12
+    ldr w8, [x2, #0]
+    dup z0.s, w8
+    ldr w8, [x2, #16]
+    dup z4.s, w8
+    mov w8, #58983
+    movk w8, #27145, lsl #16
+    dup z8.s, w8
+    mov z12.s, #0
+    ldr w8, [x2, #4]
+    ldr w9, [x2, #20]
+    add w8, w8, w9
+    lsr x10, x0, #32
+    eor w10, w10, w8
+    ror w10, w10, #16
+    mov w11, #44677
+    movk w11, #47975, lsl #16
+    add w11, w11, w10
+    eor w9, w9, w11
+    ror w9, w9, #12
+    add w8, w8, w9
+    eor w10, w10, w8
+    ror w10, w10, #8
+    add w11, w11, w10
+    eor w9, w9, w11
+    ror w9, w9, #7
+    dup z1.s, w8
+    dup z5.s, w9
+    dup z9.s, w11
+    dup z13.s, w10
+    ldr w8, [x2, #8]
+    ldr w9, [x2, #24]
+    add w8, w8, w9
+    mov w10, #0
+    eor w10, w10, w8
+    ror w10, w10, #16
+    mov w11, #62322
+    movk w11, #15470, lsl #16
+    add w11, w11, w10
+    eor w9, w9, w11
+    ror w9, w9, #12
+    add w8, w8, w9
+    eor w10, w10, w8
+    ror w10, w10, #8
+    add w11, w11, w10
+    eor w9, w9, w11
+    ror w9, w9, #7
+    dup z2.s, w8
+    dup z6.s, w9
+    dup z10.s, w11
+    dup z14.s, w10
+    ldr w8, [x2, #12]
+    ldr w9, [x2, #28]
+    add w8, w8, w9
+    and w10, w3, #0xff
+    eor w10, w10, w8
+    ror w10, w10, #16
+    mov w11, #62778
+    movk w11, #42319, lsl #16
+    add w11, w11, w10
+    eor w9, w9, w11
+    ror w9, w9, #12
+    add w8, w8, w9
+    eor w10, w10, w8
+    ror w10, w10, #8
+    add w11, w11, w10
+    eor w9, w9, w11
+    ror w9, w9, #7
+    dup z3.s, w8
+    dup z7.s, w9
+    dup z11.s, w11
+    dup z15.s, w10
+    mov za3h.s[w12, 0:3], { z0.s - z3.s }
+    mov za3h.s[w13, 0:3], { z4.s - z7.s }
+    mov za2h.s[w12, 0:3], { z8.s - z11.s }
+    mov za2h.s[w13, 0:3], { z12.s - z15.s }
+    index z16.s, w0, #1
+    mov z17.s, #16
+L_blake3_servil_sme2_xof0_loop:
+    mov { z0.s - z3.s }, za3h.s[w12, 0:3]
+    mov { z4.s - z7.s }, za3h.s[w13, 0:3]
+    mov { z8.s - z11.s }, za2h.s[w12, 0:3]
+    mov { z12.s - z15.s }, za2h.s[w13, 0:3]
+    mov z12.d, z16.d
+    add z0.s, z0.s, z4.s
+    xar z12.s, z12.s, z0.s, #16
+    add z8.s, z8.s, z12.s
+    xar z4.s, z4.s, z8.s, #12
+    add z0.s, z0.s, z4.s
+    xar z12.s, z12.s, z0.s, #8
+    add z8.s, z8.s, z12.s
+    xar z4.s, z4.s, z8.s, #7
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #16
+    xar z12.s, z12.s, z1.s, #16
+    xar z13.s, z13.s, z2.s, #16
+    xar z14.s, z14.s, z3.s, #16
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #12
+    xar z6.s, z6.s, z11.s, #12
+    xar z7.s, z7.s, z8.s, #12
+    xar z4.s, z4.s, z9.s, #12
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #8
+    xar z12.s, z12.s, z1.s, #8
+    xar z13.s, z13.s, z2.s, #8
+    xar z14.s, z14.s, z3.s, #8
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #7
+    xar z6.s, z6.s, z11.s, #7
+    xar z7.s, z7.s, z8.s, #7
+    xar z4.s, z4.s, z9.s, #7
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #16
+    xar z13.s, z13.s, z1.s, #16
+    xar z14.s, z14.s, z2.s, #16
+    xar z15.s, z15.s, z3.s, #16
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #12
+    xar z5.s, z5.s, z9.s, #12
+    xar z6.s, z6.s, z10.s, #12
+    xar z7.s, z7.s, z11.s, #12
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #8
+    xar z13.s, z13.s, z1.s, #8
+    xar z14.s, z14.s, z2.s, #8
+    xar z15.s, z15.s, z3.s, #8
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #7
+    xar z5.s, z5.s, z9.s, #7
+    xar z6.s, z6.s, z10.s, #7
+    xar z7.s, z7.s, z11.s, #7
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #16
+    xar z12.s, z12.s, z1.s, #16
+    xar z13.s, z13.s, z2.s, #16
+    xar z14.s, z14.s, z3.s, #16
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #12
+    xar z6.s, z6.s, z11.s, #12
+    xar z7.s, z7.s, z8.s, #12
+    xar z4.s, z4.s, z9.s, #12
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #8
+    xar z12.s, z12.s, z1.s, #8
+    xar z13.s, z13.s, z2.s, #8
+    xar z14.s, z14.s, z3.s, #8
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #7
+    xar z6.s, z6.s, z11.s, #7
+    xar z7.s, z7.s, z8.s, #7
+    xar z4.s, z4.s, z9.s, #7
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #16
+    xar z13.s, z13.s, z1.s, #16
+    xar z14.s, z14.s, z2.s, #16
+    xar z15.s, z15.s, z3.s, #16
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #12
+    xar z5.s, z5.s, z9.s, #12
+    xar z6.s, z6.s, z10.s, #12
+    xar z7.s, z7.s, z11.s, #12
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #8
+    xar z13.s, z13.s, z1.s, #8
+    xar z14.s, z14.s, z2.s, #8
+    xar z15.s, z15.s, z3.s, #8
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #7
+    xar z5.s, z5.s, z9.s, #7
+    xar z6.s, z6.s, z10.s, #7
+    xar z7.s, z7.s, z11.s, #7
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #16
+    xar z12.s, z12.s, z1.s, #16
+    xar z13.s, z13.s, z2.s, #16
+    xar z14.s, z14.s, z3.s, #16
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #12
+    xar z6.s, z6.s, z11.s, #12
+    xar z7.s, z7.s, z8.s, #12
+    xar z4.s, z4.s, z9.s, #12
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #8
+    xar z12.s, z12.s, z1.s, #8
+    xar z13.s, z13.s, z2.s, #8
+    xar z14.s, z14.s, z3.s, #8
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #7
+    xar z6.s, z6.s, z11.s, #7
+    xar z7.s, z7.s, z8.s, #7
+    xar z4.s, z4.s, z9.s, #7
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #16
+    xar z13.s, z13.s, z1.s, #16
+    xar z14.s, z14.s, z2.s, #16
+    xar z15.s, z15.s, z3.s, #16
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #12
+    xar z5.s, z5.s, z9.s, #12
+    xar z6.s, z6.s, z10.s, #12
+    xar z7.s, z7.s, z11.s, #12
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #8
+    xar z13.s, z13.s, z1.s, #8
+    xar z14.s, z14.s, z2.s, #8
+    xar z15.s, z15.s, z3.s, #8
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #7
+    xar z5.s, z5.s, z9.s, #7
+    xar z6.s, z6.s, z10.s, #7
+    xar z7.s, z7.s, z11.s, #7
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #16
+    xar z12.s, z12.s, z1.s, #16
+    xar z13.s, z13.s, z2.s, #16
+    xar z14.s, z14.s, z3.s, #16
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #12
+    xar z6.s, z6.s, z11.s, #12
+    xar z7.s, z7.s, z8.s, #12
+    xar z4.s, z4.s, z9.s, #12
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #8
+    xar z12.s, z12.s, z1.s, #8
+    xar z13.s, z13.s, z2.s, #8
+    xar z14.s, z14.s, z3.s, #8
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #7
+    xar z6.s, z6.s, z11.s, #7
+    xar z7.s, z7.s, z8.s, #7
+    xar z4.s, z4.s, z9.s, #7
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #16
+    xar z13.s, z13.s, z1.s, #16
+    xar z14.s, z14.s, z2.s, #16
+    xar z15.s, z15.s, z3.s, #16
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #12
+    xar z5.s, z5.s, z9.s, #12
+    xar z6.s, z6.s, z10.s, #12
+    xar z7.s, z7.s, z11.s, #12
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #8
+    xar z13.s, z13.s, z1.s, #8
+    xar z14.s, z14.s, z2.s, #8
+    xar z15.s, z15.s, z3.s, #8
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #7
+    xar z5.s, z5.s, z9.s, #7
+    xar z6.s, z6.s, z10.s, #7
+    xar z7.s, z7.s, z11.s, #7
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #16
+    xar z12.s, z12.s, z1.s, #16
+    xar z13.s, z13.s, z2.s, #16
+    xar z14.s, z14.s, z3.s, #16
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #12
+    xar z6.s, z6.s, z11.s, #12
+    xar z7.s, z7.s, z8.s, #12
+    xar z4.s, z4.s, z9.s, #12
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #8
+    xar z12.s, z12.s, z1.s, #8
+    xar z13.s, z13.s, z2.s, #8
+    xar z14.s, z14.s, z3.s, #8
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #7
+    xar z6.s, z6.s, z11.s, #7
+    xar z7.s, z7.s, z8.s, #7
+    xar z4.s, z4.s, z9.s, #7
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #16
+    xar z13.s, z13.s, z1.s, #16
+    xar z14.s, z14.s, z2.s, #16
+    xar z15.s, z15.s, z3.s, #16
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #12
+    xar z5.s, z5.s, z9.s, #12
+    xar z6.s, z6.s, z10.s, #12
+    xar z7.s, z7.s, z11.s, #12
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #8
+    xar z13.s, z13.s, z1.s, #8
+    xar z14.s, z14.s, z2.s, #8
+    xar z15.s, z15.s, z3.s, #8
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #7
+    xar z5.s, z5.s, z9.s, #7
+    xar z6.s, z6.s, z10.s, #7
+    xar z7.s, z7.s, z11.s, #7
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #16
+    xar z12.s, z12.s, z1.s, #16
+    xar z13.s, z13.s, z2.s, #16
+    xar z14.s, z14.s, z3.s, #16
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #12
+    xar z6.s, z6.s, z11.s, #12
+    xar z7.s, z7.s, z8.s, #12
+    xar z4.s, z4.s, z9.s, #12
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #8
+    xar z12.s, z12.s, z1.s, #8
+    xar z13.s, z13.s, z2.s, #8
+    xar z14.s, z14.s, z3.s, #8
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #7
+    xar z6.s, z6.s, z11.s, #7
+    xar z7.s, z7.s, z8.s, #7
+    xar z4.s, z4.s, z9.s, #7
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #16
+    xar z13.s, z13.s, z1.s, #16
+    xar z14.s, z14.s, z2.s, #16
+    xar z15.s, z15.s, z3.s, #16
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #12
+    xar z5.s, z5.s, z9.s, #12
+    xar z6.s, z6.s, z10.s, #12
+    xar z7.s, z7.s, z11.s, #12
+    add z0.s, z0.s, z4.s
+    add z1.s, z1.s, z5.s
+    add z2.s, z2.s, z6.s
+    add z3.s, z3.s, z7.s
+    xar z12.s, z12.s, z0.s, #8
+    xar z13.s, z13.s, z1.s, #8
+    xar z14.s, z14.s, z2.s, #8
+    xar z15.s, z15.s, z3.s, #8
+    add z8.s, z8.s, z12.s
+    add z9.s, z9.s, z13.s
+    add z10.s, z10.s, z14.s
+    add z11.s, z11.s, z15.s
+    xar z4.s, z4.s, z8.s, #7
+    xar z5.s, z5.s, z9.s, #7
+    xar z6.s, z6.s, z10.s, #7
+    xar z7.s, z7.s, z11.s, #7
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #16
+    xar z12.s, z12.s, z1.s, #16
+    xar z13.s, z13.s, z2.s, #16
+    xar z14.s, z14.s, z3.s, #16
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #12
+    xar z6.s, z6.s, z11.s, #12
+    xar z7.s, z7.s, z8.s, #12
+    xar z4.s, z4.s, z9.s, #12
+    add z0.s, z0.s, z5.s
+    add z1.s, z1.s, z6.s
+    add z2.s, z2.s, z7.s
+    add z3.s, z3.s, z4.s
+    xar z15.s, z15.s, z0.s, #8
+    xar z12.s, z12.s, z1.s, #8
+    xar z13.s, z13.s, z2.s, #8
+    xar z14.s, z14.s, z3.s, #8
+    add z10.s, z10.s, z15.s
+    add z11.s, z11.s, z12.s
+    add z8.s, z8.s, z13.s
+    add z9.s, z9.s, z14.s
+    xar z5.s, z5.s, z10.s, #7
+    xar z6.s, z6.s, z11.s, #7
+    xar z7.s, z7.s, z8.s, #7
+    xar z4.s, z4.s, z9.s, #7
+    eor z0.d, z0.d, z8.d
+    eor z1.d, z1.d, z9.d
+    eor z2.d, z2.d, z10.d
+    eor z3.d, z3.d, z11.d
+    eor z4.d, z4.d, z12.d
+    eor z5.d, z5.d, z13.d
+    eor z6.d, z6.d, z14.d
+    eor z7.d, z7.d, z15.d
+    ldr w8, [x2, #0]
+    dup z18.s, w8
+    eor z8.d, z8.d, z18.d
+    ldr w8, [x2, #4]
+    dup z18.s, w8
+    eor z9.d, z9.d, z18.d
+    ldr w8, [x2, #8]
+    dup z18.s, w8
+    eor z10.d, z10.d, z18.d
+    ldr w8, [x2, #12]
+    dup z18.s, w8
+    eor z11.d, z11.d, z18.d
+    ldr w8, [x2, #16]
+    dup z18.s, w8
+    eor z12.d, z12.d, z18.d
+    ldr w8, [x2, #20]
+    dup z18.s, w8
+    eor z13.d, z13.d, z18.d
+    ldr w8, [x2, #24]
+    dup z18.s, w8
+    eor z14.d, z14.d, z18.d
+    ldr w8, [x2, #28]
+    dup z18.s, w8
+    eor z15.d, z15.d, z18.d
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov za1v.s[w13, 0:3], { z4.s - z7.s }
+    mov za1v.s[w14, 0:3], { z8.s - z11.s }
+    mov za1v.s[w15, 0:3], { z12.s - z15.s }
+    mov { z0.s - z3.s }, za1h.s[w12, 0:3]
+    st1w { z0.s }, p0, [x4]
+    add x8, x4, #64
+    st1w { z1.s }, p0, [x8]
+    add x8, x4, #128
+    st1w { z2.s }, p0, [x8]
+    add x8, x4, #192
+    st1w { z3.s }, p0, [x8]
+    mov { z0.s - z3.s }, za1h.s[w13, 0:3]
+    add x8, x4, #256
+    st1w { z0.s }, p0, [x8]
+    add x8, x4, #320
+    st1w { z1.s }, p0, [x8]
+    add x8, x4, #384
+    st1w { z2.s }, p0, [x8]
+    add x8, x4, #448
+    st1w { z3.s }, p0, [x8]
+    mov { z0.s - z3.s }, za1h.s[w14, 0:3]
+    add x8, x4, #512
+    st1w { z0.s }, p0, [x8]
+    add x8, x4, #576
+    st1w { z1.s }, p0, [x8]
+    add x8, x4, #640
+    st1w { z2.s }, p0, [x8]
+    add x8, x4, #704
+    st1w { z3.s }, p0, [x8]
+    mov { z0.s - z3.s }, za1h.s[w15, 0:3]
+    add x8, x4, #768
+    st1w { z0.s }, p0, [x8]
+    add x8, x4, #832
+    st1w { z1.s }, p0, [x8]
+    add x8, x4, #896
+    st1w { z2.s }, p0, [x8]
+    add x8, x4, #960
+    st1w { z3.s }, p0, [x8]
+    add x4, x4, #1024
+    add z16.s, z16.s, z17.s
+    subs x1, x1, #1
+    b.ne L_blake3_servil_sme2_xof0_loop
+    mov x0, #16
+    smstop za
+    smstop sm
+    ldp d8, d9, [sp, #0]
+    ldp d10, d11, [sp, #16]
+    ldp d12, d13, [sp, #32]
+    ldp d14, d15, [sp, #48]
+    add sp, sp, #64
+    ret
+L_blake3_servil_sme2_xof0_early:
+    mov x0, x8
+    ret
+.globl _blake3_servil_sme2_xof0_end
+.globl blake3_servil_sme2_xof0_end
+_blake3_servil_sme2_xof0_end:
+blake3_servil_sme2_xof0_end:
+
 .globl _blake3_servil_sme2_tweak_range16
 .globl blake3_servil_sme2_tweak_range16
 .p2align 4
