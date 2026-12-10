@@ -293,20 +293,28 @@ fn x86_packed_tail<const N: usize, const OUT: usize, const W: usize>(
 ) {
     const { assert!(N == 8 || N == 16 || N == 24 || N == 32 || N == 40 || N == 48 || N == 64, "packed messages are 8, 16, 24, 32, 40, 48, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
-    const { assert!(W == 8 || W == 16, "x86 packed tail width is 8 or 16") };
-    assert!((X86_PACKED_PAD_MIN..W).contains(&outputs.len()), "x86 packed tail count must be in {X86_PACKED_PAD_MIN}..{W}");
-    assert_eq!(input.len(), outputs.len() * N, "x86 packed tail input size mismatch");
-    let mut pad_in = [[0u8; N]; W];
-    pad_in.as_flattened_mut()[..input.len()].copy_from_slice(input);
-    let mut pad_out = [[0u8; OUT]; W];
+    const { assert!(W == 8 || W == 16 || W == 32, "x86 packed tail width is 8, 16, or 32") };
+    let rem = outputs.len();
+    assert!((X86_PACKED_PAD_MIN..W).contains(&rem), "x86 packed tail count must be in {X86_PACKED_PAD_MIN}..{W}");
+    assert_eq!(input.len(), rem * N, "x86 packed tail input size mismatch");
+    let mut pad_in = core::mem::MaybeUninit::<[[u8; N]; W]>::uninit();
+    // Sound: `pad_in` holds `W * N` bytes; we initialize `[0..input.len()]`
+    // from `input` and zero `[input.len()..W * N]` so all `W * N` bytes
+    // read by the assembly kernel are initialized.
+    unsafe {
+        let dst = pad_in.as_mut_ptr().cast::<u8>();
+        core::ptr::copy_nonoverlapping(input.as_ptr(), dst, input.len());
+        core::ptr::write_bytes(dst.add(input.len()), 0, W * N - input.len());
+    }
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; OUT]; W]>::uninit();
     crate::ran_kernel(kernel as *const ());
-    // Sound: caller verified AVX-512 (W == 16) or AVX2 (W == 8), `kernel`
+    // Sound: caller verified AVX-512 (W in {16, 32}) or AVX2 (W == 8), `kernel`
     // matches `(N, W)`, `pad_in` holds `W * N` initialized readable bytes, and
-    // `pad_out` holds `W` writable `OUT`-byte slots (matching mode bits in `root_flags`).
+    // `pad_out` holds `W` writable `OUT`-byte slots wholly written by the kernel.
     unsafe {
         kernel(pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast());
+        core::ptr::copy_nonoverlapping(pad_out.as_ptr().cast::<[u8; OUT]>(), outputs.as_mut_ptr(), rem);
     }
-    outputs.copy_from_slice(&pad_out[..outputs.len()]);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -314,19 +322,27 @@ fn x86_packed_tail<const N: usize, const OUT: usize, const W: usize>(
 fn neon_packed_tail<const N: usize, const OUT: usize>(input: &[u8], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT]]) {
     const { assert!(N == 8 || N == 16 || N == 24 || N == 32 || N == 40 || N == 48 || N == 64, "packed messages are 8, 16, 24, 32, 40, 48, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
-    assert!((NEON_PACKED_PAD_MIN..11).contains(&outputs.len()), "NEON packed tail count must be in {NEON_PACKED_PAD_MIN}..11");
-    assert_eq!(input.len(), outputs.len() * N, "NEON packed tail input size mismatch");
+    let rem = outputs.len();
+    assert!((NEON_PACKED_PAD_MIN..11).contains(&rem), "NEON packed tail count must be in {NEON_PACKED_PAD_MIN}..11");
+    assert_eq!(input.len(), rem * N, "NEON packed tail input size mismatch");
     let kernel = neon_packed_kernel(N);
-    let mut pad_in = [[0u8; N]; 11];
-    pad_in.as_flattened_mut()[..input.len()].copy_from_slice(input);
-    let mut pad_out = [[0u8; OUT]; 11];
+    let mut pad_in = core::mem::MaybeUninit::<[[u8; N]; 11]>::uninit();
+    // Sound: `pad_in` holds `11 * N` bytes; we initialize `[0..input.len()]`
+    // from `input` and zero `[input.len()..11 * N]` so all `11 * N` bytes
+    // read by the assembly kernel are initialized.
+    unsafe {
+        let dst = pad_in.as_mut_ptr().cast::<u8>();
+        core::ptr::copy_nonoverlapping(input.as_ptr(), dst, input.len());
+        core::ptr::write_bytes(dst.add(input.len()), 0, 11 * N - input.len());
+    }
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; OUT]; 11]>::uninit();
     // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; `kernel`
     // matches `N`, so `pad_in` holds `11 * N` initialized readable bytes and
-    // `pad_out` holds 11 writable `OUT`-byte slots (matching mode bits in `root_flags`).
+    // `pad_out` holds 11 writable `OUT`-byte slots wholly written by the kernel.
     unsafe {
         call_neon_packed(kernel, pad_in.as_ptr().cast(), 1, key.as_ptr(), root_flags, pad_out.as_mut_ptr().cast());
+        core::ptr::copy_nonoverlapping(pad_out.as_ptr().cast::<[u8; OUT]>(), outputs.as_mut_ptr(), rem);
     }
-    outputs.copy_from_slice(&pad_out[..outputs.len()]);
 }
 
 /// Hash full SIMD groups (and padded or overlapping small-batch remainders on
@@ -551,7 +567,30 @@ fn hash_packed_groups_x86<const OUT: usize>(
     wide: bool,
 ) -> usize {
     // For 64-byte messages, AVX2 `output8` beats an 8-lane packed64 kernel (#639).
-    run_packed_x86::<OUT, false>(
+    // For `OUT == 16` (`hash_many_trunc16`), callers execute dense multi-wave
+    // schedules (e.g. BLINCS verify waves of 19..=31 lanes right after 47..151
+    // lanes where `x32` is already hot in L1I), so one interleaved 32-lane call
+    // beats two sequential 16-lane calls on wide AVX-512 (Zen 5).
+    const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
+    if OUT == 16 {
+        hash_packed_groups_x86_mode::<OUT, true>(input, len, key, root_flags, outputs, platform, wide)
+    } else {
+        hash_packed_groups_x86_mode::<OUT, false>(input, len, key, root_flags, outputs, platform, wide)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn hash_packed_groups_x86_mode<const OUT: usize, const ALLOW_COLD_X32_TAIL: bool>(
+    input: &[u8],
+    len: usize,
+    key: &CVWords,
+    root_flags: u32,
+    outputs: &mut [[u8; OUT]],
+    platform: Platform,
+    wide: bool,
+) -> usize {
+    run_packed_x86::<OUT, ALLOW_COLD_X32_TAIL>(
         outputs,
         platform,
         wide,
@@ -562,7 +601,19 @@ fn hash_packed_groups_x86<const OUT: usize>(
             // Sound: `Platform::AVX512` verified AVX-512F+VL; slices cover `32 * groups` lanes from `start`.
             unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast()) };
         },
-        |_| unreachable!("ALLOW_COLD_X32_TAIL is false"),
+        |outputs| {
+            let kernel = avx512_packed_x32_kernel(len);
+            match len {
+                8 => x86_packed_tail::<8, OUT, 32>(kernel, input, key, root_flags, outputs),
+                16 => x86_packed_tail::<16, OUT, 32>(kernel, input, key, root_flags, outputs),
+                24 => x86_packed_tail::<24, OUT, 32>(kernel, input, key, root_flags, outputs),
+                32 => x86_packed_tail::<32, OUT, 32>(kernel, input, key, root_flags, outputs),
+                40 => x86_packed_tail::<40, OUT, 32>(kernel, input, key, root_flags, outputs),
+                48 => x86_packed_tail::<48, OUT, 32>(kernel, input, key, root_flags, outputs),
+                64 => x86_packed_tail::<64, OUT, 32>(kernel, input, key, root_flags, outputs),
+                _ => unreachable!("asserted len in {{8, 16, 24, 32, 40, 48, 64}}"),
+            }
+        },
         |outputs, start, groups| {
             let kernel = avx512_packed_kernel(len);
             crate::ran_kernel_width(kernel as *const (), groups * 16);
@@ -2577,13 +2628,13 @@ mod tests {
                     let done = hash_packed_groups_x86::<16>(&input, len, crate::IV, rflags, &mut out, avx512, wide);
                     let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                     let rem32 = count % 32;
-                    let wide_x32_tail = wide && count >= 32 && rem32 >= 17;
+                    let wide_x32_tail = wide && rem32 >= 17;
                     let rem16 = if wide_x32_tail { 0 } else { count % 16 };
                     let avx512_tail = !wide_x32_tail && ((wide && rem16 >= 3) || (!wide && rem16 >= 9));
                     let avx2_tail = len != crate::BLOCK_LEN && !wide_x32_tail && ((!wide && (3..=8).contains(&rem16)) || (count >= 16 && rem16 == 2));
                     let want_done = if wide_x32_tail || avx512_tail || avx2_tail { count } else { count - rem16 };
                     assert_eq!(done, want_done, "wide={wide} len={len} count={count}");
-                    let want_x32 = count >= 32;
+                    let want_x32 = count >= 32 || wide_x32_tail;
                     let want_p512 = !wide_x32_tail && ((rem32 >= 16) || avx512_tail);
                     let want_p2 = avx2_tail;
                     assert_eq!(ran.contains(&p512_x32), want_x32, "wide={wide} len={len} count={count} x32");
