@@ -10,7 +10,7 @@ def Full (n : Nat) := ∃ k, n = 2^k
 
 structure Degree (w : Nat) : Prop where
   lo : 2 ≤ w
-  hi : w ≤ 128
+  hi : w ≤ maxDegree.val
   power : Full w
 
 /-- The arithmetic endpoint `stop` is fixed throughout the recursion. At

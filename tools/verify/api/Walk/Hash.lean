@@ -44,7 +44,7 @@ theorem root_children (laws : Laws ops k w d stop) (x : Input) (ahead : Usize) (
         apply tier laws x ahead t a i view room h _ _ _ (by rfl)
         rw [lit]; unfold count; omega
       · apply tier laws x ahead t a i view room h _ _ _ (by rfl)
-        rw [lit]; have := laws.valid.hi; omega
+        exact Nat.le_trans (Nat.min_le_left _ _) laws.valid.hi
   · simp only [tree.root_children,fast,bind_ok]
 
 private theorem single (d : Domain) (x : Input) (n : count x = 1) :

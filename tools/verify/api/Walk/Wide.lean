@@ -16,6 +16,8 @@ theorem wide {stop : Nat} (laws : Laws ops k w d stop) (x : Input) (ahead : Usiz
       Filled out buf vs ∧ Wide d a i (count x) x.val.length w.val vs := by
   have lo := laws.valid.lo
   have hi := laws.valid.hi
+  have h128 : maxDegree.val ≤ 128 := maxDegree_le
+  have h2 := twiceMaxDegree_eq
   obtain ⟨size,mul,sz⟩ := limit w hi
   have eq : x.len.val = x.val.length := by simp
   by_cases short : x.len ≤ size

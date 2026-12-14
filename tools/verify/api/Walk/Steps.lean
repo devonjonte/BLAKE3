@@ -12,8 +12,9 @@ theorem size64 (n : Usize) : n.val < 2^64 := by
   have := n.hBounds
   rcases System.Platform.numBits_eq with e|e <;> rw [UScalarTy.Usize_numBits_eq,e] at this <;> omega
 
-theorem limit (d : Usize) (h : d.val ≤ 128) :
+theorem limit (d : Usize) (h : d.val ≤ maxDegree.val) :
     ∃ z, (d * CHUNK_LEN = ok z ∧ Usize.wrapping_mul d CHUNK_LEN = z) ∧ z.val = d.val*1024 := by
+  have h128 : d.val ≤ 128 := le_trans h maxDegree_le
   obtain ⟨z,run,v⟩ := succeeds (UScalar.mul_spec (x := d) (y := CHUNK_LEN) (by
     rw [CHUNK_LEN,lit,UScalar.max]; have := small (show d.val*1024 < 2^32 by omega); omega))
   refine ⟨z, ⟨run, ?_⟩, ?_⟩
@@ -93,16 +94,17 @@ def zeroes (n : Usize) := Std.Array.repeat n (Std.Array.repeat 32#usize 0#u8)
 
 /-- Recover both halves of the actual split-at-mut loan before reading
     the parent input. Only their initialized prefixes may be consumed. -/
-theorem scratch (w : Usize) (hw : w.val ≤ 128) :
+theorem scratch (w : Usize) (hw : w.val ≤ maxDegree.val) :
     ∃ (lo hi : Row) (back : Row × Row → Row),
-      core.slice.Slice.split_at_mut (zeroes 256#usize).to_slice w = ok ((lo,hi),back) ∧
-      lo.val.length = w.val ∧ hi.val.length = 256-w.val ∧
+      core.slice.Slice.split_at_mut (zeroes twiceMaxDegree).to_slice w = ok ((lo,hi),back) ∧
+      lo.val.length = w.val ∧ hi.val.length = twiceMaxDegree.val-w.val ∧
       ∀ {xs ys : List Words} {l r : Row} {n : Usize}, Filled lo l xs → Filled hi r ys →
         xs.length = w.val → n.val = xs.length+ys.length →
         ∃ s, core.array.Array.index (core.ops.index.IndexSlice RangeTo)
-          ((zeroes 256#usize).from_slice (back (l,r))) ⟨n⟩ = ok s ∧ s.val = (xs++ys).map pack := by
-  let init := zeroes 256#usize
-  have size : init.to_slice.val.length = 256 := by rw [Std.Array.val_to_slice,init.property,lit]
+          ((zeroes twiceMaxDegree).from_slice (back (l,r))) ⟨n⟩ = ok s ∧ s.val = (xs++ys).map pack := by
+  let init := zeroes twiceMaxDegree
+  have h2 := twiceMaxDegree_eq
+  have size : init.to_slice.val.length = twiceMaxDegree.val := by rw [Std.Array.val_to_slice,init.property]
   obtain ⟨⟨⟨lo,hi⟩,back⟩,run,ll,lh,_,_,post⟩ := succeeds
     (core.slice.Slice.split_at_mut.spec init.to_slice w (show w.val ≤ init.to_slice.val.length by omega))
   change hi.val.length = init.to_slice.val.length-w.val at lh
@@ -116,7 +118,7 @@ theorem scratch (w : Usize) (hw : w.val ≤ 128) :
   let buf := init.from_slice (back (l,r))
   have eq : buf.val = l.val ++ r.val := by
     unfold buf
-    rw [Std.Array.from_slice_val init _ (by rw [sz,size,lit]),join]
+    rw [Std.Array.from_slice_val init _ (by rw [sz,size]),join]
   have cap : n.val ≤ buf.to_slice.val.length := by
     rw [Std.Array.val_to_slice,eq,List.length_append]; have := right.fits; omega
   obtain ⟨s,read,sv,_⟩ := takeRow buf.to_slice n cap

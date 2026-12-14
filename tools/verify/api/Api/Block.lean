@@ -7,6 +7,10 @@ namespace actual_api
 abbrev CV := Std.Array U32 8#usize
 abbrev Block := Std.Array U8 64#usize
 abbrev Key := Std.Array U8 32#usize
+abbrev maxDegree : Usize := 128#usize
+abbrev twiceMaxDegree : Usize := 256#usize
+theorem maxDegree_le : maxDegree.val ≤ 128 := by decide
+theorem twiceMaxDegree_eq : twiceMaxDegree.val = 2 * maxDegree.val := by decide
 
 /-- External observations, not statements that they are correct. Only the
     tiny FFI call, initialized platform and context setup can come from here.

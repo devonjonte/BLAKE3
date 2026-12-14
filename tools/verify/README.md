@@ -3,11 +3,13 @@
 These tools compare assembled kernels with the compression function of the
 Lean specification of BLAKE3 (`c2sp/BLAKE3/`). A completed case covers every
 input, key, counter, and flags value under its harness's contract.
-See [the Rust API check](api/README.md) for a separate, offline proof of
-`throughput::left_len`, the generic tree walk, `TreeHasher::compress_at`
-and `TreeHasher::root_hash` under their respective contracts. It also
-checks the degree and root parent of the AArch64 serial tree adapter;
-five other methods remain assumptions there.
+See [the Rust API check](api/README.md) for separate, offline Lean 4.36.0
+proofs of `throughput::left_len`, `tree::left_chunks`, `throughput::level_of`,
+the generic tree walk, `TreeHasher::compress_at`, `TreeHasher::root_hash`,
+the AArch64 (`check.py`, 39 statements) and x86-64 (`x86_check.py`, 53
+statements for Linux and Intel macOS) serial tree adapters, the pure-Rust
+`compress_in_place_x86_scalar_le32` BLAKE3 compressor (zero assembly
+premises), and the universal `2^{129}`-state x86-64 CPUID/XCR0 feature lattice.
 
 Commands:
 
