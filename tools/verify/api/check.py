@@ -88,12 +88,20 @@ def compiler(trace, sysroot, work):
     driver, rustc = Path(driver), Path(rustc)
     assert driver.name == 'charon-driver' and rustc.resolve() == (sysroot/'bin/rustc').resolve()
     assert 'src/lib.rs' in args and args[args.index('--target')+1] == TARGET and '--test' not in args
-    lib, = (sysroot/'lib').glob('librustc_driver-*.dylib')
-    for tool in (driver, rustc):
-        deps = subprocess.check_output(['otool', '-L', tool], text=True, timeout=8)
-        assert any(line.split()[0].endswith(lib.name) for line in deps.splitlines() if line.strip())
+    if sys.platform == 'darwin':
+        lib, = (sysroot/'lib').glob('librustc_driver-*.dylib')
+        for tool in (driver, rustc):
+            deps = subprocess.check_output(['otool', '-L', tool], text=True, timeout=8)
+            assert any(line.split()[0].endswith(lib.name) for line in deps.splitlines() if line.strip())
+        lib_env = {'DYLD_LIBRARY_PATH': str(lib.parent)}
+    else:
+        lib, = (sysroot/'lib').glob('librustc_driver-*.so')
+        for tool in (driver, rustc):
+            deps = subprocess.check_output(['ldd', str(tool)], text=True, timeout=8)
+            assert any(lib.name in line for line in deps.splitlines() if line.strip())
+        lib_env = {'LD_LIBRARY_PATH': str(lib.parent)}
     ver = subprocess.check_output([driver, rustc, '-Vv'], text=True, timeout=8,
-                                  env=os.environ | {'DYLD_LIBRARY_PATH': str(lib.parent)})
+                                  env=os.environ | lib_env)
     assert 'commit-hash: '+RUST in ver
     return dict(driver=digest(driver), rustc=digest(rustc), library=digest(lib), version=ver,
                 args=[a.replace(str(work), '$BUILD') for a in args])
@@ -216,7 +224,8 @@ def check(work, profile):
             assert msg.splitlines() == [f"'{n}' depends on axioms: [propext, Classical.choice, Quot.sound]" for n in CLAIMS]
     # Same mixed zip, both directions. Compare the translated loop bodies
     # against the standard library on each profile; not a proof of std.
-    run('fixture-build', ['rustc', '--edition=2024', '-Dwarnings', '--target', TARGET,
+    fixture_target = ['--target', TARGET] if sys.platform == 'darwin' else []
+    run('fixture-build', ['rustc', '--edition=2024', '-Dwarnings', *fixture_target,
                           *(['-O'] if profile == 'release' else []), 'fixture.rs', '-o', work/'fixture'], root/API)
     expected = run('fixture-rust', [work/'fixture'])
     actual = run('fixture-lean', [lean/'lean', '-DwarningAsError=true', '--run', 'Compare.lean'], root/API)
