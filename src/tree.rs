@@ -185,6 +185,20 @@ impl Kernels for PlatformKernels<'_> {
             // and `out` holds `simd_degree()` values (`sme2::DEGREE`).
             return Some(unsafe { crate::sme2::compress_subtree_flat(input, ahead, self.key, counter, self.flags, out.as_flattened_mut()) });
         }
+        // Whole power-of-two subtrees (`1 MiB..=256 MiB`, exceeding Zen 5's 1 MiB L2)
+        // on AMD Zen 5 (`wide_avx512()`): flat iterative `k32_flat` + cross-tile `b+4`
+        // DRAM prefetch + in-place `p32` merges. Sub-MiB L2-resident inputs stay on `k32`.
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.platform, Platform::AVX512)
+            && crate::platform::wide_avx512()
+            && input.len() >= 1024 * CHUNK_LEN
+            && input.len() <= crate::avx512_32::FLAT_MAX_BYTES
+            && input.len().is_power_of_two()
+        {
+            // Sound: `Platform::AVX512` verified AVX-512F; `input.len()` is a power of two in
+            // `1 MiB..=256 MiB`; `ahead` readable bytes follow `input`; `out` holds `degree() == 32` CVs.
+            return Some(unsafe { crate::avx512_32::compress_subtree_flat(input, ahead, self.key, counter, self.flags, out.as_flattened_mut()) });
+        }
         None
     }
 

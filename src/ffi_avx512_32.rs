@@ -7,6 +7,91 @@ unsafe extern "sysv64" {
     fn blake3_servil_avx512_k32(inputs: *const *const u8, blocks: u64, key: *const u32, counter: u64, packed_flags: u64, out: *mut u8);
     fn blake3_servil_avx512_p32(inputs: *const *const u8, blocks: u64, key: *const u32, counter: u64, packed_flags: u64, out: *mut u8);
     fn blake3_servil_avx512_p16(inputs: *const *const u8, blocks: u64, key: *const u32, counter: u64, packed_flags: u64, out: *mut u8);
+    fn blake3_servil_avx512_k32_flat(input: *const u8, pf_next: *const u8, key: *const u32, counter: u64, flags: u64, out: *mut u8);
+}
+
+/// Contiguous 32 KiB tile (`32 * CHUNK_LEN`) hashed via `k32_flat` with
+/// cross-tile `b+4` prefetch into `pf_next` (pass `input.as_ptr()` when no
+/// following 32 KiB tile is readable).
+///
+/// # Safety
+/// Caller verified AVX-512F; `input` holds 32,768 readable bytes, `pf_next`
+/// holds 32,768 readable bytes (or equals `input`), and `out` holds 32 CVs.
+#[cfg(test)]
+#[inline(always)]
+pub(crate) unsafe fn hash32_flat(input: &[u8], pf_next: *const u8, key: &CVWords, counter: u64, flags: u8, out: &mut [u8]) {
+    assert_eq!(input.len(), 32 * crate::CHUNK_LEN);
+    assert!(out.len() >= 32 * OUT_LEN);
+    crate::ran_kernel_width(blake3_servil_avx512_k32_flat as *const (), 32);
+    // Sound: bounds verified above and AVX-512F verified by caller.
+    unsafe { blake3_servil_avx512_k32_flat(input.as_ptr(), pf_next, key.as_ptr(), counter, u64::from(flags), out.as_mut_ptr()) };
+}
+
+/// Maximum whole power-of-two subtree handled iteratively in one flat pass
+/// (`2^13 * 32 KiB = 256 MiB`; stack uses `14 * 1 KiB = 14 KiB` uninitialized).
+pub(crate) const FLAT_MAX_BYTES: usize = 256 * 1024 * 1024;
+
+/// Iterative zero-copy flat subtree walker for whole power-of-two subtrees
+/// (`64 KiB..=256 MiB`) on wide AVX-512 (`wide_avx512()`). Runs `k32_flat`
+/// sequentially with cross-tile `b+4` DRAM prefetch (extending into `ahead`
+/// bytes following `input`) and folds sibling 32-CV groups in place via `p32`.
+///
+/// # Safety
+/// Caller verified AVX-512F; `input.len()` is a power of two in
+/// `64 KiB..=FLAT_MAX_BYTES`; at least `ahead` readable bytes follow `input`;
+/// `out` holds `32 * OUT_LEN` writable bytes.
+#[inline(never)]
+pub(crate) unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVWords, counter: u64, flags: u8, out: &mut [u8]) -> usize {
+    use core::mem::MaybeUninit;
+    const TILE: usize = 32 * crate::CHUNK_LEN;
+    const MAX_LEVELS: usize = 14;
+    assert!(input.len() >= 2 * TILE && input.len() <= FLAT_MAX_BYTES && input.len().is_power_of_two());
+    assert!(out.len() >= 32 * OUT_LEN);
+    let tiles = input.len() / TILE;
+    let total_readable = input.len().saturating_add(ahead);
+    let mut stack = MaybeUninit::<[[[u8; OUT_LEN]; 32]; MAX_LEVELS]>::uninit();
+    let mut cur = MaybeUninit::<[[u8; OUT_LEN]; 32]>::uninit();
+    let stack_base: *mut [u8; OUT_LEN] = stack.as_mut_ptr().cast();
+    let cur_ptr: *mut [u8; OUT_LEN] = cur.as_mut_ptr().cast();
+    let parent_packed = u64::from(flags | crate::PARENT) | (u64::from(BLOCK_LEN as u8) << 24);
+    let mut depth = 0usize;
+
+    // Sound: `tiles <= 2^13` so `depth < MAX_LEVELS`; every `stack_base` slot
+    // read by `p32` was initialized by a prior `k32_flat`/`p32`; `p32` reads all
+    // 32 inputs before writing any output byte, permitting in-place dst aliasing.
+    unsafe {
+        for t in 0..tiles {
+            let tile_off = t * TILE;
+            let tile_ptr = input.as_ptr().add(tile_off);
+            let pf_next = if tile_off + 2 * TILE <= total_readable { input.as_ptr().add(tile_off + TILE) } else { tile_ptr };
+            let merges = (t + 1).trailing_zeros() as usize;
+            crate::ran_kernel_width(blake3_servil_avx512_k32_flat as *const (), 32);
+            if merges == 0 {
+                let dst = stack_base.add(depth * 32);
+                blake3_servil_avx512_k32_flat(tile_ptr, pf_next, key.as_ptr(), counter.wrapping_add((t as u64) * 32), u64::from(flags), dst.cast());
+                depth += 1;
+            } else {
+                blake3_servil_avx512_k32_flat(tile_ptr, pf_next, key.as_ptr(), counter.wrapping_add((t as u64) * 32), u64::from(flags), cur_ptr.cast());
+                for m in 0..merges {
+                    depth -= 1;
+                    let left_ptr = stack_base.add(depth * 32);
+                    let mut refs = [core::ptr::null::<u8>(); 32];
+                    for i in 0..16 {
+                        refs[i] = left_ptr.add(2 * i).cast();
+                        refs[16 + i] = cur_ptr.add(2 * i).cast();
+                    }
+                    let is_last_merge = m + 1 == merges;
+                    let dst: *mut u8 = if is_last_merge { if t + 1 == tiles { out.as_mut_ptr() } else { left_ptr.cast() } } else { cur_ptr.cast() };
+                    crate::ran_kernel_width(blake3_servil_avx512_p32 as *const (), 32);
+                    blake3_servil_avx512_p32(refs.as_ptr(), 1, key.as_ptr(), 0, parent_packed, dst);
+                }
+                if t + 1 < tiles {
+                    depth += 1;
+                }
+            }
+        }
+    }
+    32
 }
 
 /// Exactly 32 inputs, each 1..=16 whole blocks, and space for their CVs.
@@ -236,6 +321,44 @@ mod tests {
                     assert_eq!(&input[1 + 32 * OUT_LEN..], &data[1 + 32 * OUT_LEN..], "trailing input untouched");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn k32_flat_and_subtree_match_reference() {
+        if !crate::platform::avx512_detected() {
+            return;
+        }
+        let key = [0x12345678, 0x87654321, 2, 3, 4, 5, 6, 0xfedcba98];
+        // Test 32 KiB k32_flat with counter wraparound, plus 64 KiB, 128 KiB, 256 KiB flat subtrees.
+        let mut buf = vec![0u8; 256 * 1024 + 32 * 1024];
+        crate::test::paint_test_input(&mut buf);
+        for counter in [0u64, u32::MAX as u64 - 15, u64::MAX - 15] {
+            let mut got = [0u8; 32 * OUT_LEN];
+            let mut want = [0u8; 32 * OUT_LEN];
+            unsafe {
+                hash32_flat(&buf[..32 * 1024], buf[32 * 1024..].as_ptr(), &key, counter, 16, &mut got);
+            }
+            let refs: Vec<&[u8; 1024]> = buf[..32 * 1024].chunks_exact(1024).map(|c| c.try_into().unwrap()).collect();
+            unsafe { hash32(&refs, &key, counter, IncrementCounter::Yes, 16, 1, 2, &mut want) };
+            assert_eq!(got, want, "k32_flat counter={counter}");
+        }
+        for len in [64 * 1024usize, 128 * 1024, 256 * 1024] {
+            let mut got = [[0u8; OUT_LEN]; 32];
+            let n = unsafe { compress_subtree_flat(&buf[..len], 32 * 1024, &key, 7, 16, got.as_flattened_mut()) };
+            assert_eq!(n, 32);
+            // Reference via recursive wide on SSE41.
+            let k = crate::tree::PlatformKernels { key: &key, flags: 16, platform: crate::platform::Platform::SSE41 };
+            // Condense both to 2 root children and compare!
+            let mut c_got = got;
+            let mut nxt = [[0u8; OUT_LEN]; 16];
+            let mut m = 32usize;
+            while m > 2 {
+                m = crate::compress_parents_parallel(c_got[..m].as_flattened(), &key, 16, crate::platform::Platform::SSE41, nxt.as_flattened_mut());
+                c_got[..m].copy_from_slice(&nxt[..m]);
+            }
+            let r_want = crate::tree::root_children(&k, &buf[..len], 0, 7);
+            assert_eq!([c_got[0], c_got[1]], r_want, "compress_subtree_flat len={len}");
         }
     }
 

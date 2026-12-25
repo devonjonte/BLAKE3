@@ -373,9 +373,129 @@ emit('pop rbp')
 print('.cfi_def_cfa_offset 8\n.cfi_restore rbp')
 emit('ret')
 print('.cfi_endproc')
+def k32_flat():
+    """Contiguous 32 KiB tile kernel with cross-tile b+4 DRAM prefetch.
+
+    (input, pf_next, key, counter, flags, out):
+      input: 32 contiguous 1 KiB chunks (32,768 readable bytes);
+      pf_next: next 32 KiB tile (or == input on the last tile, no OOB prefetch);
+      key: eight u32 words; counter: starting u64 chunk counter (lanes +0..31);
+      flags: domain flags byte (CHUNK_START=1 on block 0, CHUNK_END=2 on block 15);
+      out: 32 contiguous 32-byte CVs (1024 writable bytes).
+    """
+    name = 'blake3_servil_avx512_k32_flat'
+    print(f'.p2align 6\n.global {name}\n.hidden {name}\n.type {name}, @function\n{name}:\n.cfi_startproc')
+    emit('endbr64')
+    emit('push rbp')
+    print('.cfi_def_cfa_offset 16\n.cfi_offset rbp, -16')
+    for i, reg in enumerate(('rbx', 'r12', 'r13', 'r14', 'r15')):
+        emit(f'push {reg}')
+        print(f'.cfi_def_cfa_offset {24+8*i}\n.cfi_offset {reg}, {-24-8*i}')
+    emit('mov rbp, rsp')
+    print('.cfi_def_cfa_register rbp')
+    emit('and rsp, -64')
+    emit(f'sub rsp, {FRAME}')
+    emit('mov BYTE PTR [rsp], 0')
+    for dst, src in [('r12', 'rdi'), ('r13', 'rsi'), ('r14', 'rdx'), ('r15', 'r9'), ('rbx', 'r8')]:
+        emit(f'mov {dst}, {src}')
+    # Counter vectors: counter + 0..31 with u64 carry wrap.
+    emit('vpbroadcastd zmm0, ecx')
+    emit('shr rcx, 32')
+    emit('vpbroadcastd zmm1, ecx')
+    emit('vpaddd zmm2, zmm0, ZMMWORD PTR [rip + .Lindices32]')
+    emit('vpaddd zmm3, zmm0, ZMMWORD PTR [rip + .Lindices32 + 64]')
+    emit('vpcmpud k1, zmm2, zmm0, 1')
+    emit('vpcmpud k2, zmm3, zmm0, 1')
+    emit('mov eax, 1')
+    emit('vpbroadcastd zmm4, eax')
+    emit('vmovdqa32 zmm5, zmm1')
+    emit('vmovdqa32 zmm6, zmm1')
+    emit('vpaddd zmm5 {k1}, zmm1, zmm4')
+    emit('vpaddd zmm6 {k2}, zmm1, zmm4')
+    for off, reg in enumerate((2, 5, 3, 6)):
+        emit(f'vmovdqa32 ZMMWORD PTR [rsp + {COUNTERS+64*off}], zmm{reg}')
+    for k in range(2):
+        for w in range(8):
+            emit(f'vpbroadcastd zmm{state(k, w)}, DWORD PTR [r14 + {4*w}]')
+    emit('xor r14d, r14d')
+    emit('mov rsi, rsp')
+    print('.Lblock32_flat:')
+    emit(f'vmovdqa32 ZMMWORD PTR [rsp + {SPILL}], zmm15')
+    # Prefetch 4 blocks ahead: blocks 0..11 stay in r12, blocks 12..15 wrap into r13 (pf_next).
+    emit('lea rax, [r14 + 256]')
+    emit('and eax, 1023')
+    emit('mov rcx, r12')
+    emit('cmp r14, 768')
+    emit('cmovae rcx, r13')
+    emit('lea rdx, [r12 + r14]')
+    emit('lea r8, [rcx + rax]')
+    for k in range(2):
+        if k == 1:
+            emit('add rdx, 16384')
+            emit('add r8, 16384')
+        for i in range(16):
+            emit(f'vmovdqu32 zmm{16+i}, ZMMWORD PTR [rdx + {1024*i}]')
+            emit(f'prefetcht0 BYTE PTR [r8 + {1024*i}]')
+        rows = transpose(list(range(16, 32)), 15)
+        for w in range(16):
+            emit(f'vmovdqa32 ZMMWORD PTR [rsi + {64*(16*k+w)}], zmm{rows[WORD[w]]}')
+    emit(f'vmovdqa32 zmm15, ZMMWORD PTR [rsp + {SPILL}]')
+    emit('movzx eax, bl')
+    emit('test r14, r14')
+    emit('jnz .Lf_nostart')
+    emit('or eax, 1')
+    print('.Lf_nostart:')
+    emit('cmp r14, 960')
+    emit('jne .Lf_noend')
+    emit('or eax, 2')
+    print('.Lf_noend:')
+    emit('mov edx, 64')
+    for k in range(2):
+        for w in range(4):
+            emit(f'vpbroadcastd zmm{state(k, 8+w)}, DWORD PTR [rip + .Liv32 + {4*w}]')
+        for w in range(2):
+            emit(f'vmovdqa32 zmm{state(k, 12+w)}, ZMMWORD PTR [rsp + {COUNTERS+64*(2*k+w)}]')
+        emit(f'vpbroadcastd zmm{state(k, 14)}, edx')
+        emit(f'vpbroadcastd zmm{state(k, 15)}, eax')
+    emit('lea rdi, [rip + .Lschedule32]')
+    emit('mov r11d, 7')
+    print('.p2align 5\n.Lround32_flat:')
+    for half, positions in enumerate((COLS, DIAGS)):
+        chains = [g_chain(k, pos, i) for k in range(2) for i, pos in enumerate(positions)]
+        for step, instructions in enumerate(zip(*chains)):
+            if step in (0, 7):
+                for i, (_, reg32) in enumerate(INDEX):
+                    offset = 4 * (8 * half + 2 * i + (step == 7))
+                    emit(f'mov {reg32}, DWORD PTR [rdi + {offset}]')
+            for instruction in instructions:
+                emit(instruction)
+    emit('add rdi, 64')
+    emit('dec r11d')
+    emit('jne .Lround32_flat')
+    for k in range(2):
+        for w in range(8):
+            emit(f'vpxord zmm{state(k, w)}, zmm{state(k, w)}, zmm{state(k, 8+w)}')
+    emit('add r14, 64')
+    emit('cmp r14, 1024')
+    emit('jne .Lblock32_flat')
+    for k in range(2):
+        output_group(8 * k, 512 * k)
+    emit('vzeroupper')
+    emit('mov rsp, rbp')
+    print('.cfi_def_cfa_register rsp')
+    for i, reg in enumerate(('r15', 'r14', 'r13', 'r12', 'rbx')):
+        emit(f'pop {reg}')
+        print(f'.cfi_def_cfa_offset {48-8*i}\n.cfi_restore {reg}')
+    emit('pop rbp')
+    print('.cfi_def_cfa_offset 8\n.cfi_restore rbp')
+    emit('ret')
+    print(f'.cfi_endproc\n.size {name}, .-{name}')
+
+
 for name in ('blake3_servil_avx512_k32','blake3_servil_avx512_p32'):
     print(f'.size {name}, .-{name}')
 parent16()
+k32_flat()
 print('.section .rodata\n.p2align 6\n.Liv32:\n.long ' + ', '.join(hex(w) for w in IV))
 print('.p2align 6\n.Lindices32:\n.long ' + ', '.join(str(i) for i in range(32)))
 print('.p2align 6\n.Lschedule32:')
