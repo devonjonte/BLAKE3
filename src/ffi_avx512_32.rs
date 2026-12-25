@@ -27,9 +27,38 @@ pub(crate) unsafe fn hash32_flat(input: &[u8], pf_next: *const u8, key: &CVWords
     unsafe { blake3_servil_avx512_k32_flat(input.as_ptr(), pf_next, key.as_ptr(), counter, u64::from(flags), out.as_mut_ptr()) };
 }
 
+/// Minimum whole power-of-two subtree handled by the flat walker (`1 MiB`,
+/// exceeding Zen 5's 1 MiB L2; sub-MiB L2-resident inputs stay on `k32`).
+pub(crate) const FLAT_MIN_BYTES: usize = 1024 * crate::CHUNK_LEN;
+
 /// Maximum whole power-of-two subtree handled iteratively in one flat pass
 /// (`2^13 * 32 KiB = 256 MiB`; stack uses `14 * 1 KiB = 14 KiB` uninitialized).
 pub(crate) const FLAT_MAX_BYTES: usize = 256 * 1024 * 1024;
+
+/// Out-of-line entry for `PlatformKernels::subtree` on x86-64: keeps `tree::wide`
+/// compact on `<= 512 KiB` inputs while dispatching whole power-of-two subtrees
+/// (`1 MiB..=256 MiB`) on AMD Zen 5 (`wide_avx512()`) to `compress_subtree_flat`.
+#[cold]
+#[inline(never)]
+pub(crate) fn try_compress_subtree_flat(
+    k: &crate::tree::PlatformKernels<'_>,
+    input: &[u8],
+    ahead: usize,
+    counter: u64,
+    out: &mut [crate::CVBytes],
+) -> Option<usize> {
+    if matches!(k.platform, crate::platform::Platform::AVX512)
+        && crate::platform::wide_avx512()
+        && input.len() >= FLAT_MIN_BYTES
+        && input.len() <= FLAT_MAX_BYTES
+        && input.len().is_power_of_two()
+    {
+        // Sound: `Platform::AVX512` verified AVX-512F; `input.len()` is a power of two in
+        // `1 MiB..=256 MiB`; `ahead` readable bytes follow `input`; `out` holds `degree() == 32` CVs.
+        return Some(unsafe { compress_subtree_flat(input, ahead, k.key, counter, k.flags, out.as_flattened_mut()) });
+    }
+    None
+}
 
 /// Iterative zero-copy flat subtree walker for whole power-of-two subtrees
 /// (`64 KiB..=256 MiB`) on wide AVX-512 (`wide_avx512()`). Runs `k32_flat`
