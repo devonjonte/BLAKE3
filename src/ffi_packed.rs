@@ -100,6 +100,17 @@ fn neon_packed_tweak_kernel(len: usize) -> PackedTweakFn {
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
+fn neon_x4_packed_tweak_kernel(len: usize) -> PackedTweakFn {
+    match len {
+        16 => ffi_neon::blake3_servil_neon_x4_packed_tweak16,
+        32 => ffi_neon::blake3_servil_neon_x4_packed_tweak32,
+        64 => ffi_neon::blake3_servil_neon_x4_packed_tweak64,
+        _ => unreachable!("asserted tweak len in {{16, 32, 64}}"),
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
 fn neon_packed_kernel(len: usize) -> PackedFn {
     match len {
         16 => ffi_neon::blake3_servil_neon_p11_packed16,
@@ -211,7 +222,7 @@ fn avx2_packed_kernel(len: usize) -> PackedFn {
 }
 
 /// Out-of-line padded one-group tail for per-lane tweaked packed SIMD kernels
-/// (`W = 11` on AArch64 NEON; `W` in `{8, 16, 32}` on x86-64 AVX2/AVX-512).
+/// (`W` in `{4, 11}` on AArch64 NEON; `W` in `{8, 16, 32}` on x86-64 AVX2/AVX-512).
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(never)]
 fn packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
@@ -224,7 +235,7 @@ fn packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
 ) {
     const { assert!(N == 16 || N == 32 || N == 64, "tweak messages are 16, 32, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
-    const { assert!(W == 8 || W == 11 || W == 16 || W == 32, "packed tweak tail width is 8, 11, 16, or 32") };
+    const { assert!(W == 4 || W == 8 || W == 11 || W == 16 || W == 32, "packed tweak tail width is 4, 8, 11, 16, or 32") };
     let rem = outputs.len();
     assert!(rem > 0 && rem < W, "packed tweak tail count must be in 1..{W}");
     assert_eq!(counters.len(), rem, "packed tweak tail counters size mismatch");
@@ -638,6 +649,9 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
 
     #[cfg(target_arch = "aarch64")]
     {
+        if !matches!(platform, Platform::SME2) || outputs.len() < 16 {
+            return hash_packed_tweak_neon::<OUT>(input, len, counters, key, root_flags, outputs);
+        }
         let mut done = 0usize;
         if matches!(platform, Platform::SME2) && len == 64 {
             let g19 = outputs.len() / 19;
@@ -761,6 +775,158 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
 
         done
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn hash_packed_tweak_neon<const OUT: usize>(input: &[u8], len: usize, counters: &[u64], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT]]) -> usize {
+    let total = outputs.len();
+    let mut done = 0usize;
+    let g11 = total / 11;
+    if g11 > 0 {
+        let k11 = neon_packed_tweak_kernel(len);
+        crate::ran_kernel(k11 as *const ());
+        // Sound: AArch64 NEON is mandatory; `input`, `counters`, and `outputs` cover `11 * g11` lanes.
+        unsafe {
+            k11(input.as_ptr(), g11 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), counters.as_ptr());
+        }
+        done = g11 * 11;
+    }
+    let rem = total - done;
+    match rem {
+        0..=2 => done,
+        3 => {
+            let k4 = neon_x4_packed_tweak_kernel(len);
+            if done > 0 {
+                let start = total - 4;
+                crate::ran_kernel(k4 as *const ());
+                // Sound: AArch64 NEON is mandatory; `done >= 11` guarantees `total >= 14 >= 4`,
+                // so slices cover 4 contiguous lanes from `start`; overlapping lane writes identical bytes.
+                unsafe {
+                    k4(input[start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), counters[start..].as_ptr());
+                }
+            } else {
+                match len {
+                    16 => packed_tweak_tail::<16, OUT, 4>(k4, input, counters, key, root_flags, outputs),
+                    32 => packed_tweak_tail::<32, OUT, 4>(k4, input, counters, key, root_flags, outputs),
+                    64 => packed_tweak_tail::<64, OUT, 4>(k4, input, counters, key, root_flags, outputs),
+                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
+                }
+            }
+            total
+        }
+        4 | 5 => {
+            let k4 = neon_x4_packed_tweak_kernel(len);
+            crate::ran_kernel(k4 as *const ());
+            // Sound: AArch64 NEON is mandatory; `rem >= 4` guarantees `input`, `counters`, and
+            // `outputs` cover 4 contiguous lanes starting at `done`.
+            unsafe {
+                k4(input[done * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast(), counters[done..].as_ptr());
+            }
+            // At `rem == 5`, leave the 5th lane for scalar `compress_one_at` (overlaps on
+            // out-of-order integer units beside NEON `x4`, beating `p11` padding by -20..-22%).
+            done + 4
+        }
+        _ => {
+            let k11 = neon_packed_tweak_kernel(len);
+            if done > 0 {
+                let start = total - 11;
+                crate::ran_kernel(k11 as *const ());
+                // Sound: AArch64 NEON is mandatory; `done >= 11` guarantees `total >= 11`,
+                // so slices cover 11 contiguous lanes from `start`; overlapping lanes write identical bytes.
+                unsafe {
+                    k11(input[start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), counters[start..].as_ptr());
+                }
+            } else {
+                match len {
+                    16 => packed_tweak_tail::<16, OUT, 11>(k11, input, counters, key, root_flags, outputs),
+                    32 => packed_tweak_tail::<32, OUT, 11>(k11, input, counters, key, root_flags, outputs),
+                    64 => packed_tweak_tail::<64, OUT, 11>(k11, input, counters, key, root_flags, outputs),
+                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
+                }
+            }
+            total
+        }
+    }
+}
+
+/// Out-of-line 3-lane padded wrapper for [`hash_one_block_x4_aarch64`] so
+/// `n = 4..=8` keeps zero stack scratch on the common path (#780).
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn hash_one_block_x4_pad3(messages: &[u8], key: &CVWords, flags_len: u32, outputs: &mut [[u8; OUT_LEN]]) {
+    assert!(messages.len() >= 3 * crate::BLOCK_LEN && outputs.len() == 3, "pad3 requires 3 blocks");
+    let mut pad_in = [[0u8; crate::BLOCK_LEN]; 4];
+    pad_in[0..3].as_flattened_mut().copy_from_slice(&messages[..3 * crate::BLOCK_LEN]);
+    let mut pad_out = core::mem::MaybeUninit::<[[u8; OUT_LEN]; 4]>::uninit();
+    crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
+    // Sound: AArch64 NEON is mandatory; `pad_in` holds 4 initialized 64-byte blocks and
+    // `pad_out` holds 4 writable 32-byte digests wholly written by 1 group before reading `[..3]`.
+    unsafe {
+        ffi_neon::blake3_servil_neon_x4_one_block(pad_in.as_flattened().as_ptr(), 1, key.as_ptr(), flags_len, pad_out.as_mut_ptr().cast());
+        outputs.copy_from_slice(&pad_out.assume_init_ref()[..3]);
+    }
+}
+
+/// Hash `3..=8` contiguous 64-byte zero-padded one-block messages (`last_len`
+/// in `0..=64`, `counter = 0`) on AArch64 using the compact (~1.45 KiB) rolled
+/// 4-lane NEON kernel (`blake3_servil_neon_x4_one_block`), avoiding the
+/// 6.5–12.0 KiB unrolled `p3`/`p4`/`p5`/`p7`/`p8` cold L1I fetch (#780).
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+pub(crate) fn hash_one_block_x4_aarch64(messages: &[u8], last_len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]]) {
+    let n = outputs.len();
+    assert!((3..=8).contains(&n), "x4 one-block count must be in 3..=8, got {n}");
+    assert!(last_len <= crate::BLOCK_LEN, "one-block last_len must be <= 64, got {last_len}");
+    assert!(messages.len() >= n * crate::BLOCK_LEN, "messages must hold {n} 64-byte blocks");
+    let flags_len = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | ((last_len as u32) << 16);
+    match n {
+        3 => hash_one_block_x4_pad3(messages, key, flags_len, outputs),
+        4 => {
+            crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
+            // Sound: AArch64 NEON is mandatory; `messages` and `outputs` cover 4 contiguous lanes.
+            unsafe {
+                ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), 1, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
+            }
+        }
+        5 => {
+            crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
+            // Sound: AArch64 NEON is mandatory; `messages` and `outputs` cover 4 lanes at index 0.
+            unsafe {
+                ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), 1, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
+            }
+            outputs[4] = *crate::hash_one_block_root(&messages[4 * crate::BLOCK_LEN..][..last_len], key, flags).as_bytes();
+        }
+        6 | 7 => {
+            let tail = n - 4;
+            crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
+            // Sound: AArch64 NEON is mandatory; `n in 6..=7` guarantees both `[0..4]` and
+            // `[n-4..n]` are in-bounds 4-lane windows; overlapping lanes write identical bytes.
+            unsafe {
+                ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), 1, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
+                ffi_neon::blake3_servil_neon_x4_one_block(
+                    messages[tail * crate::BLOCK_LEN..].as_ptr(),
+                    1,
+                    key.as_ptr(),
+                    flags_len,
+                    outputs[tail..].as_mut_ptr().cast(),
+                );
+            }
+        }
+        8 => {
+            crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
+            // Sound: AArch64 NEON is mandatory; `messages` and `outputs` cover 2 groups of 4 lanes.
+            unsafe {
+                ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), 2, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
+            }
+        }
+        _ => unreachable!("asserted n in 3..=8"),
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) fn entries_neon() -> [(&'static str, *const ()); 1] {
+    [("x4_one_block", ffi_neon::blake3_servil_neon_x4_one_block as *const ())]
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1097,6 +1263,10 @@ mod ffi_neon {
         pub fn blake3_servil_neon_p11_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_aarch64_compress_at16(input: *const u8, counter: u64, key: *const u32, flags_len: u32, out: *mut u8);
         pub fn blake3_servil_aarch64_compress_at32(input: *const u8, counter: u64, key: *const u32, flags_len: u32, out: *mut u8);
+        pub fn blake3_servil_neon_x4_packed_tweak16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
+        pub fn blake3_servil_neon_x4_packed_tweak32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
+        pub fn blake3_servil_neon_x4_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
+        pub fn blake3_servil_neon_x4_one_block(input: *const u8, groups: u64, key: *const u32, flags_len: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
     }
 }
@@ -1795,6 +1965,127 @@ pub(crate) mod tests {
                 let want = ref_compress_at(&key, flags, g.bytes(), ctr);
                 assert_eq!(compress_one_at::<OUT_LEN>(g.bytes(), ctr, &key, flags, Platform::NEON), want, "guard32 len={len} at_end={at_end}");
                 assert_eq!(compress_one_at::<16>(g.bytes(), ctr, &key, flags, Platform::NEON), want[..16], "guard16 len={len} at_end={at_end}");
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn neon_x4_packed_tweak_and_one_block_dispatch_digests_and_guard_pages() {
+        use crate::test::guard::Guarded;
+        crate::initialize();
+        let key_bytes = [0x71u8; 32];
+        let (key, flags) = Mode::Keyed(&key_bytes).key_and_flags();
+        let x4_entries = [
+            ffi_neon::blake3_servil_neon_x4_packed_tweak16 as *const () as usize,
+            ffi_neon::blake3_servil_neon_x4_packed_tweak32 as *const () as usize,
+            ffi_neon::blake3_servil_neon_x4_packed_tweak64 as *const () as usize,
+        ];
+        let p11_entries = [
+            ffi_neon::blake3_servil_neon_p11_packed_tweak16 as *const () as usize,
+            ffi_neon::blake3_servil_neon_p11_packed_tweak32 as *const () as usize,
+            ffi_neon::blake3_servil_neon_p11_packed_tweak64 as *const () as usize,
+        ];
+
+        // 1. Packed-tweak x4 across widths 16/32/64 B, counts 1..=27, full32 and trunc16.
+        for (idx, len) in [16usize, 32, 64].into_iter().enumerate() {
+            for count in 1usize..=27 {
+                let mut input = std::vec![0u8; count * len];
+                fill_distinct_packed(&mut input, len);
+                let ctrs: std::vec::Vec<u64> = (0..count).map(|i| 0x0003_FFFF_FFFEu64.wrapping_add((i as u64) * 3)).collect();
+
+                let rem = count % 11;
+                let want_x4 = matches!(rem, 3..=5);
+                let want_p11 = count >= 11 || rem >= 6;
+                let want_done = match rem {
+                    0..=2 => count - rem,
+                    5 => count - 1,
+                    _ => count,
+                };
+
+                let mut plats = std::vec![Platform::NEON];
+                if count < 16
+                    && let Some(sme2) = Platform::sme2()
+                {
+                    plats.push(sme2);
+                }
+                for plat in plats {
+                    let mut out16 = std::vec![[0u8; 16]; count];
+                    crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                    let done16 = hash_packed_tweak_groups::<16>(&input, len, &ctrs, &key, flags, &mut out16, plat);
+                    let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                    assert_eq!(done16, want_done, "x4 t16 len={len} count={count} plat={plat:?}");
+                    assert_eq!(ran16.contains(&x4_entries[idx]), want_x4, "x4 t16 ran len={len} count={count}");
+                    assert_eq!(ran16.contains(&p11_entries[idx]), want_p11, "p11 t16 ran len={len} count={count}");
+                    for i in 0..done16 {
+                        let want = ref_compress_at(&key, flags, &input[i * len..][..len], ctrs[i]);
+                        assert_eq!(out16[i], want[..16], "x4 t16 digest len={len} count={count} i={i}");
+                    }
+
+                    let mut out32 = std::vec![[0u8; OUT_LEN]; count];
+                    crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                    let done32 = hash_packed_tweak_groups::<OUT_LEN>(&input, len, &ctrs, &key, flags, &mut out32, plat);
+                    let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                    assert_eq!(done32, want_done, "x4 f32 len={len} count={count} plat={plat:?}");
+                    assert_eq!(ran32.contains(&x4_entries[idx]), want_x4, "x4 f32 ran len={len} count={count}");
+                    assert_eq!(ran32.contains(&p11_entries[idx]), want_p11, "p11 f32 ran len={len} count={count}");
+                    for i in 0..done32 {
+                        let want = ref_compress_at(&key, flags, &input[i * len..][..len], ctrs[i]);
+                        assert_eq!(out32[i], want, "x4 f32 digest len={len} count={count} i={i}");
+                    }
+                }
+            }
+
+            for count in [3usize, 4, 5, 14, 15, 16] {
+                for at_end in [false, true] {
+                    let mut input = Guarded::new(count * len, at_end);
+                    fill_distinct_packed(input.bytes(), len);
+                    let ctrs: std::vec::Vec<u64> = (0..count).map(|i| 7000u64 + i as u64).collect();
+                    let mut out16 = Guarded::new(count * 16, at_end);
+                    let out16_s = out16.bytes().as_chunks_mut::<16>().0;
+                    let done16 = hash_packed_tweak_groups::<16>(input.bytes(), len, &ctrs, &key, flags, out16_s, Platform::NEON);
+                    for i in 0..done16 {
+                        let want = ref_compress_at(&key, flags, &input.bytes()[i * len..][..len], ctrs[i]);
+                        assert_eq!(out16_s[i], want[..16], "guard x4 t16 len={len} count={count} at_end={at_end} i={i}");
+                    }
+                    let mut out32 = Guarded::new(count * OUT_LEN, at_end);
+                    let out32_s = out32.bytes().as_chunks_mut::<OUT_LEN>().0;
+                    let done32 = hash_packed_tweak_groups::<OUT_LEN>(input.bytes(), len, &ctrs, &key, flags, out32_s, Platform::NEON);
+                    for i in 0..done32 {
+                        let want = ref_compress_at(&key, flags, &input.bytes()[i * len..][..len], ctrs[i]);
+                        assert_eq!(out32_s[i], want, "guard x4 f32 len={len} count={count} at_end={at_end} i={i}");
+                    }
+                }
+            }
+        }
+
+        // 2. One-block `hash_one_block_x4_aarch64` across n=3..=8, last_len in 0..=64, modes, and guard pages.
+        let x4_ob = ffi_neon::blake3_servil_neon_x4_one_block as *const () as usize;
+        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil x4_one_block test")] {
+            let (mk, mf) = mode.key_and_flags();
+            for count in 3usize..=8 {
+                for last_len in [0usize, 1, 16, 31, 32, 48, 63, 64] {
+                    for at_end in [false, true] {
+                        let mut input = Guarded::new(count * crate::BLOCK_LEN, at_end);
+                        for (i, slot) in input.bytes().chunks_exact_mut(crate::BLOCK_LEN).enumerate() {
+                            slot.fill(0);
+                            for (j, b) in slot[..last_len].iter_mut().enumerate() {
+                                *b = ((i.wrapping_mul(53) ^ j.wrapping_mul(19) ^ last_len) & 0xff) as u8;
+                            }
+                        }
+                        let mut out = Guarded::new(count * OUT_LEN, at_end);
+                        let out_s = out.bytes().as_chunks_mut::<OUT_LEN>().0;
+                        crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                        hash_one_block_x4_aarch64(input.bytes(), last_len, &mk, mf, out_s);
+                        let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                        assert!(ran.contains(&x4_ob), "expected x4_one_block count={count} last_len={last_len}");
+                        for i in 0..count {
+                            let msg = &input.bytes()[i * crate::BLOCK_LEN..][..last_len];
+                            let want = crate::test::official::hash(mode, msg);
+                            assert_eq!(out_s[i], want, "x4_one_block count={count} last_len={last_len} at_end={at_end} i={i}");
+                        }
+                    }
+                }
             }
         }
     }

@@ -970,6 +970,11 @@ fn hash_run_packed64(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[
 #[inline(never)]
 pub(crate) fn hash_run(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) -> bool {
     #[cfg(target_arch = "aarch64")]
+    if (3..=8).contains(&outputs.len()) {
+        crate::ffi_packed::hash_one_block_x4_aarch64(messages, BLOCK_LEN, key, flags, outputs);
+        return false;
+    }
+    #[cfg(target_arch = "aarch64")]
     if platform.is_sme2() {
         if outputs.len() % 16 >= if outputs.len() > 16 { ONE_BLOCK_PAD_AFTER_GROUPS } else { ONE_BLOCK_PAD_MIN } {
             hash_run_padded(messages, key, flags, outputs, BLOCK_LEN);
@@ -1090,6 +1095,11 @@ fn hash_run_short(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8;
     #[cfg(not(any(target_arch = "x86_64", target_arch = "riscv64", all(target_arch = "arm", blake3_cortex_m_mve))))]
     let done = 0;
     let (messages, outputs) = (&messages[done * BLOCK_LEN..], &mut outputs[done..]);
+    #[cfg(target_arch = "aarch64")]
+    if (3..=8).contains(&outputs.len()) {
+        crate::ffi_packed::hash_one_block_x4_aarch64(messages, last_len, key, flags, outputs);
+        return;
+    }
     #[cfg(target_arch = "aarch64")]
     if platform.is_sme2() && outputs.len() >= ONE_BLOCK_PAD_MIN {
         return hash_run_padded(messages, key, flags, outputs, last_len);

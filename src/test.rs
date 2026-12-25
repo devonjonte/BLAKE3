@@ -1963,6 +1963,7 @@ mod dispatch {
             .into_iter()
             .map(|(n, e)| (n, e as usize))
             .chain(crate::sme2::entries().into_iter().map(|(n, e)| (n.to_string(), e as usize)))
+            .chain(crate::ffi_packed::entries_neon().into_iter().map(|(n, e)| (n.to_string(), e as usize)))
             .collect();
         // Initialize once before clearing the per-call entry counters.
         crate::initialize();
@@ -2163,9 +2164,11 @@ mod dispatch {
         assert_eq!(crate::many::ONE_BLOCK_PAD_MIN, 11);
         assert_eq!(crate::many::sme2_chunked_min(2 * CHUNK_LEN), 7);
         assert_eq!(crate::many::SME2_TAIL_MIN, 10);
-        let cases: [(usize, usize, &[&str]); 15] = [
+        let cases: [(usize, usize, &[&str]); 17] = [
             (64, 2, &["p2"]),
-            (64, 4, &["p4"]),
+            (64, 3, &["x4_one_block"]),
+            (64, 4, &["x4_one_block"]),
+            (64, 8, &["x4_one_block"]),
             (64, 9, &["p9"]),
             (64, 10, &["p10"]),
             (64, 11, &["hash16_messages"]),

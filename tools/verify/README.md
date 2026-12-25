@@ -30,7 +30,7 @@ Commands:
     python3 tools/verify/prove_output8.py               # 8 independent AVX2 CV/root outputs; four fault controls
     python3 tools/verify/prove_output_aarch64.py        # independent NEON (8+3) & SME2 (16-lane) CV/root outputs + induction (23 cases)
     python3 tools/verify/prove_packed_x86.py            # direct-load Packed, counter-tweak, xof0, and AVX2 xof_many kernels on AVX2/AVX-512 (248 cases)
-    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed, counter-tweak, compress_at16/32, and xof0 kernels on NEON/SME2 (176 cases)
+    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed, counter-tweak, compress_at16/32, compact x4, and xof0 kernels on NEON/SME2 (200 cases)
     python3 tools/verify/prove_riscv.py                 # RISC-V scalar (c/blake3_scalar_riscv64.S) and RVV 1.0 Zve32x/Zvkb (c/blake3_rvv_riscv64.S) kernels
     python3 tools/verify/cross_check_riscv.py           # RISC-V scalar and RVV symbolic models against QEMU (qemu-riscv64)
     python3 tools/verify/prove_thumb.py                 # Arm Cortex-M Thumb-2 scalar (c/blake3_scalar_thumbv8m.S) and Helium MVE (c/blake3_mve_thumbv8m.S) kernels
