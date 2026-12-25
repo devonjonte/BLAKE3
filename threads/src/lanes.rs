@@ -1299,7 +1299,7 @@ pub(crate) mod places {
             if len >= FAR_LEN {
                 return Plan { threads: all, in_flight: 1, learning: None };
             }
-            let reach = LEARNED.with(|l| l[kind as usize][class(len)].get().choose());
+            let reach = if kind == Kind::Tree && len <= 16 * 1024 * 1024 { Reach::Near } else { LEARNED.with(|l| l[kind as usize][class(len)].get().choose()) };
             let threads = if reach == Reach::Near { (near + 1).min(all) } else { all };
             Plan { threads, in_flight: 1, learning: Some((kind, len, reach, now())) }
         }
