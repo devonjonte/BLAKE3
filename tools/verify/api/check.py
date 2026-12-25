@@ -50,11 +50,11 @@ for name in ('wide','finish','children','root_children','hash'):
     CLAIMS['Walk.'+name] = ['Walk.Laws']
 CLAIMS.update({'Walk.realized': [], 'Walk.five': []})
 CLAIMS.update(block.CLAIMS)
-CLAIMS.update({'Tweak.realized': [], 'Tweak.finish': ['C1'], 'Tweak.bad_width': [],
-               'Tweak.mismatch': ['Ready','HashAll.Available'], 'Tweak.many': ['Ready','HashAll.Available','C1','Tweak.Groups'],
-               'Tweak.xof': ['Ready','HashAll.Available','C1','Tweak.Groups'],
-               'Tweak.mismatch32': ['Ready','HashAll.Available'], 'Tweak.many32': ['Ready','HashAll.Available','C1','Tweak.Groups'],
-               'Tweak.xof32': ['Ready','HashAll.Available','C1','Tweak.Groups']})
+CLAIMS.update({'Tweak.realized': [], 'Tweak.finish': ['C1','OneBlock.Short'], 'Tweak.bad_width': [],
+               'Tweak.mismatch': ['Ready','HashAll.Available'], 'Tweak.many': ['Ready','HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
+               'Tweak.xof': ['Ready','HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
+               'Tweak.mismatch32': ['Ready','HashAll.Available'], 'Tweak.many32': ['Ready','HashAll.Available','C1','OneBlock.Short','Tweak.Groups'],
+               'Tweak.xof32': ['Ready','HashAll.Available','C1','OneBlock.Short','Tweak.Groups']})
 CLAIMS.update({'Dispatch.realized': [], 'Dispatch.coverage': ['Dispatch.Laws'], 'Dispatch.sme2_overlap': []})
 CLAIMS.update({'Top.place': [], 'Top.invalid': [], 'Top.last': [], 'Top.check': [], 'Top.unset': [],
                'Top.compatible': [], 'Top.parent': ['C1u'], 'Top.join': ['Ready','C1u'],
@@ -62,7 +62,7 @@ CLAIMS.update({'Top.place': [], 'Top.invalid': [], 'Top.last': [], 'Top.check': 
 FEWER_AXIOMS = {'ChunkProgram.checked': 'propext', 'Dispatch.realized': 'propext, Quot.sound',
                 'ChunkInput.range': 'propext, Quot.sound', 'Launch.owner_value': 'propext, Quot.sound'}
 CLAIMS.update({'Hot.realized': [], 'Hot.arguments': [], 'Hot.too_long': [], 'Hot.route': [],
-               'Hot.single': ['C1out'], 'Hot.hash': ['Ready','C1out'], 'Hot.same': ['Ready','C1out','C1'],
+               'Hot.single': ['C1out'], 'Hot.hash': ['Ready','C1out'], 'Hot.same': ['Ready','C1out','C1','OneBlock.Short'],
                'Hot.receiver': ['DomainOf'], 'Hot.configured': ['Ready','C1out','DomainOf']})
 CLAIMS.update({'ChunkInput.'+name: [] for name in ('cover','range','used_val','arguments','refused')})
 CLAIMS.update({'ChunkProgram.checked': [], 'ChunkKernel.agreement': [], 'ChunkKernel.calls_iff': []})

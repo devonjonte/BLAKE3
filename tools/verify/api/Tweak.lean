@@ -65,7 +65,7 @@ variable [host : Runtime]
 /-- Induction on the length of the unprocessed suffix, polymorphic over both
     16- and 32-byte outputs. The prefix can be empty, already complete, or end
     at any intermediate lane. -/
-theorem finish (native : C1 host) (width : Width n) (outWidth : OutWidth w) (p : platform.Platform)
+theorem finish (native : C1 host) (short : Short host) (width : Width n) (outWidth : OutWidth w) (p : platform.Platform)
     (ys : S (A U8 w)) (i stop : Usize) (lim : i.val ≤ stop.val)
     (nx : xs.val.length = stop.val) (nt : ts.val.length = stop.val)
     (ny : ys.val.length = stop.val) (pref : PrefixOut xs ts cv f ys i.val) :
@@ -92,14 +92,14 @@ theorem finish (native : C1 host) (width : Width n) (outWidth : OutWidth w) (p :
     have size : x.to_slice.val.length ≤ 64 := by
       rw [Std.Array.val_to_slice, x.property]
       rcases width with h | h | h <;> rw [h,lit] <;> decide
-    obtain ⟨y,compress,hy⟩ := scalar native w x.to_slice t cv f p outWidth size
+    obtain ⟨y,compress,hy⟩ := scalar native short w x.to_slice t cv f p outWidth size
     rw [Std.Array.val_to_slice] at hy
     obtain ⟨out,write,rfl⟩ := succeeds (Slice.update_spec ys i y iy)
     have step : ffi_packed.compress_many_at_on_loop.body xs ts cv f p ⟨i,stop⟩ ys =
         ok (cont (⟨j,stop⟩, ys.set i y)) := by
       simp only [ffi_packed.compress_many_at_on_loop.body, next, bind_ok, uncurry_apply_pair,
         readx, Std.lift, readt, compress, write]
-    obtain ⟨zs,run,len,post⟩ := finish native width outWidth p (ys.set i y) j stop (by omega) nx nt
+    obtain ⟨zs,run,len,post⟩ := finish native short width outWidth p (ys.set i y) j stop (by omega) nx nt
       (by simp [Slice.set, Slice.setAtNat, ny]) (by rw [hj]; exact extend ys i iy pref x t y gx gt hy)
     refine ⟨zs,?_,len,post⟩
     unfold ffi_packed.compress_many_at_on_loop
@@ -151,7 +151,7 @@ theorem mismatch (startup : Ready host) (turns : HashAll.Available hot) (s : Com
 /-- All lanes of the public method, including the empty row. Flattening must
     fit in usize, as it does for the represented Rust slices of these widths.
     The scalar suffix needs only the already used one-block contract. -/
-theorem many (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (prefixes : Groups g)
+theorem many (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
     (s : Compressor) (xs : Inputs n) (ts : S U64) (ys : Outputs) (width : Width n)
     (nx : xs.val.length = ys.val.length) (nt : ts.val.length = ys.val.length)
     (fits : (xs.val.flatMap Std.Array.val).length ≤ Usize.max) :
@@ -172,7 +172,7 @@ theorem many (startup : Ready host) (turns : HashAll.Available hot) (native : C1
       simp only [core.slice.SliceArray.as_flattened, fits, ↓reduceDIte, flat]
     obtain ⟨k,zs,run,limit,len,pref⟩ := prefixes xs ts s.domain.key s.domain.flags ys turn.platform flat
       width (.inl rfl) nx nt emp (Slice.from_val _ _)
-    obtain ⟨out,tailRun,sz,post⟩ := finish native width (.inl rfl) turn.platform zs k zs.len
+    obtain ⟨out,tailRun,sz,post⟩ := finish native short width (.inl rfl) turn.platform zs k zs.len
       (by simpa [len] using limit) (by simp [nx,len]) (by simp [nt,len]) (by simp) pref
     refine ⟨out,?_,by simpa [nx,len] using sz,by simpa [nx,len] using post⟩
     have nonempty : core.slice.Slice.is_empty ys = ok false := by
@@ -183,7 +183,7 @@ theorem many (startup : Ready host) (turns : HashAll.Available hot) (native : C1
 
 /-- For counters below 2^58, a lane is also the 16-byte XOF window starting
     at 64 times that counter. No XOF interpretation is needed for other lanes. -/
-theorem xof (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (prefixes : Groups g)
+theorem xof (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
     (s : Compressor) (xs : Inputs n) (ts : S U64) (ys : Outputs) (width : Width n)
     (nx : xs.val.length = ys.val.length) (nt : ts.val.length = ys.val.length)
     (fits : (xs.val.flatMap Std.Array.val).length ≤ Usize.max) :
@@ -193,7 +193,7 @@ theorem xof (startup : Ready host) (turns : HashAll.Available hot) (native : C1 
         (t.val < 2^58 → y.val.map byte =
           (((Blake3.blake3 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val)
               (64*t.val+32)).data.toList.drop (64*t.val)).take 16)) := by
-  obtain ⟨zs,run,len,post⟩ := many startup turns native prefixes s xs ts ys width nx nt fits
+  obtain ⟨zs,run,len,post⟩ := many startup turns native short prefixes s xs ts ys width nx nt fits
   refine ⟨zs,run,len,?_⟩
   intro i hi
   obtain ⟨x,t,y,hx,ht,hy,digest⟩ := post i hi
@@ -233,7 +233,7 @@ theorem mismatch32 (startup : Ready host) (turns : HashAll.Available hot) (s : C
 
 /-- All lanes of `Compressor::compress_many_at` (full 32-byte C2SP digests),
     including the empty row. -/
-theorem many32 (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (prefixes : Groups g)
+theorem many32 (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
     (s : Compressor) (xs : Inputs n) (ts : S U64) (ys : Outputs32) (width : Width n)
     (nx : xs.val.length = ys.val.length) (nt : ts.val.length = ys.val.length)
     (fits : (xs.val.flatMap Std.Array.val).length ≤ Usize.max) :
@@ -256,7 +256,7 @@ theorem many32 (startup : Ready host) (turns : HashAll.Available hot) (native : 
       simp only [core.slice.SliceArray.as_flattened, fits, ↓reduceDIte, flat]
     obtain ⟨k,zs,run,limit,len,pref⟩ := prefixes xs ts s.domain.key s.domain.flags ys turn.platform flat
       width (.inr rfl) nx nt emp (Slice.from_val _ _)
-    obtain ⟨out,tailRun,sz,post⟩ := finish native width (.inr rfl) turn.platform zs k zs.len
+    obtain ⟨out,tailRun,sz,post⟩ := finish native short width (.inr rfl) turn.platform zs k zs.len
       (by simpa [len] using limit) (by simp [nx,len]) (by simp [nt,len]) (by simp) pref
     refine ⟨out,?_,by simpa [nx,len] using sz,?_⟩
     · have nonempty : core.slice.Slice.is_empty ys = ok false := by
@@ -271,7 +271,7 @@ theorem many32 (startup : Ready host) (turns : HashAll.Available hot) (native : 
 
 /-- For counters below 2^58, each lane of `Compressor::compress_many_at` is
     the full 32-byte XOF window starting at 64 times that counter. -/
-theorem xof32 (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (prefixes : Groups g)
+theorem xof32 (startup : Ready host) (turns : HashAll.Available hot) (native : C1 host) (short : Short host) (prefixes : Groups g)
     (s : Compressor) (xs : Inputs n) (ts : S U64) (ys : Outputs32) (width : Width n)
     (nx : xs.val.length = ys.val.length) (nt : ts.val.length = ys.val.length)
     (fits : (xs.val.flatMap Std.Array.val).length ≤ Usize.max) :
@@ -281,7 +281,7 @@ theorem xof32 (startup : Ready host) (turns : HashAll.Available hot) (native : C
         (t.val < 2^58 → y.val.map byte =
           (Blake3.blake3 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val)
             (64*t.val+32)).data.toList.drop (64*t.val)) := by
-  obtain ⟨zs,run,len,post⟩ := many32 startup turns native prefixes s xs ts ys width nx nt fits
+  obtain ⟨zs,run,len,post⟩ := many32 startup turns native short prefixes s xs ts ys width nx nt fits
   refine ⟨zs,run,len,?_⟩
   intro i hi
   obtain ⟨x,t,y,hx,ht,hy,digest⟩ := post i hi

@@ -537,12 +537,66 @@ fn hash_packed_groups_x86(input: &[u8], len: usize, key: &CVWords, root_flags: u
     )
 }
 
+/// Specialized AArch64 single-block compression for short (`0..=32` B) inputs
+/// at `counter`, omitting zero message words (`m[4..15]` for `<= 16` B and
+/// `m[8..15]` for `17..=32` B) and skipping the 64-byte stack zero-fill (#759).
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn compress_one_at_le32<const OUT: usize>(input: &[u8], counter: u64, key: &CVWords, flags: u8) -> [u8; OUT] {
+    const { assert!(OUT == 16 || OUT == 32, "short single-block outputs are 16 or 32 bytes") };
+    // Debug-only: `compress_one_at` checks `input.len() <= 32` before calling this helper.
+    debug_assert!(input.len() <= 32);
+    let out_bit = if OUT == 16 { PACKED_TRUNC16_BIT } else { 0 };
+    let flags_len = u32::from(flags) | out_bit | ((input.len() as u32) << 16);
+    let mut out = core::mem::MaybeUninit::<[u8; OUT]>::uninit();
+    if input.len() <= 16 {
+        let mut pad;
+        let ptr = if input.len() == 16 {
+            input.as_ptr()
+        } else {
+            pad = [0u8; 16];
+            pad[..input.len()].copy_from_slice(input);
+            pad.as_ptr()
+        };
+        crate::ran_kernel(ffi_neon::blake3_servil_aarch64_compress_at16 as *const ());
+        // Sound: `ptr` points to 16 readable bytes zero-padded past `input.len()`,
+        // `key` holds 8 `u32`s, and `out` has `OUT` (`16` or `32`) writable bytes
+        // matching `out_bit` in `flags_len`.
+        unsafe {
+            ffi_neon::blake3_servil_aarch64_compress_at16(ptr, counter, key.as_ptr(), flags_len, out.as_mut_ptr().cast());
+            out.assume_init()
+        }
+    } else {
+        let mut pad;
+        let ptr = if input.len() == 32 {
+            input.as_ptr()
+        } else {
+            pad = [0u8; 32];
+            pad[..input.len()].copy_from_slice(input);
+            pad.as_ptr()
+        };
+        crate::ran_kernel(ffi_neon::blake3_servil_aarch64_compress_at32 as *const ());
+        // Sound: `ptr` points to 32 readable bytes zero-padded past `input.len()`,
+        // `key` holds 8 `u32`s, and `out` has `OUT` (`16` or `32`) writable bytes
+        // matching `out_bit` in `flags_len`.
+        unsafe {
+            ffi_neon::blake3_servil_aarch64_compress_at32(ptr, counter, key.as_ptr(), flags_len, out.as_mut_ptr().cast());
+            out.assume_init()
+        }
+    }
+}
+
 /// Compress one single-block (`0..=64` B) message at `counter` on `platform`,
 /// writing the first `OUT` (`16` or `32`) digest bytes.
 #[inline]
 pub(crate) fn compress_one_at<const OUT: usize>(input: &[u8], counter: u64, key: &CVWords, flags: u8, platform: Platform) -> [u8; OUT] {
     // cv_prefix checks OUT at compile time.
     assert!(input.len() <= crate::BLOCK_LEN, "single-block input must be <= 64 bytes, got {}", input.len());
+    #[cfg(target_arch = "aarch64")]
+    if input.len() <= 32 {
+        let _ = platform;
+        return compress_one_at_le32::<OUT>(input, counter, key, flags | CHUNK_START | CHUNK_END | ROOT);
+    }
     let mut block = [0u8; crate::BLOCK_LEN];
     block[..input.len()].copy_from_slice(input);
     let mut cv = *key;
@@ -1041,6 +1095,8 @@ mod ffi_neon {
         pub fn blake3_servil_neon_p11_packed_tweak16(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_p11_packed_tweak32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_p11_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
+        pub fn blake3_servil_aarch64_compress_at16(input: *const u8, counter: u64, key: *const u32, flags_len: u32, out: *mut u8);
+        pub fn blake3_servil_aarch64_compress_at32(input: *const u8, counter: u64, key: *const u32, flags_len: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
     }
 }
@@ -1686,6 +1742,59 @@ pub(crate) mod tests {
                     let want = ref_compress_at(&key, flags, &input.bytes()[i * 64..][..64], ctrs[i]);
                     assert_eq!(out_slice[i], want[..16], "guard count={count} at_end={at_end} i={i}");
                 }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn aarch64_compress_one_at_short_specialization_dispatches_and_respects_guard_pages() {
+        use crate::test::guard::Guarded;
+        crate::initialize();
+        let key_bytes = [0x53u8; 32];
+        let at16 = ffi_neon::blake3_servil_aarch64_compress_at16 as *const () as usize;
+        let at32 = ffi_neon::blake3_servil_aarch64_compress_at32 as *const () as usize;
+
+        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil compress_at16/32 test")] {
+            let (key, flags) = mode.key_and_flags();
+            for len in 0usize..=64 {
+                for &ctr in &[0u64, 1, 0xFFFF_FFFF, 0x1_0000_0000, ((0xCu64) << 54) | 0x42, u64::MAX] {
+                    let mut msg = std::vec![0u8; len];
+                    for (i, b) in msg.iter_mut().enumerate() {
+                        *b = ((i.wrapping_mul(41) ^ len.wrapping_mul(13) ^ 0x9b) & 0xff) as u8;
+                    }
+                    let want = ref_compress_at(&key, flags, &msg, ctr);
+                    for platform in [Platform::NEON, Platform::detect()] {
+                        crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                        let got32 = compress_one_at::<OUT_LEN>(&msg, ctr, &key, flags, platform);
+                        let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                        assert_eq!(got32, want, "compress_one_at<32> len={len} ctr={ctr:#x}");
+                        assert_eq!(ran32.contains(&at16), len <= 16, "at16 dispatch len={len}");
+                        assert_eq!(ran32.contains(&at32), (17..=32).contains(&len), "at32 dispatch len={len}");
+
+                        crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                        let got16 = compress_one_at::<16>(&msg, ctr, &key, flags, platform);
+                        let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                        assert_eq!(got16, want[..16], "compress_one_at<16> len={len} ctr={ctr:#x}");
+                        assert_eq!(ran16.contains(&at16), len <= 16, "at16 trunc16 dispatch len={len}");
+                        assert_eq!(ran16.contains(&at32), (17..=32).contains(&len), "at32 trunc16 dispatch len={len}");
+                    }
+                }
+            }
+        }
+
+        // Guard pages around exact 16 B, 32 B, and partial inputs verify zero OOB reads.
+        let (key, flags) = Mode::Keyed(&key_bytes).key_and_flags();
+        for len in [0usize, 1, 15, 16, 17, 31, 32] {
+            for at_end in [false, true] {
+                let mut g = Guarded::new(len, at_end);
+                for (i, b) in g.bytes().iter_mut().enumerate() {
+                    *b = ((i.wrapping_mul(29) ^ 0x5c) & 0xff) as u8;
+                }
+                let ctr = 0xdead_beef_cafe_babeu64;
+                let want = ref_compress_at(&key, flags, g.bytes(), ctr);
+                assert_eq!(compress_one_at::<OUT_LEN>(g.bytes(), ctr, &key, flags, Platform::NEON), want, "guard32 len={len} at_end={at_end}");
+                assert_eq!(compress_one_at::<16>(g.bytes(), ctr, &key, flags, Platform::NEON), want[..16], "guard16 len={len} at_end={at_end}");
             }
         }
     }
