@@ -589,11 +589,46 @@ impl Platform {
             s[b] = (s[b] ^ s[c]).rotate_right(7);
         }
 
+        #[inline(always)]
+        unsafe fn scalar_round(s: &mut [u32; 16], ptr: *const u32) {
+            // SAFETY: caller provides 16 readable little-endian `u32` words at `ptr`.
+            let m = unsafe {
+                [
+                    ptr.add(0).read_unaligned().to_le(),
+                    ptr.add(1).read_unaligned().to_le(),
+                    ptr.add(2).read_unaligned().to_le(),
+                    ptr.add(3).read_unaligned().to_le(),
+                    ptr.add(4).read_unaligned().to_le(),
+                    ptr.add(5).read_unaligned().to_le(),
+                    ptr.add(6).read_unaligned().to_le(),
+                    ptr.add(7).read_unaligned().to_le(),
+                    ptr.add(8).read_unaligned().to_le(),
+                    ptr.add(9).read_unaligned().to_le(),
+                    ptr.add(10).read_unaligned().to_le(),
+                    ptr.add(11).read_unaligned().to_le(),
+                    ptr.add(12).read_unaligned().to_le(),
+                    ptr.add(13).read_unaligned().to_le(),
+                    ptr.add(14).read_unaligned().to_le(),
+                    ptr.add(15).read_unaligned().to_le(),
+                ]
+            };
+            g(s, 0, 4, 8, 12, m[0], m[1]);
+            g(s, 1, 5, 9, 13, m[2], m[3]);
+            g(s, 2, 6, 10, 14, m[4], m[5]);
+            g(s, 3, 7, 11, 15, m[6], m[7]);
+            g(s, 0, 5, 10, 15, m[8], m[9]);
+            g(s, 1, 6, 11, 12, m[10], m[11]);
+            g(s, 2, 7, 8, 13, m[12], m[13]);
+            g(s, 3, 4, 9, 14, m[14], m[15]);
+        }
+
         let perm = _mm512_setr_epi32(2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8);
         // SAFETY: `block` is 64 readable bytes; AVX-512F verified by caller.
         let mut m_vec = unsafe { _mm512_loadu_si512(block.as_ptr().cast()) };
-        let mut bufs = MaybeUninit::<[[u32; 16]; 2]>::uninit();
-        let buf_base: *mut u32 = bufs.as_mut_ptr().cast();
+        let mut buf0 = MaybeUninit::<[u32; 16]>::uninit();
+        let mut buf1 = MaybeUninit::<[u32; 16]>::uninit();
+        let p0: *mut u32 = buf0.as_mut_ptr().cast();
+        let p1: *mut u32 = buf1.as_mut_ptr().cast();
         let mut s = [
             cv[0],
             cv[1],
@@ -613,47 +648,24 @@ impl Platform {
             u32::from(flags),
         ];
 
-        // Round 0 reads directly from `block` while double-buffering Round 1's
-        // permuted words into `bufs[0]`; subsequent rounds alternate `bufs[0..2]`.
-        let mut cur_ptr: *const u32 = block.as_ptr().cast();
-        let mut rem = core::hint::black_box(7usize);
-        while rem != 0 {
-            rem -= 1;
-            m_vec = _mm512_permutexvar_epi32(perm, m_vec);
-            // SAFETY: `(rem & 1) * 16` selects one of the two 16-`u32` slots in `bufs`.
-            let next_ptr = unsafe { buf_base.add((rem & 1) << 4) };
-            unsafe { _mm512_storeu_si512(next_ptr.cast(), m_vec) };
-            // SAFETY: `cur_ptr` points to 16 readable little-endian `u32` words
-            // (either `block` on round 0 or the previously stored `bufs` slot).
-            let m = unsafe {
-                [
-                    cur_ptr.add(0).read_unaligned().to_le(),
-                    cur_ptr.add(1).read_unaligned().to_le(),
-                    cur_ptr.add(2).read_unaligned().to_le(),
-                    cur_ptr.add(3).read_unaligned().to_le(),
-                    cur_ptr.add(4).read_unaligned().to_le(),
-                    cur_ptr.add(5).read_unaligned().to_le(),
-                    cur_ptr.add(6).read_unaligned().to_le(),
-                    cur_ptr.add(7).read_unaligned().to_le(),
-                    cur_ptr.add(8).read_unaligned().to_le(),
-                    cur_ptr.add(9).read_unaligned().to_le(),
-                    cur_ptr.add(10).read_unaligned().to_le(),
-                    cur_ptr.add(11).read_unaligned().to_le(),
-                    cur_ptr.add(12).read_unaligned().to_le(),
-                    cur_ptr.add(13).read_unaligned().to_le(),
-                    cur_ptr.add(14).read_unaligned().to_le(),
-                    cur_ptr.add(15).read_unaligned().to_le(),
-                ]
-            };
-            g(&mut s, 0, 4, 8, 12, m[0], m[1]);
-            g(&mut s, 1, 5, 9, 13, m[2], m[3]);
-            g(&mut s, 2, 6, 10, 14, m[4], m[5]);
-            g(&mut s, 3, 7, 11, 15, m[6], m[7]);
-            g(&mut s, 0, 5, 10, 15, m[8], m[9]);
-            g(&mut s, 1, 6, 11, 12, m[10], m[11]);
-            g(&mut s, 2, 7, 8, 13, m[12], m[13]);
-            g(&mut s, 3, 4, 9, 14, m[14], m[15]);
-            cur_ptr = next_ptr;
+        // Round 0 reads `block` directly while double-buffering Round 1 into `buf0`.
+        // Then 3 iterations of 2-round ping-pong read `buf0`/`buf1` at compile-time
+        // fixed `%rsp` offsets (zero runtime `cur_ptr` register or pointer math).
+        m_vec = _mm512_permutexvar_epi32(perm, m_vec);
+        // SAFETY: `p0` and `p1` each hold 64 writable bytes; `block` holds 64 readable bytes.
+        unsafe {
+            _mm512_storeu_si512(p0.cast(), m_vec);
+            scalar_round(&mut s, block.as_ptr().cast());
+            let mut pairs = core::hint::black_box(3u32);
+            while pairs != 0 {
+                pairs -= 1;
+                m_vec = _mm512_permutexvar_epi32(perm, m_vec);
+                _mm512_storeu_si512(p1.cast(), m_vec);
+                scalar_round(&mut s, p0);
+                m_vec = _mm512_permutexvar_epi32(perm, m_vec);
+                _mm512_storeu_si512(p0.cast(), m_vec);
+                scalar_round(&mut s, p1);
+            }
         }
         cv[0] = s[0] ^ s[8];
         cv[1] = s[1] ^ s[9];
