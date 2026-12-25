@@ -528,20 +528,12 @@ impl Platform {
     #[inline(always)]
     fn compress_in_place_raw(&self, cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
         match self {
-            // Sound: `Platform::SSE41`/`AVX2` is constructed only after CPUID verification.
             #[cfg(target_arch = "x86_64")]
-            Platform::SSE41 | Platform::AVX2 => unsafe { crate::sse41::compress_in_place(cv, block, block_len, counter, flags) },
-            // On AMD Zen 5 (`wide_avx512()`), zero-tail `block_len <= 32` compressions stay
-            // register-resident on 6-wide integer ALUs without spilling, while `block_len > 32`
-            // (full-block chunk tails such as 3839 B / 4470 B) stays on `avx512::compress_in_place`
-            // to avoid GPR spills (+11.0% on Zen 5 OneMessage 3839 B when routed to scalar).
-            // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verification.
-            #[cfg(target_arch = "x86_64")]
-            Platform::AVX512 => {
-                if wide_avx512() && block_len <= 32 {
+            Platform::SSE41 | Platform::AVX2 | Platform::AVX512 => {
+                if block_len <= 32 {
                     Self::compress_in_place_x86_scalar_le32(cv, block, block_len, counter, flags);
                 } else {
-                    unsafe { crate::avx512::compress_in_place(cv, block, block_len, counter, flags) }
+                    Self::compress_x86_scalar_64_run(cv, &[], Some((block, block_len, 0)), counter, flags, 0);
                 }
             }
             // The scalar kernel k1 keeps the state in registers; it runs on
@@ -561,6 +553,115 @@ impl Platform {
         self.compress_in_place_raw(cv, block, block_len, counter, flags);
     }
 
+    /// Statically unrolled 7-round BLAKE3 scalar block compression for full
+    /// 64-byte blocks on x86-64. Keeping message words loaded directly from
+    /// `block` lets LLVM fold `[ptr + 4*i]` into `add` instructions so the
+    /// 16-word state fits cleanly in x86-64 GPRs across multi-block loops.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) fn compress_x86_scalar_64_block(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
+        const MSG_SCHEDULE: [[usize; 16]; 7] = [
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
+            [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1],
+            [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6],
+            [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4],
+            [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7],
+            [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
+        ];
+        #[inline(always)]
+        fn g(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
+            s[a] = s[a].wrapping_add(s[b]).wrapping_add(mx);
+            s[d] = (s[d] ^ s[a]).rotate_right(16);
+            s[c] = s[c].wrapping_add(s[d]);
+            s[b] = (s[b] ^ s[c]).rotate_right(12);
+            s[a] = s[a].wrapping_add(s[b]).wrapping_add(my);
+            s[d] = (s[d] ^ s[a]).rotate_right(8);
+            s[c] = s[c].wrapping_add(s[d]);
+            s[b] = (s[b] ^ s[c]).rotate_right(7);
+        }
+        #[inline(always)]
+        fn word(b: &[u8; BLOCK_LEN], idx: usize) -> u32 {
+            let off = idx * 4;
+            u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+        }
+        #[inline(always)]
+        fn round(s: &mut [u32; 16], b: &[u8; BLOCK_LEN], r: usize) {
+            let sc = MSG_SCHEDULE[r];
+            g(s, 0, 4, 8, 12, word(b, sc[0]), word(b, sc[1]));
+            g(s, 1, 5, 9, 13, word(b, sc[2]), word(b, sc[3]));
+            g(s, 2, 6, 10, 14, word(b, sc[4]), word(b, sc[5]));
+            g(s, 3, 7, 11, 15, word(b, sc[6]), word(b, sc[7]));
+            g(s, 0, 5, 10, 15, word(b, sc[8]), word(b, sc[9]));
+            g(s, 1, 6, 11, 12, word(b, sc[10]), word(b, sc[11]));
+            g(s, 2, 7, 8, 13, word(b, sc[12]), word(b, sc[13]));
+            g(s, 3, 4, 9, 14, word(b, sc[14]), word(b, sc[15]));
+        }
+        let mut s = [
+            cv[0],
+            cv[1],
+            cv[2],
+            cv[3],
+            cv[4],
+            cv[5],
+            cv[6],
+            cv[7],
+            crate::IV[0],
+            crate::IV[1],
+            crate::IV[2],
+            crate::IV[3],
+            counter as u32,
+            (counter >> 32) as u32,
+            u32::from(block_len),
+            u32::from(flags),
+        ];
+        round(&mut s, block, 0);
+        round(&mut s, block, 1);
+        round(&mut s, block, 2);
+        round(&mut s, block, 3);
+        round(&mut s, block, 4);
+        round(&mut s, block, 5);
+        round(&mut s, block, 6);
+        cv[0] = s[0] ^ s[8];
+        cv[1] = s[1] ^ s[9];
+        cv[2] = s[2] ^ s[10];
+        cv[3] = s[3] ^ s[11];
+        cv[4] = s[4] ^ s[12];
+        cv[5] = s[5] ^ s[13];
+        cv[6] = s[6] ^ s[14];
+        cv[7] = s[7] ^ s[15];
+    }
+
+    /// Compress `prefix` whole blocks (`64 B` each) followed by an optional
+    /// final block (`last`, `last_len`, `final_flags`) into `cv` using ONE
+    /// shared unrolled scalar loop body (keeps cold L1i small and keeps `cv`
+    /// live in GPRs across every block).
+    #[cfg(target_arch = "x86_64")]
+    #[inline(never)]
+    pub(crate) fn compress_x86_scalar_64_run(
+        cv: &mut CVWords,
+        prefix: &[[u8; BLOCK_LEN]],
+        last: Option<(&[u8; BLOCK_LEN], u8, u8)>,
+        counter: u64,
+        flags: u8,
+        flags_start: u8,
+    ) {
+        let mut cur = *cv;
+        let mut block_flags = flags | flags_start;
+        let total = prefix.len() + usize::from(last.is_some());
+        for idx in 0..total {
+            let (blk, blen, bflags) = if idx < prefix.len() {
+                (&prefix[idx], BLOCK_LEN as u8, block_flags)
+            } else {
+                let (lb, ll, lf) = last.unwrap();
+                (lb, ll, block_flags | lf)
+            };
+            Self::compress_x86_scalar_64_block(&mut cur, blk, blen, counter, bflags);
+            block_flags = flags;
+        }
+        *cv = cur;
+    }
+
     /// Compress `count` whole blocks of one chunk into `cv`: the first block
     /// with `flags | flags_start`, the rest with `flags`, all with `counter`.
     /// `blocks` holds at least `count * BLOCK_LEN` bytes; `count` is 1..=16.
@@ -576,7 +677,13 @@ impl Platform {
                 crate::neon_hybrid::compress_blocks(cv, blocks.as_ptr(), count, counter, flags, flags_start);
             }
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        {
+            let _ = self;
+            let (whole, _) = blocks[..count * BLOCK_LEN].as_chunks::<BLOCK_LEN>();
+            Self::compress_x86_scalar_64_run(cv, whole, None, counter, flags, flags_start);
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             let mut block_flags = flags | flags_start;
             for block in blocks[..count * BLOCK_LEN].chunks_exact(BLOCK_LEN) {

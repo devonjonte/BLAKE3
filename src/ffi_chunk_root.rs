@@ -109,6 +109,17 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
     }
 }
 
+/// Multi-block single-chunk scalar root (`2..=16` blocks, i.e. `65..=1024 B`):
+/// keeps `cv[0..7]` in GPRs across every block without SIMD row-shuffle
+/// overhead, feeding wide x86-64 scalar integer ALUs.
+#[inline(never)]
+fn chunk_root_x86_scalar(prefix: &[[u8; BLOCK_LEN]], key: &CVWords, last: &[u8; BLOCK_LEN], last_len: u8, flags: u8) -> [u8; OUT_LEN] {
+    crate::ran_kernel(chunk_root_x86_scalar as *const ());
+    let mut cv = *key;
+    Platform::compress_x86_scalar_64_run(&mut cv, prefix, Some((last, last_len, crate::CHUNK_END | crate::ROOT)), 0, flags, crate::CHUNK_START);
+    crate::hasher::le_bytes(&cv)
+}
+
 /// One kernel call: verifies `prefix` fits inside a chunk, packs
 /// `flags + (last_len << 8) + (prefix.len() << 16)`, and invokes the assembly
 /// entry point selected by `platform`.
@@ -116,6 +127,9 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
 fn call(platform: Platform, prefix: &[[u8; BLOCK_LEN]], key: &CVWords, last: &[u8; BLOCK_LEN], last_len: u8, flags: u8) -> [u8; OUT_LEN] {
     assert!(prefix.len() < CHUNK_LEN / BLOCK_LEN, "prefix blocks fit in one chunk");
     assert!(usize::from(last_len) <= BLOCK_LEN, "last block length <= 64");
+    if !prefix.is_empty() {
+        return chunk_root_x86_scalar(prefix, key, last, last_len, flags);
+    }
     let mut out = MaybeUninit::<[u8; OUT_LEN]>::uninit();
     if prefix.is_empty() && last_len == 32 {
         // Sound: `platform` verified SSE4.1 / AVX2 / AVX-512F+VL; `last` holds 64
