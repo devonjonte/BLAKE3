@@ -561,6 +561,145 @@ impl Platform {
         self.compress_in_place_raw(cv, block, block_len, counter, flags);
     }
 
+    /// Compact rolled-round 7-round BLAKE3 scalar block compression for Zen 5
+    /// (`wide_avx512()`). Keeps the 7-round loop rolled (~200 asm lines, ~850 B
+    /// cold L1i footprint) while using one AVX-512 `vpermd` per round on the
+    /// otherwise-idle vector unit to double-buffer the next round's permuted
+    /// 16 message words at fixed stack offsets `[ptr + 4*k]` (zero indirect
+    /// schedule indexing and zero store-to-load forwarding stalls).
+    ///
+    /// # Safety
+    /// Caller must have verified AVX-512F support (`Platform::AVX512`).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f")]
+    #[inline]
+    unsafe fn compress_x86_zen5_scalar_block(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
+        use core::arch::x86_64::{_mm512_loadu_si512, _mm512_permutexvar_epi32, _mm512_setr_epi32, _mm512_storeu_si512};
+        use core::mem::MaybeUninit;
+
+        #[inline(always)]
+        fn g(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
+            s[a] = s[a].wrapping_add(s[b]).wrapping_add(mx);
+            s[d] = (s[d] ^ s[a]).rotate_right(16);
+            s[c] = s[c].wrapping_add(s[d]);
+            s[b] = (s[b] ^ s[c]).rotate_right(12);
+            s[a] = s[a].wrapping_add(s[b]).wrapping_add(my);
+            s[d] = (s[d] ^ s[a]).rotate_right(8);
+            s[c] = s[c].wrapping_add(s[d]);
+            s[b] = (s[b] ^ s[c]).rotate_right(7);
+        }
+
+        let perm = _mm512_setr_epi32(2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8);
+        // SAFETY: `block` is 64 readable bytes; AVX-512F verified by caller.
+        let mut m_vec = unsafe { _mm512_loadu_si512(block.as_ptr().cast()) };
+        let mut bufs = MaybeUninit::<[[u32; 16]; 2]>::uninit();
+        let buf_base: *mut u32 = bufs.as_mut_ptr().cast();
+        let mut s = [
+            cv[0],
+            cv[1],
+            cv[2],
+            cv[3],
+            cv[4],
+            cv[5],
+            cv[6],
+            cv[7],
+            crate::IV[0],
+            crate::IV[1],
+            crate::IV[2],
+            crate::IV[3],
+            counter as u32,
+            (counter >> 32) as u32,
+            u32::from(block_len),
+            u32::from(flags),
+        ];
+
+        // Round 0 reads directly from `block` while double-buffering Round 1's
+        // permuted words into `bufs[0]`; subsequent rounds alternate `bufs[0..2]`.
+        let mut cur_ptr: *const u32 = block.as_ptr().cast();
+        let mut rem = core::hint::black_box(7usize);
+        while rem != 0 {
+            rem -= 1;
+            m_vec = _mm512_permutexvar_epi32(perm, m_vec);
+            // SAFETY: `(rem & 1) * 16` selects one of the two 16-`u32` slots in `bufs`.
+            let next_ptr = unsafe { buf_base.add((rem & 1) << 4) };
+            unsafe { _mm512_storeu_si512(next_ptr.cast(), m_vec) };
+            // SAFETY: `cur_ptr` points to 16 readable little-endian `u32` words
+            // (either `block` on round 0 or the previously stored `bufs` slot).
+            let m = unsafe {
+                [
+                    cur_ptr.add(0).read_unaligned().to_le(),
+                    cur_ptr.add(1).read_unaligned().to_le(),
+                    cur_ptr.add(2).read_unaligned().to_le(),
+                    cur_ptr.add(3).read_unaligned().to_le(),
+                    cur_ptr.add(4).read_unaligned().to_le(),
+                    cur_ptr.add(5).read_unaligned().to_le(),
+                    cur_ptr.add(6).read_unaligned().to_le(),
+                    cur_ptr.add(7).read_unaligned().to_le(),
+                    cur_ptr.add(8).read_unaligned().to_le(),
+                    cur_ptr.add(9).read_unaligned().to_le(),
+                    cur_ptr.add(10).read_unaligned().to_le(),
+                    cur_ptr.add(11).read_unaligned().to_le(),
+                    cur_ptr.add(12).read_unaligned().to_le(),
+                    cur_ptr.add(13).read_unaligned().to_le(),
+                    cur_ptr.add(14).read_unaligned().to_le(),
+                    cur_ptr.add(15).read_unaligned().to_le(),
+                ]
+            };
+            g(&mut s, 0, 4, 8, 12, m[0], m[1]);
+            g(&mut s, 1, 5, 9, 13, m[2], m[3]);
+            g(&mut s, 2, 6, 10, 14, m[4], m[5]);
+            g(&mut s, 3, 7, 11, 15, m[6], m[7]);
+            g(&mut s, 0, 5, 10, 15, m[8], m[9]);
+            g(&mut s, 1, 6, 11, 12, m[10], m[11]);
+            g(&mut s, 2, 7, 8, 13, m[12], m[13]);
+            g(&mut s, 3, 4, 9, 14, m[14], m[15]);
+            cur_ptr = next_ptr;
+        }
+        cv[0] = s[0] ^ s[8];
+        cv[1] = s[1] ^ s[9];
+        cv[2] = s[2] ^ s[10];
+        cv[3] = s[3] ^ s[11];
+        cv[4] = s[4] ^ s[12];
+        cv[5] = s[5] ^ s[13];
+        cv[6] = s[6] ^ s[14];
+        cv[7] = s[7] ^ s[15];
+    }
+
+    /// Compress `prefix` whole blocks (`64 B` each) followed by an optional
+    /// final block (`last`, `last_len`, `final_flags`) into `cv` using one
+    /// compact Zen 5 rolled-scalar + `vpermd` loop body.
+    ///
+    /// # Safety
+    /// Caller must have verified AVX-512F support (`Platform::AVX512`).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f")]
+    #[inline(never)]
+    pub(crate) unsafe fn compress_x86_zen5_scalar_run(
+        cv: &mut CVWords,
+        prefix: &[[u8; BLOCK_LEN]],
+        last: Option<(&[u8; BLOCK_LEN], u8, u8)>,
+        counter: u64,
+        flags: u8,
+        flags_start: u8,
+    ) {
+        let mut cur = *cv;
+        let mut block_flags = flags | flags_start;
+        let total = prefix.len() + usize::from(last.is_some());
+        for idx in 0..total {
+            let (blk, blen, bflags) = if idx < prefix.len() {
+                (&prefix[idx], BLOCK_LEN as u8, block_flags)
+            } else if let Some((lb, ll, lf)) = last {
+                (lb, ll, block_flags | lf)
+            } else {
+                break;
+            };
+            // SAFETY: caller verified AVX-512F.
+            unsafe { Self::compress_x86_zen5_scalar_block(&mut cur, blk, blen, counter, bflags) };
+            block_flags = flags;
+        }
+        *cv = cur;
+    }
+
     /// Compress `count` whole blocks of one chunk into `cv`: the first block
     /// with `flags | flags_start`, the rest with `flags`, all with `counter`.
     /// `blocks` holds at least `count * BLOCK_LEN` bytes; `count` is 1..=16.
@@ -576,7 +715,21 @@ impl Platform {
                 crate::neon_hybrid::compress_blocks(cv, blocks.as_ptr(), count, counter, flags, flags_start);
             }
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        {
+            if matches!(self, Platform::AVX512) && wide_avx512() {
+                let (whole, _) = blocks[..count * BLOCK_LEN].as_chunks::<BLOCK_LEN>();
+                // Sound: `Platform::AVX512` is constructed only after CPUID + XCR0 verification.
+                unsafe { Self::compress_x86_zen5_scalar_run(cv, whole, None, counter, flags, flags_start) };
+                return;
+            }
+            let mut block_flags = flags | flags_start;
+            for block in blocks[..count * BLOCK_LEN].chunks_exact(BLOCK_LEN) {
+                self.compress_in_place_raw(cv, block.try_into().unwrap(), u8::try_from(BLOCK_LEN).unwrap(), counter, block_flags);
+                block_flags = flags;
+            }
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             let mut block_flags = flags | flags_start;
             for block in blocks[..count * BLOCK_LEN].chunks_exact(BLOCK_LEN) {
