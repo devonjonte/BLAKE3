@@ -27,56 +27,89 @@ pub(crate) unsafe fn hash32_flat(input: &[u8], pf_next: *const u8, key: &CVWords
     unsafe { blake3_servil_avx512_k32_flat(input.as_ptr(), pf_next, key.as_ptr(), counter, u64::from(flags), out.as_mut_ptr()) };
 }
 
-/// Minimum whole power-of-two subtree handled by the flat walker (`1 MiB`,
+/// Minimum subtree length handled by the flat walker (`1 MiB`,
 /// exceeding Zen 5's 1 MiB L2; sub-MiB L2-resident inputs stay on `k32`).
 pub(crate) const FLAT_MIN_BYTES: usize = 1024 * crate::CHUNK_LEN;
 
-/// Maximum whole power-of-two subtree handled iteratively in one flat pass
+/// Maximum subtree length handled iteratively in one flat pass
 /// (`2^13 * 32 KiB = 256 MiB`; stack uses `14 * 1 KiB = 14 KiB` uninitialized).
 pub(crate) const FLAT_MAX_BYTES: usize = 256 * 1024 * 1024;
 
-/// Out-of-line entry for `PlatformKernels::subtree` on x86-64: keeps `tree::wide`
-/// compact on `<= 512 KiB` inputs while dispatching whole power-of-two subtrees
-/// (`1 MiB..=256 MiB`) on AMD Zen 5 (`wide_avx512()`) to `compress_subtree_flat`.
-#[cold]
-#[inline(never)]
-pub(crate) fn try_compress_subtree_flat(
-    k: &crate::tree::PlatformKernels<'_>,
-    input: &[u8],
-    ahead: usize,
-    counter: u64,
-    out: &mut [crate::CVBytes],
-) -> Option<usize> {
-    if matches!(k.platform, crate::platform::Platform::AVX512)
-        && crate::platform::wide_avx512()
-        && input.len() >= FLAT_MIN_BYTES
-        && input.len() <= FLAT_MAX_BYTES
-        && input.len().is_power_of_two()
-    {
-        // Sound: `Platform::AVX512` verified AVX-512F; `input.len()` is a power of two in
-        // `1 MiB..=256 MiB`; `ahead` readable bytes follow `input`; `out` holds `degree() == 32` CVs.
-        return Some(unsafe { compress_subtree_flat(input, ahead, k.key, counter, k.flags, out.as_flattened_mut()) });
-    }
-    None
-}
-
-/// Iterative zero-copy flat subtree walker for whole power-of-two subtrees
-/// (`64 KiB..=256 MiB`) on wide AVX-512 (`wide_avx512()`). Runs `k32_flat`
-/// sequentially with cross-tile `b+4` DRAM prefetch (extending into `ahead`
-/// bytes following `input`) and folds sibling 32-CV groups in place via `p32`.
+/// Condense 32 contiguous CVs (`1024` bytes) down to `[Cv; 2]` (root's two
+/// children) using `p16` (32 -> 16) followed by `compress_parents_parallel`.
 ///
 /// # Safety
-/// Caller verified AVX-512F; `input.len()` is a power of two in
-/// `64 KiB..=FLAT_MAX_BYTES`; at least `ahead` readable bytes follow `input`;
-/// `out` holds `32 * OUT_LEN` writable bytes.
+/// Caller verified `Platform::AVX512`.
+#[inline(always)]
+unsafe fn condense32_to_children(cvs: &[[u8; OUT_LEN]; 32], key: &CVWords, flags: u8) -> [crate::CVBytes; 2] {
+    let mut mid = [[0u8; OUT_LEN]; 16];
+    let mut refs = [core::ptr::null::<u8>(); 16];
+    for i in 0..16 {
+        refs[i] = cvs[2 * i].as_ptr();
+    }
+    let parent_packed = u64::from(flags | crate::PARENT) | (u64::from(BLOCK_LEN as u8) << 24);
+    crate::ran_kernel_width(blake3_servil_avx512_p16 as *const (), 16);
+    // Sound: `refs` points to 16 contiguous 64-byte parent pairs inside `cvs`;
+    // `mid` holds 16 writable 32-byte CVs; caller verified AVX-512F.
+    unsafe { blake3_servil_avx512_p16(refs.as_ptr(), 1, key.as_ptr(), 0, parent_packed, mid.as_mut_ptr().cast()) };
+    let mut n = 16usize;
+    let mut next = [[0u8; OUT_LEN]; 8];
+    while n > 2 {
+        n = crate::compress_parents_parallel(mid[..n].as_flattened(), key, flags, crate::platform::Platform::AVX512, next.as_flattened_mut());
+        mid[..n].copy_from_slice(&next[..n]);
+    }
+    [mid[0], mid[1]]
+}
+
+/// Condense 32 contiguous CVs down to one single parent CV (`32 -> 2 -> 1`).
+///
+/// # Safety
+/// Caller verified `Platform::AVX512`.
+#[inline(always)]
+unsafe fn condense32_to_cv(cvs: &[[u8; OUT_LEN]; 32], key: &CVWords, flags: u8) -> crate::CVBytes {
+    // Sound: caller verified AVX-512F.
+    let pair = unsafe { condense32_to_children(cvs, key, flags) };
+    let mut cv = *key;
+    let block: &[u8; BLOCK_LEN] = pair.as_flattened().try_into().expect("2 * OUT_LEN == BLOCK_LEN");
+    crate::platform::Platform::AVX512.compress_in_place(&mut cv, block, BLOCK_LEN as u8, 0, flags | crate::PARENT);
+    crate::hasher::le_bytes(&cv)
+}
+
+/// Out-of-line flat iterative walker for `PlatformKernels::children` on AMD
+/// Zen 5 (`wide_avx512()`). Handles arbitrary lengths in `1 MiB..=256 MiB`
+/// (both power-of-two and non-power-of-two sizes) with cross-tile `b+4` DRAM
+/// prefetch and zero-copy in-place `p32`/`p16` parent merges, leaving
+/// `tree::wide` byte-for-byte unchanged on `<= 512 KiB`.
 #[inline(never)]
-pub(crate) unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVWords, counter: u64, flags: u8, out: &mut [u8]) -> usize {
+pub(crate) fn try_compress_subtree_flat_to_parent(
+    platform: crate::platform::Platform,
+    input: &[u8],
+    ahead: usize,
+    key: &CVWords,
+    counter: u64,
+    flags: u8,
+) -> Option<[crate::CVBytes; 2]> {
+    if !matches!(platform, crate::platform::Platform::AVX512) || !crate::platform::wide_avx512() {
+        return None;
+    }
+    // Sound: verified `Platform::AVX512` (AVX-512F) above; caller verified `input.len() >= 2 * TILE`.
+    Some(unsafe { compress_subtree_flat_to_parent(input, ahead, key, counter, flags) })
+}
+
+/// Core flat iterative walker down to `[left_cv, right_cv]` for any input of
+/// `64 KiB..=256 MiB` (`>= 2` 32 KiB tiles, arbitrary trailing bytes).
+///
+/// # Safety
+/// Caller verified `Platform::AVX512`; `input.len()` is in `64 KiB..=FLAT_MAX_BYTES`;
+/// at least `ahead` readable bytes follow `input`.
+#[inline(never)]
+unsafe fn compress_subtree_flat_to_parent(input: &[u8], ahead: usize, key: &CVWords, counter: u64, flags: u8) -> [crate::CVBytes; 2] {
     use core::mem::MaybeUninit;
     const TILE: usize = 32 * crate::CHUNK_LEN;
     const MAX_LEVELS: usize = 14;
-    assert!(input.len() >= 2 * TILE && input.len() <= FLAT_MAX_BYTES && input.len().is_power_of_two());
-    assert!(out.len() >= 32 * OUT_LEN);
+    assert!(input.len() >= 2 * TILE && input.len() <= FLAT_MAX_BYTES);
     let tiles = input.len() / TILE;
+    let rem = input.len() - tiles * TILE;
     let total_readable = input.len().saturating_add(ahead);
     let mut stack = MaybeUninit::<[[[u8; OUT_LEN]; 32]; MAX_LEVELS]>::uninit();
     let mut cur = MaybeUninit::<[[u8; OUT_LEN]; 32]>::uninit();
@@ -85,9 +118,9 @@ pub(crate) unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVW
     let parent_packed = u64::from(flags | crate::PARENT) | (u64::from(BLOCK_LEN as u8) << 24);
     let mut depth = 0usize;
 
-    // Sound: `tiles <= 2^13` so `depth < MAX_LEVELS`; every `stack_base` slot
-    // read by `p32` was initialized by a prior `k32_flat`/`p32`; `p32` reads all
-    // 32 inputs before writing any output byte, permitting in-place dst aliasing.
+    // Sound: `Platform::AVX512` verified AVX-512F; `tiles <= 2^13` so `depth < MAX_LEVELS`;
+    // every `stack_base` slot read by `p32` was initialized by a prior `k32_flat`/`p32`;
+    // `p32` reads all 32 inputs before writing any output byte, permitting in-place aliasing.
     unsafe {
         for t in 0..tiles {
             let tile_off = t * TILE;
@@ -109,18 +142,49 @@ pub(crate) unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVW
                         refs[i] = left_ptr.add(2 * i).cast();
                         refs[16 + i] = cur_ptr.add(2 * i).cast();
                     }
-                    let is_last_merge = m + 1 == merges;
-                    let dst: *mut u8 = if is_last_merge { if t + 1 == tiles { out.as_mut_ptr() } else { left_ptr.cast() } } else { cur_ptr.cast() };
+                    let dst: *mut u8 = if m + 1 == merges { left_ptr.cast() } else { cur_ptr.cast() };
                     crate::ran_kernel_width(blake3_servil_avx512_p32 as *const (), 32);
                     blake3_servil_avx512_p32(refs.as_ptr(), 1, key.as_ptr(), 0, parent_packed, dst);
                 }
-                if t + 1 < tiles {
-                    depth += 1;
-                }
+                depth += 1;
             }
         }
+        // Fast path: whole power-of-two subtree (`depth == 1` and zero trailing bytes).
+        if depth == 1 && rem == 0 {
+            let top = &*(stack_base.cast::<[[u8; OUT_LEN]; 32]>());
+            return condense32_to_children(top, key, flags);
+        }
+        // General non-power-of-two subtree (e.g. 3 MiB, 5 MiB, or arbitrary tail):
+        // condense each power-of-two stack entry into one CV, append any `< 32 KiB`
+        // tail CV, then fold right-to-left down to `[left_cv, right_cv]`.
+        let mut sub_cvs = [[0u8; OUT_LEN]; MAX_LEVELS + 1];
+        for i in 0..depth {
+            let slot = &*(stack_base.add(i * 32).cast::<[[u8; OUT_LEN]; 32]>());
+            sub_cvs[i] = condense32_to_cv(slot, key, flags);
+        }
+        let mut count = depth;
+        if rem > 0 {
+            let tail = &input[tiles * TILE..];
+            let tail_ctr = counter.wrapping_add((tiles as u64) * 32);
+            let mut tail_cvs = [[0u8; OUT_LEN]; 32];
+            let mut n = crate::compress_chunks_parallel(tail, key, tail_ctr, flags, crate::platform::Platform::AVX512, tail_cvs.as_flattened_mut());
+            let mut next = [[0u8; OUT_LEN]; 16];
+            while n > 1 {
+                n = crate::compress_parents_parallel(tail_cvs[..n].as_flattened(), key, flags, crate::platform::Platform::AVX512, next.as_flattened_mut());
+                tail_cvs[..n].copy_from_slice(&next[..n]);
+            }
+            sub_cvs[count] = tail_cvs[0];
+            count += 1;
+        }
+        while count > 2 {
+            let mut cv = *key;
+            let block: &[u8; BLOCK_LEN] = sub_cvs[count - 2..count].as_flattened().try_into().expect("2 * OUT_LEN == BLOCK_LEN");
+            crate::platform::Platform::AVX512.compress_in_place(&mut cv, block, BLOCK_LEN as u8, 0, flags | crate::PARENT);
+            sub_cvs[count - 2] = crate::hasher::le_bytes(&cv);
+            count -= 1;
+        }
+        [sub_cvs[0], sub_cvs[1]]
     }
-    32
 }
 
 /// Exactly 32 inputs, each 1..=16 whole blocks, and space for their CVs.
@@ -372,22 +436,11 @@ mod tests {
             unsafe { hash32(&refs, &key, counter, IncrementCounter::Yes, 16, 1, 2, &mut want) };
             assert_eq!(got, want, "k32_flat counter={counter}");
         }
-        for len in [64 * 1024usize, 128 * 1024, 256 * 1024] {
-            let mut got = [[0u8; OUT_LEN]; 32];
-            let n = unsafe { compress_subtree_flat(&buf[..len], 32 * 1024, &key, 7, 16, got.as_flattened_mut()) };
-            assert_eq!(n, 32);
-            // Reference via recursive wide on SSE41.
+        for len in [64 * 1024usize, 64 * 1024 + 1, 96 * 1024, 96 * 1024 + 1025, 128 * 1024, 192 * 1024 + 777, 256 * 1024] {
+            let got = unsafe { compress_subtree_flat_to_parent(&buf[..len], 32 * 1024, &key, 7, 16) };
             let k = crate::tree::PlatformKernels { key: &key, flags: 16, platform: crate::platform::Platform::SSE41 };
-            // Condense both to 2 root children and compare!
-            let mut c_got = got;
-            let mut nxt = [[0u8; OUT_LEN]; 16];
-            let mut m = 32usize;
-            while m > 2 {
-                m = crate::compress_parents_parallel(c_got[..m].as_flattened(), &key, 16, crate::platform::Platform::SSE41, nxt.as_flattened_mut());
-                c_got[..m].copy_from_slice(&nxt[..m]);
-            }
-            let r_want = crate::tree::root_children(&k, &buf[..len], 0, 7);
-            assert_eq!([c_got[0], c_got[1]], r_want, "compress_subtree_flat len={len}");
+            let want = crate::tree::root_children(&k, &buf[..len], 0, 7);
+            assert_eq!(got, want, "compress_subtree_flat_to_parent len={len}");
         }
     }
 

@@ -185,13 +185,6 @@ impl Kernels for PlatformKernels<'_> {
             // and `out` holds `simd_degree()` values (`sme2::DEGREE`).
             return Some(unsafe { crate::sme2::compress_subtree_flat(input, ahead, self.key, counter, self.flags, out.as_flattened_mut()) });
         }
-        // Whole power-of-two subtrees (`1 MiB..=256 MiB`, exceeding Zen 5's 1 MiB L2)
-        // on AMD Zen 5 (`wide_avx512()`): out-of-line flat iterative `k32_flat` +
-        // cross-tile `b+4` DRAM prefetch + in-place `p32` merges.
-        #[cfg(target_arch = "x86_64")]
-        if input.len() >= crate::avx512_32::FLAT_MIN_BYTES {
-            return crate::avx512_32::try_compress_subtree_flat(self, input, ahead, counter, out);
-        }
         None
     }
 
@@ -205,6 +198,13 @@ impl Kernels for PlatformKernels<'_> {
             // Sound: startup verified FEAT_SME2; SME2 assembly checks the calling thread's SVL at entry and falls back to NEON if != 512 bits.
             let block = unsafe { crate::sme2::compress_subtree_flat_to_parent(input, ahead, self.key, counter, self.flags) };
             return Some([block[..OUT_LEN].try_into().unwrap(), block[OUT_LEN..].try_into().unwrap()]);
+        }
+        // Large subtrees (`1 MiB..=256 MiB`, exceeding Zen 5's 1 MiB L2) on AMD Zen 5
+        // (`wide_avx512()`): iterative zero-copy `k32_flat` + cross-tile `b+4` DRAM
+        // prefetch + in-place `p32`/`p16` parent merges, leaving `tree::wide` untouched.
+        #[cfg(target_arch = "x86_64")]
+        if input.len() >= crate::avx512_32::FLAT_MIN_BYTES && input.len() <= crate::avx512_32::FLAT_MAX_BYTES {
+            return crate::avx512_32::try_compress_subtree_flat_to_parent(self.platform, input, ahead, self.key, counter, self.flags);
         }
         None
     }
