@@ -280,6 +280,12 @@ emit('mov BYTE PTR [rsp], 0')
 for dst,src in [('r12','rdi'),('r13','rsi'),('r14','rdx'),('r15','r9'),('rbx','r8')]:
     emit(f'mov {dst}, {src}')
 # Counter vectors, before loading CVs into the low registers.
+# Record `counter >= 64` in eax before `shr rcx, 32` so after counter setup we
+# can gate cross-tile prefetch on `k32 && counter >= 64` (avoiding bogus past-end
+# prefetches on 32 KiB / 64 KiB messages while warming >= 256 KiB streams).
+emit('xor eax, eax')
+emit('cmp rcx, 64')
+emit('setae al')
 emit('vpbroadcastd zmm0, ecx')
 emit('shr rcx, 32')
 emit('vpbroadcastd zmm1, ecx')
@@ -297,6 +303,7 @@ emit('vpbroadcastd zmm4, r10d')
 emit('vpaddd zmm5 {k1}, zmm1, zmm4')
 emit('vpaddd zmm6 {k2}, zmm1, zmm4')
 print('.Lcounter32:')
+emit('and r10d, eax')
 for off,reg in enumerate((2,5,3,6)):
     emit(f'vmovdqa32 ZMMWORD PTR [rsp + {COUNTERS+64*off}], zmm{reg}')
 for k in range(2):
@@ -306,11 +313,21 @@ emit('xor r14d, r14d')  # Byte offset into every input.
 emit('mov rsi, rsp')
 print('.Lblock32:')
 emit(f'vmovdqa32 ZMMWORD PTR [rsp + {SPILL}], zmm15')
+# Prefetch schedule: exact b+3 (r14+192) for p32 and <= 64 KiB (r10d == 0);
+# for k32 at counter >= 64 (r10d != 0), b+4 within chunk (0..11) and next
+# 32 KiB tile blocks 0..3 (r14 + 32000) on blocks 12..15.
+emit('lea r8, [r14 + 192]')
+emit('lea rdx, [r14 + 256]')
+emit('lea rcx, [r14 + 32000]')
+emit('cmp r14, 768')
+emit('cmovae rdx, rcx')
+emit('test r10d, r10d')
+emit('cmovnz r8, rdx')
 for k in range(2):
     for i in range(16):
         emit(f'mov rax, QWORD PTR [r12 + {8*(16*k+i)}]')
         emit(f'vmovdqu32 zmm{16+i}, ZMMWORD PTR [rax + r14]')
-        emit('prefetcht0 BYTE PTR [rax + r14 + 192]')
+        emit('prefetcht0 BYTE PTR [rax + r8]')
     rows = transpose(list(range(16,32)),15)
     for w in range(16):
         emit(f'vmovdqa32 ZMMWORD PTR [rsi + {64*(16*k+w)}], zmm{rows[WORD[w]]}')
