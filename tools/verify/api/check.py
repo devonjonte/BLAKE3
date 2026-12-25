@@ -52,8 +52,10 @@ CLAIMS.update({'Walk.realized': [], 'Walk.five': []})
 CLAIMS.update(block.CLAIMS)
 CLAIMS.update({'Tweak.realized': [], 'Tweak.finish': ['C1'], 'Tweak.bad_width': [],
                'Tweak.mismatch': ['Ready','HashAll.Available'], 'Tweak.many': ['Ready','HashAll.Available','C1','Tweak.Groups'],
-               'Tweak.xof': ['Ready','HashAll.Available','C1','Tweak.Groups']})
-CLAIMS.update({'Dispatch.realized': [], 'Dispatch.coverage': ['Dispatch.Laws']})
+               'Tweak.xof': ['Ready','HashAll.Available','C1','Tweak.Groups'],
+               'Tweak.mismatch32': ['Ready','HashAll.Available'], 'Tweak.many32': ['Ready','HashAll.Available','C1','Tweak.Groups'],
+               'Tweak.xof32': ['Ready','HashAll.Available','C1','Tweak.Groups']})
+CLAIMS.update({'Dispatch.realized': [], 'Dispatch.coverage': ['Dispatch.Laws'], 'Dispatch.sme2_overlap': []})
 CLAIMS.update({'Top.place': [], 'Top.invalid': [], 'Top.last': [], 'Top.check': [], 'Top.unset': [],
                'Top.compatible': [], 'Top.parent': ['C1u'], 'Top.join': ['Ready','C1u'],
                'Top.rebuild': ['Ready','C1u'], 'Top.configured': ['Ready','C1u','DomainOf']})
@@ -96,7 +98,7 @@ REQUIRED += ['Hot.C1out', 'Hot.padded', 'Hot.token', 'Hot.call',
              'ChunkProgram.programs', 'ChunkProgram.step', 'ChunkProgram.run', 'ChunkKernel.target',
              'ChunkKernel.compress', 'ChunkKernel.Calls', 'ChunkKernel.finish', 'HashAll.Pairs', 'HashAll.Available']
 LOWERINGS = Counter({'U64.sub': 2, 'U32.sub': 3, 'U64.shl': 7, 'U64.mul': 2, 'U64.shr': 2, 'U16.add': 1,
-                     'Usize.mul': 7, 'Usize.add': 5, 'Usize.sub': 4, 'U64.add': 4, 'U32.add': 1})
+                     'Usize.mul': 7, 'Usize.add': 5, 'Usize.sub': 6, 'U64.add': 4, 'U32.add': 1})
 
 
 def digest(path):
@@ -190,11 +192,6 @@ def prefetch_delta(checked, release):
 def profile_delta(checked, release):
     """Check the observed lowering, after both proofs. Names like `i3` are not an ABI."""
     checked = prefetch_delta(checked, release)
-    # Aeneas wraps one `then do` over two lines before the SME2 count
-    # multiplication in release. Compare this layout only; compile the original.
-    release, joined = re.subn(r'(?m)^( +)then\n +do\n(?= +let \w+ ← lift \(Std.Usize.wrapping_mul \w+ 16#usize\))',
-                              r'\1then do\n', release)
-    assert joined == 1, 'review dispatch lowering layout'
     seen = Counter()
     for before, after in zip(checked.splitlines(), release.splitlines(), strict=True):
         if before == after:

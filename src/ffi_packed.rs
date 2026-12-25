@@ -49,6 +49,22 @@ const NEON_PACKED_PAD_MIN: usize = 8;
 #[cfg(target_arch = "aarch64")]
 pub(crate) const NEON_TWEAK_PAD_MIN: usize = 3;
 
+/// Minimum remainder for zero-copy in-place overlapping 16-lane SME2 tail on
+/// sequential `range0`/`range16`/`seq32` and 64-byte full-digest tweak batches
+/// after a prior 16-lane SME2 group (`done >= 16`). At `rem == 12` (`11` NEON +
+/// `1` scalar), sequential kernels finish inside Apple Silicon's SME2 idle
+/// window; from `rem >= 13` (`11` NEON + `2..=4` scalar), the non-SME2 gap
+/// trips a ~900 ns streaming-state wakeup penalty (`505-1,141 ns` vs `220-258 ns`).
+#[cfg(target_arch = "aarch64")]
+pub(crate) const SME2_SEQ_OVERLAP_MIN: usize = 13;
+
+/// Minimum remainder for zero-copy in-place overlapping 16-lane SME2 tail on
+/// multi-step iterated-chain batches (`steps >= 2`) after a prior SME2 group
+/// (`done >= 16`), where even 2 scalar chains exceed Apple Silicon's SME2 idle
+/// window (`1,412-2,217 ns` vs `869-878 ns` for an overlapping SME2 group).
+#[cfg(target_arch = "aarch64")]
+pub(crate) const SME2_CHAIN_OVERLAP_MIN: usize = 2;
+
 /// Minimum x86-64 AVX-512 / AVX2 remainder padded directly into a packed SIMD
 /// kernel (`32`/`16`-lane AVX-512 or `8`-lane AVX2) rather than falling back to
 /// `hash_packed_expand` (`Block::ZERO` + `output8`/`output16` descriptors;
@@ -264,28 +280,38 @@ fn packed_tail<const N: usize, const W: usize>(kernel: PackedFn, input: &[u8], k
     }
 }
 
-/// Shared AArch64 packed-group dispatch ladder (16-lane SME2 -> 11-lane NEON
-/// -> overlapping or padded 11-lane NEON tail), monomorphized over the
-/// plain and per-lane-counter kernels.
+/// Shared AArch64 packed-group dispatch ladder (16-lane SME2 -> overlapping
+/// 16-lane SME2 tail when `rem >= sme2_overlap_min`, or 11-lane NEON ->
+/// overlapping/padded 11-lane NEON tail), monomorphized over the plain,
+/// per-lane-counter, and iterated-chain kernels.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
 pub(crate) fn run_packed_aarch64<const OUT: usize>(
     outputs: &mut [[u8; OUT]],
     platform: Platform,
     pad_min: usize,
-    mut run_sme2: impl FnMut(&mut [[u8; OUT]], usize) -> bool,
+    sme2_overlap_min: usize,
+    mut run_sme2: impl FnMut(&mut [[u8; OUT]], usize, usize) -> bool,
     mut run_neon: impl FnMut(&mut [[u8; OUT]], usize, usize),
     mut pad_neon: impl FnMut(&mut [[u8; OUT]]),
 ) -> usize {
     let total = outputs.len();
     let mut done = 0usize;
+    let mut skip_neon = false;
     if matches!(platform, Platform::SME2) {
         let groups = total / 16;
-        if groups > 0 && run_sme2(outputs, groups) {
+        if groups > 0 && run_sme2(outputs, 0, groups) {
             done += groups * 16;
+            let rem = total - done;
+            if rem >= sme2_overlap_min && run_sme2(outputs, total - 16, 1) {
+                done = total;
+                skip_neon = true;
+            } else if rem < pad_min {
+                skip_neon = true;
+            }
         }
     }
-    if matches!(platform, Platform::NEON | Platform::SME2) {
+    if !skip_neon && matches!(platform, Platform::NEON | Platform::SME2) {
         let rem = total - done;
         let groups = rem / 11;
         if groups > 0 {
@@ -401,16 +427,17 @@ pub(crate) fn hash_packed_groups(input: &[u8], len: usize, key: &CVWords, flags:
             outputs,
             platform,
             NEON_PACKED_PAD_MIN,
-            |outputs, groups| {
+            16,
+            |outputs, start, groups| {
                 let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64) -> u64 = match len {
                     16 => ffi_sme2::blake3_servil_sme2_packed16,
                     32 => ffi_sme2::blake3_servil_sme2_packed32,
                     64 => ffi_sme2::blake3_servil_sme2_packed64,
                     _ => unreachable!("asserted len in {{16, 32, 64}}"),
                 };
-                // Sound: `Platform::SME2` verified SME2; `input` and `outputs` cover `16 * groups` lanes.
+                // Sound: `Platform::SME2` verified SME2; `input[start * len..]` and `outputs[start..]` cover `16 * groups` lanes.
                 // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
-                let svl = unsafe { kernel(input.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64) };
+                let svl = unsafe { kernel(input[start * len..].as_ptr(), key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), groups as u64) };
                 if svl == 16 {
                     crate::ran_kernel(kernel as *const ());
                     true
@@ -576,26 +603,60 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
                 if svl == 16 {
                     crate::ran_kernel(ffi_sme2::blake3_servil_sme2_packed_tweak64_h19 as *const ());
                     done = g19 * 19;
+                    let rem = outputs.len() - done;
+                    if (NEON_TWEAK_PAD_MIN..16).contains(&rem) {
+                        let start = outputs.len() - 16;
+                        // Sound: `Platform::SME2` verified SME2; `outputs.len() >= done >= 76 >= 16` so slices cover 16 lanes from `start`.
+                        // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
+                        let svl = unsafe {
+                            ffi_sme2::blake3_servil_sme2_packed_tweak64(
+                                input[start * 64..].as_ptr(),
+                                key.as_ptr(),
+                                root_flags,
+                                outputs[start..].as_mut_ptr().cast(),
+                                1,
+                                counters[start..].as_ptr(),
+                            )
+                        };
+                        if svl == 16 {
+                            crate::ran_kernel(ffi_sme2::blake3_servil_sme2_packed_tweak64 as *const ());
+                            return outputs.len();
+                        }
+                    }
+                    if rem < 16 {
+                        return done;
+                    }
                 }
             }
         }
         let rem_in = &input[done * len..];
         let rem_ctrs = &counters[done..];
         let rem_out = &mut outputs[done..];
+        let sme2_overlap_min = if OUT == 16 || (len != 64 && rem_out.len() >= 44) { NEON_TWEAK_PAD_MIN } else { SME2_SEQ_OVERLAP_MIN };
         done + run_packed_aarch64(
             rem_out,
             platform,
             NEON_TWEAK_PAD_MIN,
-            |outputs, groups| {
+            sme2_overlap_min,
+            |outputs, start, groups| {
                 let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64, *const u64) -> u64 = match len {
                     16 => ffi_sme2::blake3_servil_sme2_packed_tweak16,
                     32 => ffi_sme2::blake3_servil_sme2_packed_tweak32,
                     64 => ffi_sme2::blake3_servil_sme2_packed_tweak64,
                     _ => unreachable!("asserted len in {{16, 32, 64}}"),
                 };
-                // Sound: `Platform::SME2` verified SME2; slices cover `16 * groups` lanes.
+                // Sound: `Platform::SME2` verified SME2; slices cover `16 * groups` lanes from `start`.
                 // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
-                let svl = unsafe { kernel(rem_in.as_ptr(), key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), groups as u64, rem_ctrs.as_ptr()) };
+                let svl = unsafe {
+                    kernel(
+                        rem_in[start * len..].as_ptr(),
+                        key.as_ptr(),
+                        root_flags,
+                        outputs[start..].as_mut_ptr().cast(),
+                        groups as u64,
+                        rem_ctrs[start..].as_ptr(),
+                    )
+                };
                 if svl == 16 {
                     crate::ran_kernel(kernel as *const ());
                     true
@@ -1474,6 +1535,156 @@ pub(crate) mod tests {
                         let done_direct = xof_many_zero_on(&key_words, start, flags, &mut got_direct, platform);
                         assert_eq!(&got_direct[..done_direct], &got[..done_direct], "xof_many_zero_on direct mismatch start={start:#x} blocks={blocks}");
                     }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn run_packed_aarch64_sme2_overlap_and_fallback_dispatch() {
+        let run_case = |total: usize, pad_min: usize, sme2_overlap_min: usize, accept_first: bool, accept_second: bool| {
+            let mut out = std::vec![[0u8; 16]; total];
+            let log = core::cell::RefCell::new(std::vec::Vec::new());
+            let mut sme_calls = 0usize;
+            let done = run_packed_aarch64(
+                &mut out,
+                Platform::SME2,
+                pad_min,
+                sme2_overlap_min,
+                |o, start, g| {
+                    sme_calls += 1;
+                    log.borrow_mut().push(("sme2", start, g));
+                    let ok = if sme_calls == 1 { accept_first } else { accept_second };
+                    if ok {
+                        for (k, slot) in o[start..start + g * 16].iter_mut().enumerate() {
+                            slot[0] = ((start + k) & 0xff) as u8;
+                        }
+                    }
+                    ok
+                },
+                |o, start, g| {
+                    log.borrow_mut().push(("neon", start, g));
+                    for (k, slot) in o[start..start + g * 11].iter_mut().enumerate() {
+                        slot[0] = ((start + k) & 0xff) as u8;
+                    }
+                },
+                |o| {
+                    log.borrow_mut().push(("pad", 0, o.len()));
+                    for (k, slot) in o.iter_mut().enumerate() {
+                        slot[0] = (k & 0xff) as u8;
+                    }
+                },
+            );
+            for (i, slot) in out[..done].iter().enumerate() {
+                assert_eq!(slot[0], (i & 0xff) as u8, "total={total} i={i}");
+            }
+            (done, log.into_inner())
+        };
+
+        // Truncated 16-byte per-lane tweak: overlap starts at rem >= 3, rem <= 2 skips NEON.
+        assert_eq!(run_case(17, NEON_TWEAK_PAD_MIN, NEON_TWEAK_PAD_MIN, true, true), (16, std::vec![("sme2", 0, 1)]));
+        assert_eq!(run_case(18, NEON_TWEAK_PAD_MIN, NEON_TWEAK_PAD_MIN, true, true), (16, std::vec![("sme2", 0, 1)]));
+        assert_eq!(run_case(19, NEON_TWEAK_PAD_MIN, NEON_TWEAK_PAD_MIN, true, true), (19, std::vec![("sme2", 0, 1), ("sme2", 3, 1)]));
+        assert_eq!(run_case(22, NEON_TWEAK_PAD_MIN, NEON_TWEAK_PAD_MIN, true, true), (22, std::vec![("sme2", 0, 1), ("sme2", 6, 1)]));
+        assert_eq!(run_case(31, NEON_TWEAK_PAD_MIN, NEON_TWEAK_PAD_MIN, true, true), (31, std::vec![("sme2", 0, 1), ("sme2", 15, 1)]));
+        assert_eq!(run_case(44, NEON_TWEAK_PAD_MIN, NEON_TWEAK_PAD_MIN, true, true), (44, std::vec![("sme2", 0, 2), ("sme2", 28, 1)]));
+
+        // Multi-step chain: overlap starts at rem >= 2.
+        assert_eq!(run_case(18, NEON_TWEAK_PAD_MIN, SME2_CHAIN_OVERLAP_MIN, true, true), (18, std::vec![("sme2", 0, 1), ("sme2", 2, 1)]));
+
+        // Full 32-byte 64B tweak: rem 3..=12 uses NEON; rem >= 13 stays in SME2.
+        assert_eq!(run_case(24, NEON_TWEAK_PAD_MIN, SME2_SEQ_OVERLAP_MIN, true, true), (24, std::vec![("sme2", 0, 1), ("neon", 13, 1)]));
+        assert_eq!(run_case(28, NEON_TWEAK_PAD_MIN, SME2_SEQ_OVERLAP_MIN, true, true), (27, std::vec![("sme2", 0, 1), ("neon", 16, 1)]));
+        assert_eq!(run_case(29, NEON_TWEAK_PAD_MIN, SME2_SEQ_OVERLAP_MIN, true, true), (29, std::vec![("sme2", 0, 1), ("sme2", 13, 1)]));
+        assert_eq!(run_case(31, NEON_TWEAK_PAD_MIN, SME2_SEQ_OVERLAP_MIN, true, true), (31, std::vec![("sme2", 0, 1), ("sme2", 15, 1)]));
+
+        // Declined SME2 falls back cleanly to NEON.
+        assert_eq!(run_case(22, NEON_TWEAK_PAD_MIN, NEON_TWEAK_PAD_MIN, false, false), (22, std::vec![("sme2", 0, 1), ("neon", 0, 2)]));
+        assert_eq!(run_case(22, NEON_TWEAK_PAD_MIN, NEON_TWEAK_PAD_MIN, true, false), (22, std::vec![("sme2", 0, 1), ("sme2", 6, 1), ("neon", 11, 1)]));
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn sme2_packed_and_tweak_overlap_tails_stay_in_sme2_and_match_reference() {
+        use crate::test::guard::Guarded;
+        crate::initialize();
+        let Some(sme2) = Platform::sme2() else {
+            return;
+        };
+        let key_bytes = [0x42u8; 32];
+        let (key, flags) = Mode::Keyed(&key_bytes).key_and_flags();
+
+        // 1. Per-lane counter-tweaked trunc16 (rem >= 3, including h19 tails)
+        //    and full 32B (rem >= 12/13, plus h19 rem >= 3) stay in SME2 without
+        //    touching NEON p11.
+        let sme2_tweak = [
+            ffi_sme2::blake3_servil_sme2_packed_tweak16 as *const () as usize,
+            ffi_sme2::blake3_servil_sme2_packed_tweak32 as *const () as usize,
+            ffi_sme2::blake3_servil_sme2_packed_tweak64 as *const () as usize,
+        ];
+        let neon_tweak = [
+            ffi_neon::blake3_servil_neon_p11_packed_tweak16 as *const () as usize,
+            ffi_neon::blake3_servil_neon_p11_packed_tweak32 as *const () as usize,
+            ffi_neon::blake3_servil_neon_p11_packed_tweak64 as *const () as usize,
+        ];
+        for (idx, len) in [16usize, 32, 64].into_iter().enumerate() {
+            for count in [19usize, 22, 27, 31, 35, 44, 79, 80, 85, 90] {
+                let mut input = std::vec![0u8; count * len];
+                fill_distinct_packed(&mut input, len);
+                let ctrs: std::vec::Vec<u64> = (0..count).map(|i| 0x0002_0000_0000_0300u64 + (i as u64) * 5).collect();
+                let mut out16 = std::vec![[0u8; 16]; count];
+
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                let done16 = hash_packed_tweak_groups::<16>(&input, len, &ctrs, &key, flags, &mut out16, sme2);
+                let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert_eq!(done16, count, "SME2 overlap tweak16 len={len} count={count}");
+                assert!(ran16.contains(&sme2_tweak[idx]), "expected SME2 tweak len={len} count={count}");
+                assert!(!ran16.contains(&neon_tweak[idx]), "unexpected NEON tweak fallback len={len} count={count}");
+
+                for i in 0..count {
+                    let want = ref_compress_at(&key, flags, &input[i * len..][..len], ctrs[i]);
+                    assert_eq!(out16[i], want[..16], "tweak16 len={len} count={count} i={i}");
+                }
+            }
+            let counts32: &[usize] = if len == 64 { &[29, 31, 45, 79, 80, 85, 90] } else { &[29, 31, 44, 45, 76, 78, 79, 85, 90, 95] };
+            for &count in counts32 {
+                let mut input = std::vec![0u8; count * len];
+                fill_distinct_packed(&mut input, len);
+                let ctrs: std::vec::Vec<u64> = (0..count).map(|i| 0x0002_0000_0000_0300u64 + (i as u64) * 5).collect();
+                let mut out32 = std::vec![[0u8; OUT_LEN]; count];
+
+                crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                let done32 = hash_packed_tweak_groups::<OUT_LEN>(&input, len, &ctrs, &key, flags, &mut out32, sme2);
+                let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                assert_eq!(done32, count, "SME2 overlap tweak32 len={len} count={count}");
+                assert!(ran32.contains(&sme2_tweak[idx]), "expected SME2 tweak32 len={len} count={count}");
+                assert!(!ran32.contains(&neon_tweak[idx]), "unexpected NEON tweak32 fallback len={len} count={count}");
+
+                for i in 0..count {
+                    let want = ref_compress_at(&key, flags, &input[i * len..][..len], ctrs[i]);
+                    assert_eq!(out32[i], want, "tweak32 len={len} count={count} i={i}");
+                }
+            }
+        }
+
+        // 2. Guard-page bounds check on SME2 overlapping tails (including h19).
+        for count in [19usize, 22, 29, 31, 79, 90] {
+            for at_end in [false, true] {
+                let mut input = Guarded::new(count * 64, at_end);
+                fill_distinct_packed(input.bytes(), 64);
+                let mut ctrs_g = Guarded::new(count * 8, at_end);
+                for (i, slot) in ctrs_g.bytes().chunks_exact_mut(8).enumerate() {
+                    slot.copy_from_slice(&(1000u64 + i as u64).to_le_bytes());
+                }
+                let ctrs: std::vec::Vec<u64> = (0..count).map(|i| 1000u64 + i as u64).collect();
+                let mut out = Guarded::new(count * 16, at_end);
+                let out_slice = out.bytes().as_chunks_mut::<16>().0;
+                let done = hash_packed_tweak_groups::<16>(input.bytes(), 64, &ctrs, &key, flags, out_slice, sme2);
+                assert_eq!(done, count);
+                for i in 0..count {
+                    let want = ref_compress_at(&key, flags, &input.bytes()[i * 64..][..64], ctrs[i]);
+                    assert_eq!(out_slice[i], want[..16], "guard count={count} at_end={at_end} i={i}");
                 }
             }
         }

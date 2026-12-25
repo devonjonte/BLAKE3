@@ -7,6 +7,7 @@ ROOTS = ['throughput::TreeHasher::new', 'throughput::TreeHasher::on_this_core',
          'throughput::TreeHasher::compressor',
          'throughput::Compressor::new', 'throughput::Compressor::on_this_core',
          'throughput::Compressor::compress_at', 'Hash::as_bytes',
+         'throughput::Compressor::compress_many_at',
          'throughput::Compressor::compress_many_at_trunc16']
 EXTERNS = {'self_test.ensure_slow.' + n: n for n in ('getpid', 'usleep')}
 CUTS = {'self_test::run_checks': 'self_test.run_checks',
@@ -157,7 +158,7 @@ def bind_dispatch(funs):
     trait, model = b'core.ops.function.FnMut ', b'FnMutWithRow OUT '
     pattern, qualified = b'| platform.Platform.', b'| actual_api.platform.Platform.'
     assert funs.count(trait) == signature.count(trait) == 3
-    assert body.count(pattern) == 2 and body.count(b'.call_mut\n') == 4
+    assert body.count(pattern) == 2 and body.count(b'.call_mut\n') == 5
     bound = signature.replace(trait, model) + do + body.replace(pattern, qualified)
     assert bound.replace(model, trait).replace(qualified, pattern) == dispatch
     return before + sep + bound + end + after
