@@ -19,6 +19,16 @@ class TestGenPackedX86(unittest.TestCase):
             self.assertIn("dec r11d", asm, f"{name} should use a rolled 7-round loop")
             self.assertLess(len(asm.splitlines()), 750, f"{name} should stay compact (<750 lines)")
 
+    def test_avx2_tweak64_and_xof_many_use_rolled_7_round_loops(self):
+        for fn, name in (
+            (lambda: gen.emit_avx2("blake3_servil_avx2_packed_tweak64", 64, tweak=True), "avx2_packed_tweak64"),
+            (lambda: gen.emit_avx2_xof_many("blake3_servil_xof_many_avx2"), "xof_many_avx2"),
+        ):
+            asm = fn()
+            self.assertIn("lea r10, [rip + .Lsched_avx2_64]", asm, f"{name} should load AVX2 round schedule")
+            self.assertIn("cmp byte ptr [r10], 0xff", asm, f"{name} should use a rolled 7-round loop")
+            self.assertLess(len(asm.splitlines()), 450, f"{name} should stay compact (<450 lines)")
+
     def test_checked_in_asm_matches_generator(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
