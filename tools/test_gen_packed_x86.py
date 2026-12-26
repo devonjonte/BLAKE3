@@ -40,6 +40,11 @@ class TestGenPackedX86(unittest.TestCase):
             (lambda: gen.emit_avx2_tweak_range16("blake3_servil_avx2_tweak_range16"), "avx2_tweak_range16", ".Lsched_avx2_16 + 16", 650),
             (lambda: gen.emit_avx2_tweak_seq32("blake3_servil_avx2_tweak_seq32"), "avx2_tweak_seq32", ".Lsched_avx2_32", 500),
             (lambda: gen.emit_avx2_tweak_merkle8("blake3_servil_avx2_tweak_merkle8"), "avx2_tweak_merkle8", ".Lsched_avx2_32", 800),
+            (lambda: gen.emit_avx2_packed_tweak_p9("blake3_servil_avx2_packed_tweak16_p9", 16), "avx2_packed_tweak16_p9", ".Lsched_p9_16", 650),
+            (lambda: gen.emit_avx2_packed_tweak_p9("blake3_servil_avx2_packed_tweak32_p9", 32), "avx2_packed_tweak32_p9", ".Lsched_p9_32", 650),
+            (lambda: gen.emit_avx2_packed_tweak_p9("blake3_servil_avx2_packed_tweak64_p9", 64), "avx2_packed_tweak64_p9", ".Lsched_p9_64", 700),
+            (lambda: gen.emit_avx2_tweak_seq32_p9("blake3_servil_avx2_tweak_seq32_p9"), "avx2_tweak_seq32_p9", ".Lsched_p9_32", 700),
+            (lambda: gen.emit_avx2_tweak_chain16_strided_p9("blake3_servil_avx2_tweak_chain16_strided_p9"), "avx2_tweak_chain16_strided_p9", ".Lsched_p9_16 + 16", 900),
             (lambda: gen.emit_avx2_xof_many("blake3_servil_xof_many_avx2"), "xof_many_avx2", ".Lsched_avx2_64", 450),
         ):
             asm = fn()
