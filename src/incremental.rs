@@ -479,6 +479,7 @@ impl Hasher {
         Self::from_core_state(core, HasherState::READY_NONE)
     }
 
+    #[cfg(not(target_arch = "arm"))]
     #[inline(always)]
     fn from_core_state(core: HasherCore, state: HasherState) -> Self {
         // One literal, with nothing written after it: a Hasher made in a
@@ -882,9 +883,17 @@ impl Hasher {
     /// (avoiding both oversized 1 MiB allocations on medium files and extra
     /// small-buffer reads/copies on large files) and on AArch64 to prefetch
     /// the right kernel on the first update.
-    #[inline]
+    // Construct `Self` directly in one literal (`#[inline(always)]`) without
+    // passing a 10 KiB `HasherCore` temporary by value through `from_core_state`:
+    // an intermediate `HasherCore` argument allowed unrelated CGU shifts to
+    // break LLVM copy elision and emit a 10,080-byte `memcpy` on every
+    // `Hasher::new` call (+39%..+119% on cold `IncrementalMessage | 64 B`).
+    #[inline(always)]
     pub fn new(mode: Mode, length_hint: Option<u64>) -> Self {
-        Self::from_core_state(HasherCore::new_internal(Domain::from_mode(mode)), HasherState::from_hint(length_hint))
+        let domain = Domain::from_mode(mode);
+        let platform = Platform::detect();
+        let chunk_state = ChunkState::new(domain.key(), 0, domain.flags(), platform);
+        Self { core: HasherCore { domain, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }
     }
 
     /// The `Hasher` back in its initial state, its mode kept: what
@@ -1018,13 +1027,8 @@ impl Hasher {
 }
 
 impl HasherCore {
-    #[inline(always)]
-    pub(crate) fn new_internal(domain: Domain) -> Self {
-        Self::new_from(domain, Platform::detect())
-    }
-
-    /// [`HasherCore::new_internal`] on `platform` (the self-test's way in,
-    /// as [`hash_serial_from`]).
+    /// [`HasherCore`] on `platform` (used by self-tests and `Hasher::from_core`).
+    #[cfg(not(target_arch = "arm"))]
     #[inline(always)]
     pub(crate) fn new_from(domain: Domain, platform: Platform) -> Self {
         Self { domain, chunk_state: ChunkState::new(domain.key(), 0, domain.flags(), platform), cv_stack: CvStack::new() }
