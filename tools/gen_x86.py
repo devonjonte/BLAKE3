@@ -423,10 +423,20 @@ class Kernel:
         self.e(f"vmovdqu32 {r(regs[13])}, {self.pm('CTR', v)}")
         self.e(f"vmovdqu32 {r(regs[14])}, {self.mem(f'{self.p}+rbx', self.off['LENS'])}")
         self.e(f"vmovdqu32 {r(regs[15])}, {self.mem(f'{self.p}+rbx', self.off['FLAGS'])}")
-        for s in schedule():
-            for quads, base in ((COLS, 0), (DIAGS, 8)):
-                self.half_evex(quads, [s[base + 2 * k] for k in range(4)], 16, 12, regs, msgs)
-                self.half_evex(quads, [s[base + 2 * k + 1] for k in range(4)], 8, 7, regs, msgs)
+        self.e("mov eax, 7")
+        L.append(f"{name}_round:")
+        for quads, base in ((COLS, 0), (DIAGS, 8)):
+            self.half_evex(quads, [base + 2 * k for k in range(4)], 16, 12, regs, msgs)
+            self.half_evex(quads, [base + 2 * k + 1 for k in range(4)], 8, 7, regs, msgs)
+        self.e("dec al")
+        self.e(f"jz {name}_rdone")
+        for cyc in ((0, 2, 3, 10, 12, 9, 11, 5), (1, 6, 4, 7, 13, 14, 15, 8)):
+            self.e(f"vmovdqu32 {self.pm('H')}, {r(msgs[cyc[0]])}")
+            for a, b in zip(cyc, cyc[1:]):
+                self.e(f"vmovdqa32 {r(msgs[a])}, {r(msgs[b])}")
+            self.e(f"vmovdqu32 {r(msgs[cyc[-1]])}, {self.pm('H')}")
+        self.e(f"jmp {name}_round")
+        L.append(f"{name}_rdone:")
         for i in range(8):
             self.e(f"vpxord {r(i)}, {r(i)}, {r(regs[8 + i])}")
         self.e(f"cmp edx, dword ptr [{self.p}+{self.off['LAST']}]")
