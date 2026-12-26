@@ -532,11 +532,11 @@ const fn across_prefix(least: usize, count: usize) -> usize {
 /// for zero-copy `p32`/`p16` parent reduction straight into `outputs`.
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
-fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) -> usize {
+fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], _platform: Platform) -> usize {
     use crate::PARENT;
     use core::mem::MaybeUninit;
     // Debug-only: internal dispatcher already verified `Platform::AVX512` and `chunks in {2, 4, 8}`.
-    debug_assert!(matches!(platform, Platform::AVX512) && matches!(chunks, 2 | 4 | 8));
+    debug_assert!(matches!(_platform, Platform::AVX512) && matches!(chunks, 2 | 4 | 8));
     let len = chunks * CHUNK_LEN;
     let table: u8 = match chunks {
         2 => 1,
@@ -552,7 +552,7 @@ fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, 
     let ptr_a: *mut [u8; OUT_LEN] = cvs_a.as_mut_ptr().cast();
     let ptr_b: *mut [u8; OUT_LEN] = cvs_b.as_mut_ptr().cast();
 
-    #[inline(always)]
+    #[inline(never)]
     unsafe fn reduce_p32_raw(src: *const [u8; OUT_LEN], dst: *mut [u8; OUT_LEN], key: &CVWords, flags: u8) {
         let mut refs = [core::ptr::null::<u8>(); 32];
         for (i, r) in refs.iter_mut().enumerate() {
@@ -563,7 +563,7 @@ fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, 
         unsafe { crate::avx512_32::hash32_raw(refs.as_ptr(), 1, key, 0, IncrementCounter::No, 0, flags, 0, 0, dst.cast()) };
     }
 
-    #[inline(always)]
+    #[inline(never)]
     unsafe fn reduce_p16_raw(src: *const [u8; OUT_LEN], dst: *mut [u8; OUT_LEN], key: &CVWords, flags: u8) {
         let mut refs = [core::ptr::null::<u8>(); 16];
         for (i, r) in refs.iter_mut().enumerate() {
@@ -574,36 +574,45 @@ fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, 
         unsafe { crate::avx512_32::hash16_raw(refs.as_ptr(), 1, key, 0, 0, flags, 0, 0, dst.cast()) };
     }
 
-    #[inline(always)]
-    unsafe fn hash_p16_group_raw(msgs: &[u8], chunks: usize, table: u8, key: &CVWords, flags: u8, dst: *mut [u8; OUT_LEN]) {
-        let msgs_in_p16 = 16 / chunks;
-        let len = chunks * CHUNK_LEN;
+    #[inline(never)]
+    unsafe fn reduce_small_avx512(src: *const [u8; OUT_LEN], n: usize, key: &CVWords, flags: u8, dst: *mut [u8; OUT_LEN]) {
+        let mut refs = [core::ptr::null::<u8>(); 8];
+        for (i, r) in refs[..n].iter_mut().enumerate() {
+            // Sound: caller provides `2 * n` contiguous initialized CVs at `src` (`n <= 8`).
+            *r = unsafe { src.add(2 * i).cast::<u8>() };
+        }
+        // Sound: caller verified Platform::AVX512; `n <= 8` readable 64-byte parent pairs and `n` writable CVs at `dst` (raw pointer avoids `&mut [u8]` over `MaybeUninit`).
+        unsafe {
+            #[cfg(test)]
+            crate::record_hash_many_call(1, n);
+            crate::ran_kernel_width(crate::avx512::ffi::blake3_servil_hash_many_avx512 as *const (), n);
+            crate::avx512::ffi::blake3_servil_hash_many_avx512(refs.as_ptr(), n, 1, key.as_ptr(), 0, false, flags, 0, 0, dst.cast());
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn hash_p16_group_raw(msgs: *const u8, table: u8, key: &CVWords, flags: u8, dst: *mut [u8; OUT_LEN]) {
         let mut refs = [core::ptr::null::<u8>(); 16];
-        for m in 0..msgs_in_p16 {
-            let base = m * len;
-            for c in 0..chunks {
-                refs[m * chunks + c] = msgs[base + c * CHUNK_LEN..][..CHUNK_LEN].as_ptr();
-            }
+        for (i, r) in refs.iter_mut().enumerate() {
+            // Sound: caller provides 16 contiguous 1 KiB chunks starting at `msgs`.
+            *r = unsafe { msgs.add(i * CHUNK_LEN) };
         }
         // Sound: caller verified Platform::AVX512; 16 readable 1 KiB chunks, counter 0, 16 writable CVs.
         unsafe { crate::avx512_32::hash16_raw(refs.as_ptr(), 16, key, 0, table, flags, CHUNK_START, CHUNK_END, dst.cast()) };
     }
 
-    #[inline(always)]
-    unsafe fn hash_k32_group_raw(msgs: &[u8], chunks: usize, table: u8, key: &CVWords, flags: u8, dst: *mut [u8; OUT_LEN]) {
-        let msgs_in_k32 = 32 / chunks;
-        let len = chunks * CHUNK_LEN;
+    #[inline(never)]
+    unsafe fn hash_k32_group_raw(msgs: *const u8, table: u8, key: &CVWords, flags: u8, dst: *mut [u8; OUT_LEN]) {
         let mut refs = [core::ptr::null::<u8>(); 32];
-        for m in 0..msgs_in_k32 {
-            let base = m * len;
-            for c in 0..chunks {
-                refs[m * chunks + c] = msgs[base + c * CHUNK_LEN..][..CHUNK_LEN].as_ptr();
-            }
+        for (i, r) in refs.iter_mut().enumerate() {
+            // Sound: caller provides 32 contiguous 1 KiB chunks starting at `msgs`.
+            *r = unsafe { msgs.add(i * CHUNK_LEN) };
         }
         // Sound: caller verified Platform::AVX512; 32 readable 1 KiB chunks, 32 writable CVs.
         unsafe { crate::avx512_32::hash32_raw(refs.as_ptr(), 16, key, 0, IncrementCounter::Yes, table, flags, CHUNK_START, CHUNK_END, dst.cast()) };
     }
 
+    let in_ptr = input.as_ptr();
     // Sound: every `ptr_a` / `ptr_b` slice read below is initialized by a prior
     // `hash_k32_group_raw` / `reduce_p32_raw` / `reduce_p16_raw` write; caller
     // verified Platform::AVX512 and `input.len() == outputs.len() * len`.
@@ -611,28 +620,26 @@ fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, 
         match chunks {
             2 => {
                 while outputs.len() - done >= 32 {
-                    hash_k32_group_raw(&input[done * len..], 2, table, key, flags, ptr_a);
-                    hash_k32_group_raw(&input[(done + 16) * len..], 2, table, key, flags, ptr_a.add(32));
+                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
+                    hash_k32_group_raw(in_ptr.add((done + 16) * len), table, key, flags, ptr_a.add(32));
                     reduce_p32_raw(ptr_a, outputs[done..].as_mut_ptr(), key, root_flags);
                     done += 32;
                 }
                 if outputs.len() - done >= 16 {
-                    hash_k32_group_raw(&input[done * len..], 2, table, key, flags, ptr_a);
+                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
                     reduce_p16_raw(ptr_a, outputs[done..].as_mut_ptr(), key, root_flags);
                     done += 16;
                 }
                 if outputs.len() - done >= 8 {
-                    hash_p16_group_raw(&input[done * len..], 2, table, key, flags, ptr_a);
-                    let pairs = core::slice::from_raw_parts(ptr_a.cast::<[u8; BLOCK_LEN]>(), 8);
-                    let refs: [&[u8; BLOCK_LEN]; 8] = core::array::from_fn(|i| &pairs[i]);
-                    platform.hash_many(&refs, key, 0, IncrementCounter::No, root_flags, 0, 0, outputs[done..done + 8].as_flattened_mut());
+                    hash_p16_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
+                    reduce_small_avx512(ptr_a, 8, key, root_flags, outputs[done..].as_mut_ptr());
                     done += 8;
                 }
             }
             4 => {
                 while outputs.len() - done >= 32 {
                     for g in 0..4 {
-                        hash_k32_group_raw(&input[(done + g * 8) * len..], 4, table, key, flags, ptr_a.add(g * 32));
+                        hash_k32_group_raw(in_ptr.add((done + g * 8) * len), table, key, flags, ptr_a.add(g * 32));
                     }
                     reduce_p32_raw(ptr_a, ptr_b, key, parent_flags);
                     reduce_p32_raw(ptr_a.add(64), ptr_b.add(32), key, parent_flags);
@@ -640,36 +647,29 @@ fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, 
                     done += 32;
                 }
                 if outputs.len() - done >= 16 {
-                    hash_k32_group_raw(&input[done * len..], 4, table, key, flags, ptr_a);
-                    hash_k32_group_raw(&input[(done + 8) * len..], 4, table, key, flags, ptr_a.add(32));
+                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
+                    hash_k32_group_raw(in_ptr.add((done + 8) * len), table, key, flags, ptr_a.add(32));
                     reduce_p32_raw(ptr_a, ptr_b, key, parent_flags);
                     reduce_p16_raw(ptr_b, outputs[done..].as_mut_ptr(), key, root_flags);
                     done += 16;
                 }
                 if outputs.len() - done >= 8 {
-                    hash_k32_group_raw(&input[done * len..], 4, table, key, flags, ptr_a);
+                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
                     reduce_p16_raw(ptr_a, ptr_b, key, parent_flags);
-                    let pairs = core::slice::from_raw_parts(ptr_b.cast::<[u8; BLOCK_LEN]>(), 8);
-                    let refs: [&[u8; BLOCK_LEN]; 8] = core::array::from_fn(|i| &pairs[i]);
-                    platform.hash_many(&refs, key, 0, IncrementCounter::No, root_flags, 0, 0, outputs[done..done + 8].as_flattened_mut());
+                    reduce_small_avx512(ptr_b, 8, key, root_flags, outputs[done..].as_mut_ptr());
                     done += 8;
                 }
                 if outputs.len() - done >= 4 {
-                    hash_p16_group_raw(&input[done * len..], 4, table, key, flags, ptr_a);
-                    let pairs8 = core::slice::from_raw_parts(ptr_a.cast::<[u8; BLOCK_LEN]>(), 8);
-                    let refs8: [&[u8; BLOCK_LEN]; 8] = core::array::from_fn(|i| &pairs8[i]);
-                    let mut buf8 = [0u8; 8 * OUT_LEN];
-                    platform.hash_many(&refs8, key, 0, IncrementCounter::No, parent_flags, 0, 0, &mut buf8);
-                    let (pairs4, _) = buf8.as_chunks::<BLOCK_LEN>();
-                    let refs4: [&[u8; BLOCK_LEN]; 4] = core::array::from_fn(|i| &pairs4[i]);
-                    platform.hash_many(&refs4, key, 0, IncrementCounter::No, root_flags, 0, 0, outputs[done..done + 4].as_flattened_mut());
+                    hash_p16_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
+                    reduce_small_avx512(ptr_a, 8, key, parent_flags, ptr_b);
+                    reduce_small_avx512(ptr_b, 4, key, root_flags, outputs[done..].as_mut_ptr());
                     done += 4;
                 }
             }
             8 => {
                 while outputs.len() - done >= 16 {
                     for g in 0..4 {
-                        hash_k32_group_raw(&input[(done + g * 4) * len..], 8, table, key, flags, ptr_a.add(g * 32));
+                        hash_k32_group_raw(in_ptr.add((done + g * 4) * len), table, key, flags, ptr_a.add(g * 32));
                     }
                     reduce_p32_raw(ptr_a, ptr_b, key, parent_flags);
                     reduce_p32_raw(ptr_a.add(64), ptr_b.add(32), key, parent_flags);
@@ -678,40 +678,25 @@ fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, 
                     done += 16;
                 }
                 if outputs.len() - done >= 8 {
-                    hash_k32_group_raw(&input[done * len..], 8, table, key, flags, ptr_a);
-                    hash_k32_group_raw(&input[(done + 4) * len..], 8, table, key, flags, ptr_a.add(32));
+                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
+                    hash_k32_group_raw(in_ptr.add((done + 4) * len), table, key, flags, ptr_a.add(32));
                     reduce_p32_raw(ptr_a, ptr_b, key, parent_flags);
                     reduce_p16_raw(ptr_b, ptr_a, key, parent_flags);
-                    let pairs = core::slice::from_raw_parts(ptr_a.cast::<[u8; BLOCK_LEN]>(), 8);
-                    let refs: [&[u8; BLOCK_LEN]; 8] = core::array::from_fn(|i| &pairs[i]);
-                    platform.hash_many(&refs, key, 0, IncrementCounter::No, root_flags, 0, 0, outputs[done..done + 8].as_flattened_mut());
+                    reduce_small_avx512(ptr_a, 8, key, root_flags, outputs[done..].as_mut_ptr());
                     done += 8;
                 }
                 if outputs.len() - done >= 4 {
-                    hash_k32_group_raw(&input[done * len..], 8, table, key, flags, ptr_a);
+                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
                     reduce_p16_raw(ptr_a, ptr_b, key, parent_flags);
-                    let pairs8 = core::slice::from_raw_parts(ptr_b.cast::<[u8; BLOCK_LEN]>(), 8);
-                    let refs8: [&[u8; BLOCK_LEN]; 8] = core::array::from_fn(|i| &pairs8[i]);
-                    let mut buf8 = [0u8; 8 * OUT_LEN];
-                    platform.hash_many(&refs8, key, 0, IncrementCounter::No, parent_flags, 0, 0, &mut buf8);
-                    let (pairs4, _) = buf8.as_chunks::<BLOCK_LEN>();
-                    let refs4: [&[u8; BLOCK_LEN]; 4] = core::array::from_fn(|i| &pairs4[i]);
-                    platform.hash_many(&refs4, key, 0, IncrementCounter::No, root_flags, 0, 0, outputs[done..done + 4].as_flattened_mut());
+                    reduce_small_avx512(ptr_b, 8, key, parent_flags, ptr_a);
+                    reduce_small_avx512(ptr_a, 4, key, root_flags, outputs[done..].as_mut_ptr());
                     done += 4;
                 }
                 if outputs.len() - done >= 2 {
-                    hash_p16_group_raw(&input[done * len..], 8, table, key, flags, ptr_a);
-                    let pairs8 = core::slice::from_raw_parts(ptr_a.cast::<[u8; BLOCK_LEN]>(), 8);
-                    let refs8: [&[u8; BLOCK_LEN]; 8] = core::array::from_fn(|i| &pairs8[i]);
-                    let mut buf8 = [0u8; 8 * OUT_LEN];
-                    platform.hash_many(&refs8, key, 0, IncrementCounter::No, parent_flags, 0, 0, &mut buf8);
-                    let (pairs4, _) = buf8.as_chunks::<BLOCK_LEN>();
-                    let refs4: [&[u8; BLOCK_LEN]; 4] = core::array::from_fn(|i| &pairs4[i]);
-                    let mut buf4 = [0u8; 4 * OUT_LEN];
-                    platform.hash_many(&refs4, key, 0, IncrementCounter::No, parent_flags, 0, 0, &mut buf4);
-                    let (pairs2, _) = buf4.as_chunks::<BLOCK_LEN>();
-                    let refs2: [&[u8; BLOCK_LEN]; 2] = [&pairs2[0], &pairs2[1]];
-                    platform.hash_many(&refs2, key, 0, IncrementCounter::No, root_flags, 0, 0, outputs[done..done + 2].as_flattened_mut());
+                    hash_p16_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
+                    reduce_small_avx512(ptr_a, 8, key, parent_flags, ptr_b);
+                    reduce_small_avx512(ptr_b, 4, key, parent_flags, ptr_a);
+                    reduce_small_avx512(ptr_a, 2, key, root_flags, outputs[done..].as_mut_ptr());
                     done += 2;
                 }
             }
