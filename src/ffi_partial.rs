@@ -245,7 +245,7 @@ pub(crate) fn spare_lane_for(platform: Platform, wide: bool, whole: usize, parti
         (Platform::AVX512, 2) if partial > 4 * BLOCK_LEN => Some(4),
         (Platform::AVX512, 3) if wide || partial > BLOCK_LEN => Some(4),
         (Platform::AVX512, 5..=7) => Some(8),
-        (Platform::AVX512, 4) if partial > 13 * BLOCK_LEN => Some(8),
+        (Platform::AVX512, 4) if partial > 4 * BLOCK_LEN => Some(8),
         (Platform::AVX512, 9..=15) if wide || partial > 9 * BLOCK_LEN => Some(16),
         (Platform::AVX512, 8) if wide && partial > 2 * BLOCK_LEN => Some(16),
         _ => None,
