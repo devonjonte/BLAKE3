@@ -114,9 +114,9 @@ jobs:
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
-        # tools/gen-ver.py --check reads HEAD^ on a stamped release commit.
-        fetch-depth: 2
-    - name: cargo-deny 0.22.0 and cargo-vet 0.10.4, by their hashes
+        # tools/gen-ver.py --check verifies HEAD^ via git-bolt on stamped +b3-... release commits.
+        fetch-depth: 0
+    - name: cargo-deny 0.22.0, cargo-vet 0.10.4, and git-bolt 6.1.0, by their hashes
       run: |
         curl --proto '=https' --tlsv1.2 -sSfL -o /tmp/cargo-deny.tar.gz https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.0/cargo-deny-0.22.0-x86_64-unknown-linux-musl.tar.gz
         echo "98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786  /tmp/cargo-deny.tar.gz" | sha256sum -c
@@ -126,7 +126,10 @@ jobs:
         echo "e367f8ac156208711511274abab0c309e19ed0f11ef2bbe8a7b0294f824cb032  /tmp/cargo-vet.tar.xz" | sha256sum -c
         tar Jxf /tmp/cargo-vet.tar.xz -C /tmp --strip-components=1 --wildcards '*/cargo-vet'
         install -m 755 /tmp/cargo-vet ~/.cargo/bin/cargo-vet
-        rm -f /tmp/cargo-deny.tar.gz /tmp/cargo-deny /tmp/cargo-vet.tar.xz /tmp/cargo-vet
+        curl --proto '=https' --tlsv1.2 -sSfL -o /tmp/git-bolt https://github.com/servil-software-factory/git-bolt/releases/download/v6.1.0%2Bb3-3enznhvxfgcv3zge9jq2406sm8p9wrs0bkar4pyzad6hxxywatzh/git-bolt-x86_64-unknown-linux-gnu
+        echo "9d23db9fa44307c7872ca63eb99cf4873fecf4bddf5119a3a8c44a4c64f8e6c3  /tmp/git-bolt" | sha256sum -c
+        install -m 755 /tmp/git-bolt ~/.cargo/bin/git-bolt
+        rm -f /tmp/cargo-deny.tar.gz /tmp/cargo-deny /tmp/cargo-vet.tar.xz /tmp/cargo-vet /tmp/git-bolt
     - run: sh tools/ci-rust.sh stable
     - run: python3 tools/gen-ver.py --check
     - run: python3 tools/dependency_policy.py

@@ -417,7 +417,7 @@ def x86_memory_mutant_jobs():
 
 def chunk_root_mutant_jobs():
     """Assembled mutants of the chunk-root kernel's SSE4.1 entry (the first
-    of each line's two occurrences, the AVX-512 entry's the second)."""
+    occurrence of each line; AVX2 and AVX-512 entries follow in the file)."""
     import prove_x86 as p
     source = Path(p.ROOT_DIR, "c/blake3_chunk_root_x86-64_unix.S").read_text()
     edits = [
@@ -433,7 +433,7 @@ def chunk_root_mutant_jobs():
     root = Path(tempfile.mkdtemp(prefix="chunk-root-mutants-"))
     out = []
     for label, whole, before, after, reason in edits:
-        assert source.count(before) in (1, 2), (label, source.count(before))
+        assert source.count(before) in (1, 2, 3), (label, source.count(before))
         src, obj = root / (label.replace(" ", "-") + ".S"), root / (label.replace(" ", "-") + ".o")
         src.write_text(source.replace(before, after, 1))
         subprocess.run([p.CLANG, "-c", "--target=x86_64-linux-gnu", str(src), "-o", str(obj)], check=True)
