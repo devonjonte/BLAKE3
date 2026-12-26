@@ -628,6 +628,16 @@ impl Hasher {
         // 16 KiB into the stage, and hash the first chunk-0-aligned
         // power-of-two subtree directly (avoiding SME2 16+16+32+...
         // fragmentation and unlocking 32-lane k32 from chunk 0 on Zen 5).
+        #[cfg(target_arch = "x86_64")]
+        if self.stage.is_empty()
+            && self.core.count() == 0
+            && pooled.is_none()
+            && !hold
+            && (input.len() == 4 * CHUNK_LEN || input.len() == 8 * CHUNK_LEN)
+        {
+            self.consume_direct_pow2(input);
+            return &[];
+        }
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if !self.stage.is_empty()
             && self.stage.len() < CHUNK_LEN
@@ -715,6 +725,19 @@ impl Hasher {
     /// copy), then hashes a chunk-0-aligned power-of-two subtree directly from
     /// `&first_chunk` + `&input[take..]` so subsequent chunks stay aligned to
     /// `STAGE_LEN` (and up to `1 MiB` on SME2 / `32 KiB` on wide AVX-512).
+    #[cfg(target_arch = "x86_64")]
+    #[inline(never)]
+    fn consume_direct_pow2(&mut self, input: &[u8]) {
+        self.assert_not_poisoned();
+        let key = *self.core.domain.key();
+        let flags = self.core.domain.flags();
+        let plat = self.core.chunk_state.platform();
+        let [left, right] = compress_subtree_to_parent_node(input, 0, &key, 0, flags, plat);
+        self.core.cv_stack.push(left);
+        self.core.cv_stack.push(right);
+        self.core.chunk_state.advance_chunks((input.len() / CHUNK_LEN) as u64);
+    }
+
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[inline(never)]
     fn consume_framed_prefix<'a>(&mut self, input: &'a [u8]) -> &'a [u8] {

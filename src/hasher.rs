@@ -499,6 +499,9 @@ pub fn final_node<H: Hooks>(k: &Kernels<'_, H>, chunk: &ChunkState, stack: &CvSt
     if stack.len() == 0 {
         return chunk.output();
     }
+    if stack.wide == 0 && chunk.count() == 0 && stack.len == 2 {
+        return k.parent_node(&stack.cv_at(0), &stack.cv_at(1));
+    }
     // The rows' values, condensed together: an output computed between
     // updates finds a row for every size of subtree the stack holds.
     let rows = stack.rows_values(k);
