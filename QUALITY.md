@@ -75,7 +75,7 @@ macOS, install `rustup`, Python 3.11+, `curl`, `tar`, `zstd` and GNU `timeout`:
 ```sh
 python3 tools/verify/api/run.py             # all default suites, dev + release
 python3 tools/verify/api/run.py --controls  # also run all planted semantic fault controls
-python3 tools/verify/api/run.py --arm-chunk --x86-chunk  # as in CI: also check release kernels (requires Z3)
+python3 tools/verify/api/run.py --arm-chunk  # as in CI: also check Arm64 release kernels (requires Z3)
 ```
 
 The [quality manual](docs/quality-manual.md) gives commands for the Z3 assembly
