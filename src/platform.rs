@@ -1387,21 +1387,13 @@ fn riscv_rvv_reported() -> (bool, bool) {
             options(nostack),
         );
     }
-    if ret == 0 && pair.key == RISCV_HWPROBE_KEY_IMA_EXT_0 {
-        // Per RISC-V Vector 1.0 spec §31.18, full `V` (`IMA_V`, bit 2) is strictly a
-        // superset of `Zve32x` (bit 37). Linux 6.4–6.12 report only `IMA_V` before 6.13
-        // added `EXT_ZVE32X`, so accepting `IMA_V | EXT_ZVE32X` covers both integer-only
-        // `Zve32x` cores and full-`V` cores across Linux 6.4+. `vlenb >= 16` is checked
-        // immediately afterward before advertising RVV capability.
-        let has_zve32x = (pair.value & (RISCV_HWPROBE_IMA_V | RISCV_HWPROBE_EXT_ZVE32X)) != 0;
-        if !has_zve32x {
-            return (false, false);
-        }
-        // Check Linux 6.5+ per-process vector access control (`PR_RISCV_V_GET_CONTROL`):
-        // `riscv_hwprobe` reports hardware capability even when `abi.riscv_v_default_allow=0`
-        // or `PR_RISCV_V_SET_CONTROL` disabled vector instructions for this process, in which
-        // case executing `csrr vlenb` would raise `SIGILL`. On pre-6.5 kernels `prctl` returns
-        // `-EINVAL`, in which case we keep `hwprobe`'s answer.
+    // Check Linux 6.5+ per-process vector access control (`PR_RISCV_V_GET_CONTROL`):
+    // both `riscv_hwprobe` and `AT_HWCAP` report hardware capability even when
+    // `abi.riscv_v_default_allow=0` or `PR_RISCV_V_SET_CONTROL` disabled vector
+    // instructions for this process, in which case executing `csrr vlenb` would
+    // raise `SIGILL`. On pre-6.5 kernels `prctl` returns `-EINVAL`, in which
+    // case we keep the detected hardware capability.
+    let v_enabled = || -> bool {
         const SYS_PRCTL: usize = 167;
         const PR_RISCV_V_GET_CONTROL: usize = 70;
         const PR_RISCV_V_VSTATE_CTRL_CUR_MASK: isize = 0x3;
@@ -1422,24 +1414,31 @@ fn riscv_rvv_reported() -> (bool, bool) {
                 options(nostack),
             );
         }
-        if vctrl < 0 {
-            if vctrl != -EINVAL {
-                return (false, false);
-            }
-        } else if (vctrl & PR_RISCV_V_VSTATE_CTRL_CUR_MASK) == PR_RISCV_V_VSTATE_CTRL_OFF {
+        if vctrl < 0 { vctrl == -EINVAL } else { (vctrl & PR_RISCV_V_VSTATE_CTRL_CUR_MASK) != PR_RISCV_V_VSTATE_CTRL_OFF }
+    };
+
+    if ret == 0 && pair.key == RISCV_HWPROBE_KEY_IMA_EXT_0 {
+        // Per RISC-V Vector 1.0 spec §31.18, full `V` (`IMA_V`, bit 2) is strictly a
+        // superset of `Zve32x` (bit 37). Linux 6.4–6.12 report only `IMA_V` before 6.13
+        // added `EXT_ZVE32X`, so accepting `IMA_V | EXT_ZVE32X` covers both integer-only
+        // `Zve32x` cores and full-`V` cores across Linux 6.4+. `vlenb >= 16` is checked
+        // immediately afterward before advertising RVV capability.
+        let has_zve32x = (pair.value & (RISCV_HWPROBE_IMA_V | RISCV_HWPROBE_EXT_ZVE32X)) != 0;
+        if !has_zve32x || !v_enabled() {
             return (false, false);
         }
         let has_zvkb = (pair.value & RISCV_HWPROBE_EXT_ZVKB) != 0;
         return (true, has_zvkb);
     }
 
-    // Fallback for pre-6.4 Linux kernels lacking `riscv_hwprobe`: check AT_HWCAP 'V' bit.
+    // Fallback for pre-6.4 Linux kernels (or seccomp-filtered `riscv_hwprobe`): check AT_HWCAP 'V' bit
+    // and still respect `PR_RISCV_V_GET_CONTROL` when available.
     use core::ffi::c_ulong;
     const AT_HWCAP: c_ulong = 16;
     const HWCAP_V: c_ulong = 1 << 21;
     // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
     let hwcap = unsafe { crate::os::getauxval(AT_HWCAP) };
-    (hwcap & HWCAP_V != 0, false)
+    (hwcap & HWCAP_V != 0 && v_enabled(), false)
 }
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]

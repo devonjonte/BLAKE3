@@ -538,6 +538,7 @@ fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, 
     // Debug-only: internal dispatcher already verified `Platform::AVX512` and `chunks in {2, 4, 8}`.
     debug_assert!(matches!(_platform, Platform::AVX512) && matches!(chunks, 2 | 4 | 8));
     let len = chunks * CHUNK_LEN;
+    assert!(input.len() >= outputs.len().checked_mul(len).expect("batch byte length overflow"), "input buffer shorter than outputs * len");
     let table: u8 = match chunks {
         2 => 1,
         4 => 2,
@@ -961,7 +962,7 @@ pub(crate) fn hash_run(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut 
     }
     #[cfg(target_arch = "aarch64")]
     if platform.is_sme2() {
-        if outputs.len() % 16 >= if outputs.len() > 16 { ONE_BLOCK_PAD_AFTER_GROUPS } else { ONE_BLOCK_PAD_MIN } {
+        if outputs.len() > 16 && outputs.len() % 16 >= ONE_BLOCK_PAD_AFTER_GROUPS {
             hash_run_padded(messages, key, flags, outputs, BLOCK_LEN);
             return false;
         }
@@ -2127,7 +2128,12 @@ mod test {
                 for (key, flags) in [(crate::IV, 0u8), (&key_words, crate::KEYED_HASH)] {
                     let mut out = vec![[0xAAu8; OUT_LEN]; count + 1];
                     let done = hash_pow2_chunks_zen5(&buf, chunks, key, flags, &mut out[..count], Platform::AVX512);
+                    let min_unit = 16 / chunks;
+                    assert_eq!(done, (count / min_unit) * min_unit, "expected exact done for chunks={chunks} count={count}");
                     assert_eq!(out[count], [0xAA; OUT_LEN], "trailing canary chunks={chunks} count={count}");
+                    for i in done..count {
+                        assert_eq!(out[i], [0xAA; OUT_LEN], "unprocessed tail modified chunks={chunks} count={count} idx={i}");
+                    }
                     for i in 0..done {
                         let expected = *crate::hash_serial_on(&buf[i * len..(i + 1) * len], key, flags, Platform::SSE41).as_bytes();
                         assert_eq!(out[i], expected, "chunks={chunks} count={count} idx={i} flags={flags}");
@@ -2135,5 +2141,13 @@ mod test {
                 }
             }
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    #[should_panic(expected = "input buffer shorter than outputs * len")]
+    fn test_hash_pow2_chunks_zen5_rejects_short_input() {
+        let mut out = [[0u8; OUT_LEN]; 1];
+        let _ = hash_pow2_chunks_zen5(&[0u8; 64], 2, crate::IV, 0, &mut out, Platform::AVX512);
     }
 }

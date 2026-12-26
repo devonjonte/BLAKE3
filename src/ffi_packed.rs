@@ -691,7 +691,7 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
                             return outputs.len();
                         }
                     }
-                    if rem < 16 {
+                    if rem < NEON_TWEAK_PAD_MIN {
                         return done;
                     }
                 }
@@ -1895,13 +1895,15 @@ pub(crate) mod tests {
                 for (i, slot) in ctrs_g.bytes().chunks_exact_mut(8).enumerate() {
                     slot.copy_from_slice(&(1000u64 + i as u64).to_le_bytes());
                 }
-                let ctrs: std::vec::Vec<u64> = (0..count).map(|i| 1000u64 + i as u64).collect();
+                // Sound: `Guarded::new(count * 8, _)` aligns `bytes()` to an 8-byte boundary and initializes all `count * 8` bytes.
+                let (pfx, ctrs_guarded, sfx) = unsafe { ctrs_g.bytes().align_to::<u64>() };
+                assert!(pfx.is_empty() && sfx.is_empty() && ctrs_guarded.len() == count, "guarded counter buffer alignment");
                 let mut out = Guarded::new(count * 16, at_end);
                 let out_slice = out.bytes().as_chunks_mut::<16>().0;
-                let done = hash_packed_tweak_groups::<16>(input.bytes(), 64, &ctrs, &key, flags, out_slice, sme2);
+                let done = hash_packed_tweak_groups::<16>(input.bytes(), 64, ctrs_guarded, &key, flags, out_slice, sme2);
                 assert_eq!(done, count);
                 for i in 0..count {
-                    let want = ref_compress_at(&key, flags, &input.bytes()[i * 64..][..64], ctrs[i]);
+                    let want = ref_compress_at(&key, flags, &input.bytes()[i * 64..][..64], ctrs_guarded[i]);
                     assert_eq!(out_slice[i], want[..16], "guard count={count} at_end={at_end} i={i}");
                 }
             }

@@ -126,8 +126,10 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
 /// and zero stack frame growth.
 ///
 /// On AMD Zen 5 (`wide_avx512()`), runs the compact rolled-scalar + `vpermd`
-/// kernel; on other AVX-512 CPUs (Intel Ice Lake, AMD Zen 4), tail-calls
-/// `blake3_servil_avx512_chunk_root`.
+/// kernel for `2..=15` prefix blocks (`129..=1024 B`) and tail-calls the
+/// compact `576 B` `blake3_servil_avx512_chunk_root` for `1` prefix block
+/// (`65..=128 B`, #801); on other AVX-512 CPUs (Intel Ice Lake, AMD Zen 4),
+/// tail-calls `blake3_servil_avx512_chunk_root` for all multi-block chunks.
 ///
 /// # Safety
 /// Caller must have verified `Platform::AVX512`; `input` holds `(packed >> 16) * 64`

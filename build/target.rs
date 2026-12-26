@@ -73,7 +73,7 @@ pub(crate) fn validate_target() -> TargetInfo {
             ("x86_64", "macos", "64") => target_abi.is_empty(),
             ("x86_64", "windows", "64") => win_env,
             ("x86_64", "none", "64") => bare_metal,
-            // Tier 2 BSDs: natively CI-tested in virtual machines, best-effort speed.
+            // Tier 2 BSDs: FreeBSD natively VM-tested; OpenBSD and NetBSD build-verified in CI, best-effort speed.
             ("x86_64" | "aarch64", "freebsd" | "openbsd" | "netbsd", "64") => bsd_env,
             ("aarch64", "linux", "64") => linux_env,
             ("aarch64", "macos", "64") => target_abi.is_empty(),

@@ -584,6 +584,14 @@ pub unsafe fn compress_subtree_flat(input: &[u8], ahead: usize, key: &CVWords, c
 ///
 /// The CPU must support SME2 with 512-bit streaming vectors, and
 /// [`flat_takes`]`(input.len())` must hold (32 to 1024 chunks, power of two).
+#[inline(never)]
+pub unsafe fn compress_subtree_flat_to_parent(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8) -> [u8; crate::BLOCK_LEN] {
+    let mut out = [0u8; crate::BLOCK_LEN];
+    // Sound: caller verified SME2 support; `out` holds 2 CVs (`BLOCK_LEN` bytes).
+    unsafe { flat_walk(None, input, ahead, key, chunk_counter, flags, 2, &mut out) };
+    out
+}
+
 /// The flat walk down to the subtree's two children, with chunk 0 supplied
 /// out-of-band (`first`) followed contiguously by `rest` (`n - 1` chunks).
 ///
@@ -628,14 +636,6 @@ pub unsafe fn compress_subtree_flat_with_first_to_cv(
     let mut out = [0u8; OUT_LEN];
     // Sound: caller verified SME2 support; `out` holds 1 CV (`OUT_LEN` bytes).
     unsafe { flat_walk(Some(first), rest, ahead, key, chunk_counter, flags, 1, &mut out) };
-    out
-}
-
-#[inline(never)]
-pub unsafe fn compress_subtree_flat_to_parent(input: &[u8], ahead: usize, key: &CVWords, chunk_counter: u64, flags: u8) -> [u8; crate::BLOCK_LEN] {
-    let mut out = [0u8; crate::BLOCK_LEN];
-    // Sound: caller verified SME2 support; `out` holds 2 CVs (`BLOCK_LEN` bytes).
-    unsafe { flat_walk(None, input, ahead, key, chunk_counter, flags, 2, &mut out) };
     out
 }
 

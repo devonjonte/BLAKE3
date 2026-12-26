@@ -29,8 +29,7 @@ pub(crate) unsafe fn hash32_raw(
     end: u8,
     out: *mut u8,
 ) {
-    // Debug-only: internal hot-path raw FFI entry; callers guarantee `blocks in 1..=16` and `table <= 3`.
-    debug_assert!((1..=16).contains(&blocks) && table <= 3);
+    assert!((1..=16).contains(&blocks) && table <= 3, "hash32_raw: blocks must be 1..=16 and table <= 3");
     type Kernel = unsafe extern "sysv64" fn(*const *const u8, u64, *const u32, u64, u64, *mut u8);
     let kernel: Kernel = if increment.yes() { blake3_servil_avx512_k32 } else { blake3_servil_avx512_p32 };
     let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | (table as u64) << 32;
@@ -50,8 +49,8 @@ pub(crate) unsafe fn hash32_raw(
 /// writable bytes.
 #[inline(always)]
 pub(crate) unsafe fn hash16_raw(inputs: *const *const u8, blocks: u64, key: &CVWords, counter: u64, table: u8, flags: u8, start: u8, end: u8, out: *mut u8) {
-    // Debug-only: internal hot-path raw FFI entry; callers guarantee bounds and `counter == 0` for `table > 0`.
-    debug_assert!((1..=16).contains(&blocks) && table <= 3 && (table == 0 || counter == 0));
+    // Enforce `counter == 0` for `table > 0` in release builds too (p16's 32-bit lane-offset add omits high-word carry; compile-time folded at constant `counter = 0` call sites).
+    assert!((1..=16).contains(&blocks) && table <= 3 && (table == 0 || counter == 0), "hash16_raw: invalid blocks/table/counter");
     let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | (table as u64) << 32;
     crate::ran_kernel_width(blake3_servil_avx512_p16 as *const (), 16);
     // Sound: invariants documented on `hash16_raw`.
