@@ -34,6 +34,9 @@ pub(crate) fn takes_platform(platform: Platform) -> bool {
 
 /// The chaining values of `input`'s two chunks, at `chunk_counter` and the
 /// one after, as `compress_chunks_parallel` returns them. `takes(platform, input.len())` must hold.
+/// Kept out of line so its 64-byte-aligned `Padded` stack frame and dynamic
+/// realignment stay off multi-chunk callers (`compress_chunks_parallel`).
+#[inline(never)]
 pub(crate) fn parent(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, platform: Platform) -> [u8; BLOCK_LEN] {
     assert!(takes(platform, input.len()), "a whole chunk and a partial one of two blocks or more, on AVX2 or AVX-512");
     let (whole, partial) = input.split_at(CHUNK_LEN);
