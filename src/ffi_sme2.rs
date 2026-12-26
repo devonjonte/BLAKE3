@@ -257,16 +257,18 @@ pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8
         let declined = PLANTED_SME2_DECLINE.load(core::sync::atomic::Ordering::Relaxed);
         #[cfg(not(test))]
         let declined = false;
-        // Sound: the kernel reads `full_groups * GROUP` blocks from the run's
-        // first byte, through the run's own pointer, and writes as many values
-        // from `out`'s first byte; the assertion above found both that long.
+        // Sound: the kernel reads `full_groups * GROUP` contiguous 64-byte blocks
+        // directly from `run`'s first byte (no 128 B stack pointer table), with
+        // counter 0 and `flags as u32` (bit 8 clear -> full 32-byte outputs),
+        // and writes `full_groups * GROUP` digests to `out`; verified by the
+        // assertion above and Z3-proved in `prove_packed_aarch64.py`.
         let lanes = if declined {
             0
         } else {
-            unsafe { ffi::blake3_servil_sme2_hash16_parents_512(run.as_ptr(), key.as_ptr(), 0, flags as u32, out.as_mut_ptr(), full_groups as u64) }
+            unsafe { ffi::blake3_servil_sme2_packed64(run.as_ptr(), key.as_ptr(), flags as u32, out.as_mut_ptr(), full_groups as u64) }
         };
         if svl_ok(lanes) {
-            crate::ran_kernel(ffi::blake3_servil_sme2_hash16_parents_512 as *const ());
+            crate::ran_kernel(ffi::blake3_servil_sme2_packed64 as *const ());
             done = full_groups * GROUP;
         }
     }
@@ -1249,6 +1251,7 @@ pub(crate) fn entries() -> std::vec::Vec<(&'static str, *const ())> {
         ("hash16_chunks_at", ffi::blake3_servil_sme2_hash16_chunks_at_512 as *const ()),
         ("hash16_messages", ffi::blake3_servil_sme2_hash16_messages_512 as *const ()),
         ("hash16_parents", ffi::blake3_servil_sme2_hash16_parents_512 as *const ()),
+        ("packed64", ffi::blake3_servil_sme2_packed64 as *const ()),
         ("xof16", ffi::blake3_servil_sme2_xof16_512 as *const ()),
         ("sme2x2_chunks", ffi::blake3_servil_sme2x2_hash_chunks_512 as *const ()),
     ]
@@ -1313,6 +1316,11 @@ pub mod ffi {
         /// `16 * groups` 32-byte chaining values to `out`. Returns the
         /// streaming vector length in 32-bit lanes.
         pub fn blake3_servil_sme2_hash16_parents_512(pairs: *const u8, key: *const u32, counter: u64, flags: u32, out: *mut u8, groups: u64) -> u64;
+
+        /// Sixteen contiguous 64-byte blocks per group (`groups` groups),
+        /// counter 0, direct-load without a stack pointer table (assembled in
+        /// `blake3_packed_sme2_aarch64.S`, Z3-proved in `prove_packed_aarch64.py`).
+        pub fn blake3_servil_sme2_packed64(input: *const u8, key: *const u32, flags: u32, out: *mut u8, groups: u64) -> u64;
     }
 }
 

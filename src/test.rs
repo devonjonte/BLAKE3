@@ -1412,7 +1412,7 @@ pub(crate) mod guard_pages {
             return;
         }
         let keyed: CVWords = [7, 6, 5, 4, 3, 2, 1, 0];
-        let parents = crate::sme2::ffi::blake3_servil_sme2_hash16_parents_512 as *const () as usize;
+        let parents = crate::sme2::ffi::blake3_servil_sme2_packed64 as *const () as usize;
         for (key, flags) in [(IV, PARENT), (&keyed, KEYED_HASH | CHUNK_START | CHUNK_END | ROOT)] {
             for count in 0..=49usize {
                 for (at_end, spare, skew) in [(true, 0, 0), (false, 0, 0), (true, 1, 0), (false, 1, 0), (false, 0, 1)] {
@@ -2039,23 +2039,24 @@ mod dispatch {
         };
         // Whether the call copied blocks for the parent kernel, which it
         // must have run.
-        let gathered = |call: &dyn Fn()| {
+        let gathered = |expected_kernel: usize, call: &dyn Fn()| {
             crate::initialize();
             RAN.with(|r| r.set(0));
             RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             call();
             let ran = RAN.with(|r| r.get());
             assert_eq!(ran & Ran::TurnTaken as u32, 0, "unexpected SME2 turn contention in isolated test process");
-            let parents = crate::sme2::ffi::blake3_servil_sme2_hash16_parents_512 as *const () as usize;
-            assert!(RAN_ENTRIES.with(|r| r.borrow().contains(&parents)), "the call ran SME2's parent kernel");
+            assert!(RAN_ENTRIES.with(|r| r.borrow().contains(&expected_kernel)), "the call ran the expected SME2 parent/block-run kernel");
             ran & Ran::Gathered as u32 != 0
         };
+        let packed64 = crate::sme2::ffi::blake3_servil_sme2_packed64 as *const () as usize;
+        let parents_512 = crate::sme2::ffi::blake3_servil_sme2_hash16_parents_512 as *const () as usize;
         let mut bytes = vec![0u8; 48 * BLOCK_LEN];
         crate::test::paint_test_input(&mut bytes);
         let blocks = crate::test::blocks(&bytes);
         for count in [16, 32, 48] {
             let batch = crate::throughput::Batch::from_blocks(&blocks[..count], BLOCK_LEN);
-            let copied = gathered(&|| {
+            let copied = gathered(packed64, &|| {
                 let mut out = vec![[0u8; OUT_LEN]; count];
                 crate::throughput::hash_many(Mode::Plain, &batch, &mut out);
                 for (digest, message) in out.iter().zip(bytes.chunks(BLOCK_LEN)) {
@@ -2064,7 +2065,7 @@ mod dispatch {
             });
             assert!(!copied, "a batch of {count} one-block messages");
         }
-        let copied = gathered(&|| {
+        let copied = gathered(packed64, &|| {
             let mut out = [0u8; 32 * OUT_LEN];
             crate::compress_parents_parallel(&bytes[..32 * BLOCK_LEN], IV, 0, sme2, &mut out);
             assert!(out[..] == parents(&bytes[..32 * BLOCK_LEN])[..]);
@@ -2073,7 +2074,7 @@ mod dispatch {
         // Two hashers, each with a message of its own.
         let mut inputs = [vec![0u8; 100 + crate::STAGE_LEN], vec![0xa5u8; 100 + crate::STAGE_LEN]];
         crate::test::paint_test_input(&mut inputs[0]);
-        let copied = gathered(&|| {
+        let copied = gathered(packed64, &|| {
             let mut pair = [crate::Hasher::new(Mode::Plain, None), crate::Hasher::new(Mode::Plain, None)];
             crate::throughput::update_each(&mut pair, &[(0, &inputs[0][..100]), (1, &inputs[1][..100])]);
             crate::throughput::update_each(&mut pair, &[(0, &inputs[0][100..]), (1, &inputs[1][100..])]);
@@ -2083,7 +2084,7 @@ mod dispatch {
         });
         assert!(!copied, "the sixteen parents over two hashers' stages");
         let table: Vec<&[u8; BLOCK_LEN]> = bytes.as_chunks::<BLOCK_LEN>().0[..16].iter().collect();
-        let copied = gathered(&|| {
+        let copied = gathered(parents_512, &|| {
             let mut out = [0u8; 16 * OUT_LEN];
             sme2.hash_many(&table, IV, 0, IncrementCounter::No, PARENT, 0, 0, &mut out);
             assert!(out[..] == parents(&bytes[..16 * BLOCK_LEN])[..]);
@@ -2126,9 +2127,9 @@ mod dispatch {
             (
                 lane - CHUNK_LEN,
                 if crate::neon_hybrid::apple_cores() {
-                    &["c1", "hash16_chunks", "hash16_parents", "k10", "k5", "p2", "p4", "p8"]
+                    &["c1", "hash16_chunks", "k10", "k5", "p2", "p4", "p8", "packed64"]
                 } else {
-                    &["c1", "hash16_chunks", "hash16_parents", "k5", "p2", "p4", "p8"]
+                    &["c1", "hash16_chunks", "k5", "p2", "p4", "p8", "packed64"]
                 },
             ),
             (lane, &["c1", "hash16_chunks", "hash16_parents", "sme2x2_chunks"]),
@@ -2172,9 +2173,9 @@ mod dispatch {
             (64, 9, &["p9"]),
             (64, 10, &["p10"]),
             (64, 11, &["hash16_messages"]),
-            (64, 16, &["hash16_parents"]),
-            (64, 17, &["hash16_parents", "k1", "p1"]),
-            (64, 20, &["hash16_parents", "p4"]),
+            (64, 16, &["packed64"]),
+            (64, 17, &["k1", "p1", "packed64"]),
+            (64, 20, &["p4", "packed64"]),
             (64, 21, &["hash16_messages"]),
             (2 * CHUNK_LEN, 6, &["p3"]),
             (2 * CHUNK_LEN, 7, &["hash16_messages", "hash16_parents"]),
