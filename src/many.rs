@@ -955,7 +955,7 @@ fn hash_run_packed64(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[
 #[inline(never)]
 pub(crate) fn hash_run(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) -> bool {
     #[cfg(target_arch = "aarch64")]
-    if (3..=8).contains(&outputs.len()) {
+    if (3..=15).contains(&outputs.len()) {
         crate::ffi_packed::hash_one_block_x4_aarch64(messages, BLOCK_LEN, key, flags, outputs);
         return false;
     }
@@ -1081,7 +1081,7 @@ fn hash_run_short(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8;
     let done = 0;
     let (messages, outputs) = (&messages[done * BLOCK_LEN..], &mut outputs[done..]);
     #[cfg(target_arch = "aarch64")]
-    if (3..=8).contains(&outputs.len()) {
+    if (3..=15).contains(&outputs.len()) {
         crate::ffi_packed::hash_one_block_x4_aarch64(messages, last_len, key, flags, outputs);
         return;
     }
@@ -1120,12 +1120,15 @@ fn hash_run_short(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8;
 /// fast (jobs 291-294), 24 10.6 / 13.3 (official 21.0-21.7). The VM, in
 /// the plans' fast state, 22, 24, 26 12-16% slower (their slow state is
 /// twice as slow). The worst case halves; the fast case pays up to 25%.
-/// Re-probed on Apple M6 after NEON `pn10` (#502, November 24, 2026): raising
-/// this threshold from 11 to 16 speeds warm `BriefIdleManyMessages|12` (-43.0%)
-/// but regresses cold-cache `ManyMessages|12` (+225.3%, 3.25x) and
-/// `IdleManyMessages|12` (+74.1%). Keep 11 as the general default and direct
-/// interleaved scalar+batch callers to `TreeHasher::on_this_core()`.
-pub(crate) const ONE_BLOCK_PAD_MIN: usize = 11;
+/// Re-probed on Apple M6 & M4 Max after landing the compact `1.45 KiB` rolled
+/// NEON `x4` kernel (#786, December 26, 2026): extending `x4` to `n = 3..=15`
+/// (`ONE_BLOCK_PAD_MIN = 16`, Zooko-approved NEON-over-SME2 trade-off for #783)
+/// speeds `BriefIdleManyMessages|12` by `-32.4%` on M6 and `-36.7%` on M4 Max,
+/// and cold `ManyMessages|12` by `-18.9%` on M4 Max (`-3.2%`, `-14.8%` cycles
+/// on M6), eliminating SME2 contention on sub-16 batches and `pn10` on
+/// non-SME2 NEON CPUs at the cost of `+15.9%` M6 / `+6.6%` M4 on 5 ms
+/// deep-idle `IdleManyMessages|12` (tying official on M6).
+pub(crate) const ONE_BLOCK_PAD_MIN: usize = 16;
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(crate) const ONE_BLOCK_PAD_AFTER_GROUPS: usize = 5;
 
@@ -1285,7 +1288,7 @@ mod test {
 
     /// sme2_sized(len, count), exactly (BLAKE3 #219; a predicate every
     /// build computes, whose answer only an SME2 machine acts on): sixteen
-    /// messages or more; one-block messages from ONE_BLOCK_PAD_MIN (11);
+    /// messages or more (including one-block messages from ONE_BLOCK_PAD_MIN = 16);
     /// messages over a block up to a chunk from SME2_TAIL_MIN (10); 2 to 15
     /// chunks from sme2_chunked_min, on an SME2 build alone; and one message
     /// or more of SME2_SIZED_LEN (16 chunks) or longer.
@@ -1294,11 +1297,11 @@ mod test {
         assert!(!sme2_sized(0, BLOCK_LEN, 16) && !sme2_sized(0, BLOCK_LEN, 15), "empty messages replicate one digest and never take SME2");
         assert!(!sme2_sized(32, 32, 15) && sme2_sized(32, 32, 16), "packed 16/32-byte batches take SME2 only from 16");
         assert!(!sme2_sized(16, 16, 11) && sme2_sized(16, 16, 16));
-        assert!(sme2_sized(BLOCK_LEN, BLOCK_LEN, 11) && !sme2_sized(BLOCK_LEN, BLOCK_LEN, 10), "one-block messages from eleven");
-        assert!(sme2_sized(1, BLOCK_LEN, 11) && !sme2_sized(1, BLOCK_LEN, 10), "a byte is a one-block message");
+        assert!(sme2_sized(BLOCK_LEN, BLOCK_LEN, 16) && !sme2_sized(BLOCK_LEN, BLOCK_LEN, 15), "one-block messages from sixteen");
+        assert!(sme2_sized(1, BLOCK_LEN, 16) && !sme2_sized(1, BLOCK_LEN, 15), "a byte is a one-block message");
         assert!(sme2_sized(BLOCK_LEN + 1, 2 * BLOCK_LEN, 10) && !sme2_sized(BLOCK_LEN + 1, 2 * BLOCK_LEN, 9), "over a block, up to a chunk, from ten");
         assert!(sme2_sized(CHUNK_LEN, CHUNK_LEN, 10) && !sme2_sized(CHUNK_LEN, CHUNK_LEN, 9));
-        assert!(!sme2_sized(BLOCK_LEN, BLOCK_LEN, 10) && sme2_sized(BLOCK_LEN, BLOCK_LEN, 16), "a block at ten: neither rule; sixteen: the batch rule");
+        assert!(!sme2_sized(BLOCK_LEN, BLOCK_LEN, 11) && sme2_sized(BLOCK_LEN, BLOCK_LEN, 16), "sub-16 one-block batches stay on NEON x4; sixteen takes SME2");
         let two_chunks_min = if cfg!(target_arch = "aarch64") { sme2_chunked_min(2 * CHUNK_LEN) } else { 16 };
         assert!(sme2_sized(2 * CHUNK_LEN, 2 * CHUNK_LEN, two_chunks_min) && !sme2_sized(2 * CHUNK_LEN, 2 * CHUNK_LEN, two_chunks_min - 1));
         assert!(!sme2_sized(15 * CHUNK_LEN, 15 * CHUNK_LEN, 1) && !sme2_sized(CHUNK_LEN + 1, 2 * CHUNK_LEN, 1));

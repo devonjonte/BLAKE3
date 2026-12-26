@@ -868,42 +868,41 @@ fn hash_one_block_x4_pad3(messages: &[u8], key: &CVWords, flags_len: u32, output
     }
 }
 
-/// Hash `3..=8` contiguous 64-byte zero-padded one-block messages (`last_len`
+/// Hash `3..=15` contiguous 64-byte zero-padded one-block messages (`last_len`
 /// in `0..=64`, `counter = 0`) on AArch64 using the compact (~1.45 KiB) rolled
 /// 4-lane NEON kernel (`blake3_servil_neon_x4_one_block`), avoiding the
-/// 6.5–12.0 KiB unrolled `p3`/`p4`/`p5`/`p7`/`p8` cold L1I fetch (#780).
+/// 6.5–12.0 KiB unrolled `p3`..`pn10` cold L1I fetch and sub-16 SME2 wakeup
+/// (#780, #783).
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
 pub(crate) fn hash_one_block_x4_aarch64(messages: &[u8], last_len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]]) {
     let n = outputs.len();
-    assert!((3..=8).contains(&n), "x4 one-block count must be in 3..=8, got {n}");
+    assert!((3..=15).contains(&n), "x4 one-block count must be in 3..=15, got {n}");
     assert!(last_len <= crate::BLOCK_LEN, "one-block last_len must be <= 64, got {last_len}");
     assert!(messages.len() >= n * crate::BLOCK_LEN, "messages must hold {n} 64-byte blocks");
     let flags_len = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | ((last_len as u32) << 16);
-    match n {
-        3 => hash_one_block_x4_pad3(messages, key, flags_len, outputs),
-        4 => {
-            crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
-            // Sound: AArch64 NEON is mandatory; `messages` and `outputs` cover 4 contiguous lanes.
-            unsafe {
-                ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), 1, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
-            }
+    if n == 3 {
+        hash_one_block_x4_pad3(messages, key, flags_len, outputs);
+        return;
+    }
+    let groups = n / 4;
+    let rem = n % 4;
+    crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
+    // Sound: AArch64 NEON is mandatory; `messages` and `outputs` cover `groups * 4` contiguous lanes.
+    unsafe {
+        ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), groups as u64, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
+    }
+    match rem {
+        0 => {}
+        1 => {
+            let last = n - 1;
+            outputs[last] = *crate::hash_one_block_root(&messages[last * crate::BLOCK_LEN..][..last_len], key, flags).as_bytes();
         }
-        5 => {
-            crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
-            // Sound: AArch64 NEON is mandatory; `messages` and `outputs` cover 4 lanes at index 0.
-            unsafe {
-                ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), 1, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
-            }
-            outputs[4] = *crate::hash_one_block_root(&messages[4 * crate::BLOCK_LEN..][..last_len], key, flags).as_bytes();
-        }
-        6 | 7 => {
+        2 | 3 => {
             let tail = n - 4;
-            crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
-            // Sound: AArch64 NEON is mandatory; `n in 6..=7` guarantees both `[0..4]` and
-            // `[n-4..n]` are in-bounds 4-lane windows; overlapping lanes write identical bytes.
+            // Sound: AArch64 NEON is mandatory; `n >= 6` guarantees `[n-4..n]` is an in-bounds
+            // 4-lane window; overlapping lanes write identical bytes.
             unsafe {
-                ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), 1, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
                 ffi_neon::blake3_servil_neon_x4_one_block(
                     messages[tail * crate::BLOCK_LEN..].as_ptr(),
                     1,
@@ -913,14 +912,7 @@ pub(crate) fn hash_one_block_x4_aarch64(messages: &[u8], last_len: usize, key: &
                 );
             }
         }
-        8 => {
-            crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
-            // Sound: AArch64 NEON is mandatory; `messages` and `outputs` cover 2 groups of 4 lanes.
-            unsafe {
-                ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), 2, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
-            }
-        }
-        _ => unreachable!("asserted n in 3..=8"),
+        _ => unreachable!("n % 4 is in 0..=3"),
     }
 }
 
@@ -2059,11 +2051,11 @@ pub(crate) mod tests {
             }
         }
 
-        // 2. One-block `hash_one_block_x4_aarch64` across n=3..=8, last_len in 0..=64, modes, and guard pages.
+        // 2. One-block `hash_one_block_x4_aarch64` across n=3..=15, last_len in 0..=64, modes, and guard pages.
         let x4_ob = ffi_neon::blake3_servil_neon_x4_one_block as *const () as usize;
         for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil x4_one_block test")] {
             let (mk, mf) = mode.key_and_flags();
-            for count in 3usize..=8 {
+            for count in 3usize..=15 {
                 for last_len in [0usize, 1, 16, 31, 32, 48, 63, 64] {
                     for at_end in [false, true] {
                         let mut input = Guarded::new(count * crate::BLOCK_LEN, at_end);

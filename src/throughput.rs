@@ -872,10 +872,10 @@ impl TreeHasher {
     ///   any resulting core clock transitions) can cost more than hashing
     ///   the batch on NEON directly. On Apple M4/M6 this crossover sits
     ///   around ~135–155 one-block messages when calls alternate with
-    ///   scalar work (e.g. a 12-to-64-message batch interleaved with
+    ///   scalar work (e.g. a 16-to-64-message batch interleaved with
     ///   scalar hashes runs faster with `.on_this_core()`, while steady
-    ///   cold-cache batches from `ONE_BLOCK_PAD_MIN = 11` upward still
-    ///   benefit from SME2 by default).
+    ///   cold-cache batches from `ONE_BLOCK_PAD_MIN = 16` upward still
+    ///   benefit from SME2 by default, and sub-16 batches stay on NEON `x4`).
     ///
     /// On builds or CPUs that do not select SME2, this changes nothing.
     pub fn on_this_core(mut self) -> Self {

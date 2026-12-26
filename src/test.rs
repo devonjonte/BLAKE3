@@ -2140,13 +2140,13 @@ mod dispatch {
         }
     }
 
-    /// Batches, by message length and count: one-block messages on the
-    /// parent kernel of their count up to nine, two kernels at ten, SME2's
-    /// message kernel from ONE_BLOCK_PAD_MIN (11) and a whole group's
-    /// parents at sixteen; two-chunk messages on the plans up to six and
-    /// SME2 from seven (sme2_chunked_min); 256-byte messages on the parent
-    /// kernels up to nine and SME2 from ten (ONE_BLOCK_PAD_MIN's cousin,
-    /// SME2_TAIL_MIN).
+    /// Batches, by message length and count: one-block messages on `p2` at
+    /// two, compact NEON `x4` for `3..=15`, SME2's direct-load `packed64` at
+    /// sixteen (`ONE_BLOCK_PAD_MIN = 16`), and SME2's padded message kernel
+    /// past whole groups from `ONE_BLOCK_PAD_AFTER_GROUPS` (5); two-chunk
+    /// messages on the plans up to six and SME2 from seven (`sme2_chunked_min`);
+    /// 256-byte messages on the parent kernels up to nine and SME2 from ten
+    /// (`SME2_TAIL_MIN`).
     #[test]
     fn test_batch_dispatch() {
         if !crate::platform::sme2_detected() {
@@ -2162,17 +2162,19 @@ mod dispatch {
                 crate::throughput::hash_many(crate::Mode::Plain, &batch, &mut out);
             })
         };
-        assert_eq!(crate::many::ONE_BLOCK_PAD_MIN, 11);
+        assert_eq!(crate::many::ONE_BLOCK_PAD_MIN, 16);
         assert_eq!(crate::many::sme2_chunked_min(2 * CHUNK_LEN), 7);
         assert_eq!(crate::many::SME2_TAIL_MIN, 10);
-        let cases: [(usize, usize, &[&str]); 17] = [
+        let cases: [(usize, usize, &[&str]); 19] = [
             (64, 2, &["p2"]),
             (64, 3, &["x4_one_block"]),
             (64, 4, &["x4_one_block"]),
             (64, 8, &["x4_one_block"]),
-            (64, 9, &["p9"]),
-            (64, 10, &["p10"]),
-            (64, 11, &["hash16_messages"]),
+            (64, 9, &["b1", "x4_one_block"]),
+            (64, 10, &["x4_one_block"]),
+            (64, 11, &["x4_one_block"]),
+            (64, 12, &["x4_one_block"]),
+            (64, 15, &["x4_one_block"]),
             (64, 16, &["packed64"]),
             (64, 17, &["k1", "p1", "packed64"]),
             (64, 20, &["p4", "packed64"]),
