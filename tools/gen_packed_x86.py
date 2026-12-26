@@ -1560,9 +1560,11 @@ def emit_avx512_xof0(name, x32=False, range0=False):
         if x32:
             e(f"vmovdqa32 zmm{16 + zi}, zmm{zi}")
 
-    for r in range(7):
+    # Round 0 (Columns 1..3 hoisted; Column 0 + Diags once), then rolled Rounds 1..6
+    # (all 6 rounds have zero message words and are instruction-for-instruction identical).
+    def emit_avx512_xof0_round(r0):
         for quads, base in ((COLS, 0), (DIAGS, 8)):
-            active = quads[:1] if (r == 0 and base == 0) else quads
+            active = quads[:1] if (r0 and base == 0) else quads
             if not x32:
                 cols = [(f"zmm{ai}", f"zmm{bi}", f"zmm{ci}", f"zmm{di}") for (ai, bi, ci, di) in active]
                 for a, b, _, _ in cols:
@@ -1628,6 +1630,14 @@ def emit_avx512_xof0(name, x32=False, range0=False):
                 for (_, bA, _, _), (_, bB, _, _) in zip(colsA, colsB):
                     e(f"vprord {bA}, {bA}, 7")
                     e(f"vprord {bB}, {bB}, 7")
+
+    emit_avx512_xof0_round(True)
+    rnd_lbl = f".L_{name}_rnd"
+    e("mov eax, 6")
+    L.append(f"{rnd_lbl}:")
+    emit_avx512_xof0_round(False)
+    e("dec eax")
+    e(f"jnz {rnd_lbl}")
 
     def emit_store_xof16(base_z, sc0, sc1, sc2, sc3, out_off):
         for i in range(8):
@@ -1811,9 +1821,9 @@ def emit_avx2_xof0(name, range0=False):
         e(f"vmovdqa ymm12, ymmword ptr [rsp + {base_c + 96}]")
         e(f"vmovdqa ymmword ptr [rsp + {F_TD + 32 * d_idx}], ymm12")
 
-    for r in range(7):
+    def emit_avx2_xof0_round(r0):
         for quads, base in ((COLS, 0), (DIAGS, 8)):
-            active = quads[:1] if (r == 0 and base == 0) else quads
+            active = quads[:1] if (r0 and base == 0) else quads
             for (ai, bi, ci, di) in active:
                 a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
                 doff = F_TD + 32 * (di - 12)
@@ -1835,6 +1845,14 @@ def emit_avx2_xof0(name, range0=False):
                 e(f"vpsrld ymm15, {b}, 7")
                 e(f"vpslld {b}, {b}, 25")
                 e(f"vpor {b}, {b}, ymm15")
+
+    emit_avx2_xof0_round(True)
+    rnd_lbl = f".L_{name}_rnd"
+    e("mov eax, 6")
+    L.append(f"{rnd_lbl}:")
+    emit_avx2_xof0_round(False)
+    e("dec eax")
+    e(f"jnz {rnd_lbl}")
 
     if not range0:
         for i in range(4):
@@ -4183,30 +4201,34 @@ def emit_avx2_tweak_range0_p9(name):
         ye(f"vmovdqa ymm{r2}, ymmword ptr [rsp + {bc + 64}]")
         ye(f"vmovdqa ymm12, ymmword ptr [rsp + {bc + 96}]")
         ye(f"vmovdqa ymmword ptr [rsp + {F_TD + 32 * d_idx}], ymm12")
-    for r in range(7):
+    def emit_p9_ymm_round(dst, r0):
         for quads, base in ((COLS, 0), (DIAGS, 8)):
-            active = quads[:1] if (r == 0 and base == 0) else quads
+            active = quads[:1] if (r0 and base == 0) else quads
             for ai, bi, ci, di in active:
                 a, b, c = f"ymm{ai}", f"ymm{bi}", f"ymm{ci}"
                 doff = F_TD + 32 * (di - 12)
-                ye(f"vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
-                ye(f"vpaddd {a}, {a}, {b}")
-                ye(f"vpxor ymm12, ymm12, {a}")
-                ye("vpshufb ymm12, ymm12, ymm13")
-                ye(f"vpaddd {c}, {c}, ymm12")
-                ye(f"vpxor {b}, {b}, {c}")
-                ye(f"vpsrld ymm15, {b}, 12")
-                ye(f"vpslld {b}, {b}, 20")
-                ye(f"vpor {b}, {b}, ymm15")
-                ye(f"vpaddd {a}, {a}, {b}")
-                ye(f"vpxor ymm12, ymm12, {a}")
-                ye("vpshufb ymm12, ymm12, ymm14")
-                ye(f"vpaddd {c}, {c}, ymm12")
-                ye(f"vmovdqa ymmword ptr [rsp + {doff}], ymm12")
-                ye(f"vpxor {b}, {b}, {c}")
-                ye(f"vpsrld ymm15, {b}, 7")
-                ye(f"vpslld {b}, {b}, 25")
-                ye(f"vpor {b}, {b}, ymm15")
+                dst.append(f"    vmovdqa ymm12, ymmword ptr [rsp + {doff}]")
+                dst.append(f"    vpaddd {a}, {a}, {b}")
+                dst.append(f"    vpxor ymm12, ymm12, {a}")
+                dst.append("    vpshufb ymm12, ymm12, ymm13")
+                dst.append(f"    vpaddd {c}, {c}, ymm12")
+                dst.append(f"    vpxor {b}, {b}, {c}")
+                dst.append(f"    vpsrld ymm15, {b}, 12")
+                dst.append(f"    vpslld {b}, {b}, 20")
+                dst.append(f"    vpor {b}, {b}, ymm15")
+                dst.append(f"    vpaddd {a}, {a}, {b}")
+                dst.append(f"    vpxor ymm12, ymm12, {a}")
+                dst.append("    vpshufb ymm12, ymm12, ymm14")
+                dst.append(f"    vpaddd {c}, {c}, ymm12")
+                dst.append(f"    vmovdqa ymmword ptr [rsp + {doff}], ymm12")
+                dst.append(f"    vpxor {b}, {b}, {c}")
+                dst.append(f"    vpsrld ymm15, {b}, 7")
+                dst.append(f"    vpslld {b}, {b}, 25")
+                dst.append(f"    vpor {b}, {b}, ymm15")
+
+    emit_p9_ymm_round(ymm_stream, True)
+    ymm_rnd = []
+    emit_p9_ymm_round(ymm_rnd, False)
 
     S = ["eax", "ebx", "ecx", "edx", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d"]
     DT = "r14d"
@@ -4224,36 +4246,47 @@ def emit_avx2_tweak_range0_p9(name):
         se(f"mov {S[r2]}, dword ptr [rsp + {bc + 64}]")
         se(f"mov {DT}, dword ptr [rsp + {bc + 96}]")
         se(f"mov dword ptr [rsp + {F_SCD + 4 * d_idx}], {DT}")
-    for r in range(7):
+
+    def emit_p9_sc_round(dst, r0):
         for quads, base in ((COLS, 0), (DIAGS, 8)):
-            active = quads[:1] if (r == 0 and base == 0) else quads
+            active = quads[:1] if (r0 and base == 0) else quads
             for ai, bi, ci, di in active:
                 a, b, c = S[ai], S[bi], S[ci]
                 doff = F_SCD + 4 * (di - 12)
-                se(f"mov {DT}, dword ptr [rsp + {doff}]")
-                se(f"add {a}, {b}")
-                se(f"xor {DT}, {a}")
-                se(f"ror {DT}, 16")
-                se(f"add {c}, {DT}")
-                se(f"xor {b}, {c}")
-                se(f"ror {b}, 12")
-                se(f"add {a}, {b}")
-                se(f"xor {DT}, {a}")
-                se(f"ror {DT}, 8")
-                se(f"add {c}, {DT}")
-                se(f"mov dword ptr [rsp + {doff}], {DT}")
-                se(f"xor {b}, {c}")
-                se(f"ror {b}, 7")
-    for i in range(4):
-        se(f"xor {S[i]}, {S[8 + i]}")
-        se(f"mov dword ptr [rsp + {F_SC + 4 * i}], {S[i]}")
-    for i in range(4):
-        se(f"xor {S[4 + i]}, dword ptr [rsp + {F_SCD + 4 * i}]")
-        se(f"mov dword ptr [rsp + {F_SC + 16 + 4 * i}], {S[4 + i]}")
+                dst.append(f"    mov {DT}, dword ptr [rsp + {doff}]")
+                dst.append(f"    add {a}, {b}")
+                dst.append(f"    xor {DT}, {a}")
+                dst.append(f"    ror {DT}, 16")
+                dst.append(f"    add {c}, {DT}")
+                dst.append(f"    xor {b}, {c}")
+                dst.append(f"    ror {b}, 12")
+                dst.append(f"    add {a}, {b}")
+                dst.append(f"    xor {DT}, {a}")
+                dst.append(f"    ror {DT}, 8")
+                dst.append(f"    add {c}, {DT}")
+                dst.append(f"    mov dword ptr [rsp + {doff}], {DT}")
+                dst.append(f"    xor {b}, {c}")
+                dst.append(f"    ror {b}, 7")
+
+    emit_p9_sc_round(sc_stream, True)
+    sc_rnd = []
+    emit_p9_sc_round(sc_rnd, False)
 
     L.append(".p2align 5")
     L.append(f"{g_lbl}:")
     L.extend(_interleave(ymm_stream, sc_stream))
+    rnd_lbl = f".L_{name}_rnd"
+    e("mov r15d, 6")
+    L.append(f"{rnd_lbl}:")
+    L.extend(_interleave(ymm_rnd, sc_rnd))
+    e("dec r15d")
+    e(f"jnz {rnd_lbl}")
+    for i in range(4):
+        e(f"xor {S[i]}, {S[8 + i]}")
+        e(f"mov dword ptr [rsp + {F_SC + 4 * i}], {S[i]}")
+    for i in range(4):
+        e(f"xor {S[4 + i]}, dword ptr [rsp + {F_SCD + 4 * i}]")
+        e(f"mov dword ptr [rsp + {F_SC + 16 + 4 * i}], {S[4 + i]}")
 
     t16_lbl = f".L_{name}_t16"
     nxt_lbl = f".L_{name}_next"

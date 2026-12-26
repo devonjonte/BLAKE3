@@ -29,6 +29,20 @@ class TestGenPackedX86(unittest.TestCase):
             self.assertIn("cmp byte ptr [r10], 0xff", asm, f"{name} should use a rolled 7-round loop")
             self.assertLess(len(asm.splitlines()), 450, f"{name} should stay compact (<450 lines)")
 
+    def test_zero_message_xof0_and_range0_use_rolled_6_round_loops(self):
+        for fn, name, counter, limit in (
+            (lambda: gen.emit_avx512_xof0("blake3_servil_avx512_xof0", x32=False, range0=False), "avx512_xof0", "mov eax, 6", 450),
+            (lambda: gen.emit_avx512_xof0("blake3_servil_avx512_xof0_x32", x32=True, range0=False), "avx512_xof0_x32", "mov eax, 6", 800),
+            (lambda: gen.emit_avx512_xof0("blake3_servil_avx512_tweak_range0", x32=False, range0=True), "avx512_tweak_range0", "mov eax, 6", 420),
+            (lambda: gen.emit_avx512_xof0("blake3_servil_avx512_tweak_range0_x32", x32=True, range0=True), "avx512_tweak_range0_x32", "mov eax, 6", 700),
+            (lambda: gen.emit_avx2_xof0("blake3_servil_avx2_xof0", range0=False), "avx2_xof0", "mov eax, 6", 600),
+            (lambda: gen.emit_avx2_xof0("blake3_servil_avx2_tweak_range0", range0=True), "avx2_tweak_range0", "mov eax, 6", 550),
+            (lambda: gen.emit_avx2_tweak_range0_p9("blake3_servil_avx2_tweak_range0_p9"), "avx2_tweak_range0_p9", "mov r15d, 6", 750),
+        ):
+            asm = fn()
+            self.assertIn(counter, asm, f"{name} should use a rolled 6-round loop for rounds 1..6")
+            self.assertLess(len(asm.splitlines()), limit, f"{name} should stay compact (<{limit} lines)")
+
     def test_checked_in_asm_matches_generator(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
