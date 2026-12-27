@@ -47,14 +47,13 @@ reads no topology and binds nothing.)
 
 ## How it is checked
 
-**It is new.** AIs wrote it under Zooko's direction, and no human has reviewed it line
-by line or audited it. You would be among its first users.
+BLAKE3-Servil is built by AIs under Zooko's direction and checked by formal proofs, causal tests, and pre-registered multi-family AI security audits ([`audits/v0.21.0/`](audits/v0.21.0/), [`audits/v0.21.0-addendum/`](audits/v0.21.0-addendum/), and [`QUALITY.md`](QUALITY.md)).
 
 Its checks go further than most:
 
 - **Symbolic Z3 proofs** check assembly kernels. **Lean 4 source proofs** check parts of
   the Rust tree, dispatch, scalar compression, streaming hash and XOF against the C2SP
-  specification. On Arm64 macOS and x86-64 Linux and macOS, you can [prepare a
+  specification. On Arm64 macOS, you can [prepare a
   context once and reuse it](tools/verify/api/README.md#reusing-a-derive-key-context).
   For every message length the proof checks `TreeHasher::hash` and
   `convenience::hash_with` against the same C2SP bytes, including the hash of

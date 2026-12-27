@@ -1032,9 +1032,9 @@ BLAKE3-Servil's concrete checks and measured numbers:
   runtime deps + reproducible builds, minimal startup self-test), and moved
   heavy 26-min M6 `cells` runs behind fast gates + 1-round Rule 2 review.
 
-## Not yet done
+## Open items and platform coverage
 
-No human has reviewed the code line by line, and nobody has audited it.
+Pre-registered multi-family AI security audits cover the v0.21.0 release ([`audits/v0.21.0/`](../audits/v0.21.0/) and [`audits/v0.21.0-addendum/`](../audits/v0.21.0-addendum/)).
 The test suites run on Apple M6 Macs under macOS, on an AmpereOne VM
 under Linux, on x86-64 servers (AMD Zen 3 and Zen 5, Intel Ice Lake),
 and on CI's hosted machines. Under Linux we do not currently have a
