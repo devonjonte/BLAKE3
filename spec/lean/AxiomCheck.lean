@@ -1,0 +1,29 @@
+import Theorems
+
+/-! Strict axiom audit for `Blake3ServilCore` and `Theorems`. -/
+
+#print axioms Blake3ServilCore.deriveKey_eq_deriveKeyWith_contextKey
+#print axioms Blake3ServilCore.hash_deriveKey_eq_deriveKeyWith
+#print axioms Blake3ServilCore.compressAt_deriveKey_eq_deriveKeyWith
+#print axioms Blake3ServilCore.compressor_onThisCore_compressAt
+#print axioms Blake3ServilCore.compressor_onThisCore_compressAtTrunc16
+#print axioms Blake3ServilCore.compressor_onThisCore_compressManyAt
+#print axioms Blake3ServilCore.compressor_onThisCore_compressChains16
+#print axioms Blake3ServilCore.compressor_onThisCore_compressMerklePath
+#print axioms Blake3ServilCore.treeHasher_onThisCore_hash
+#print axioms Blake3ServilCore.treeHasher_onThisCore_hashSlices
+#print axioms Blake3ServilCore.treeHasher_onThisCore_hashMany
+#print axioms Blake3ServilCore.hasher_onThisCore_finalize
+#print axioms Blake3ServilCore.compressAt_size
+#print axioms Blake3ServilCore.compressAtTrunc16_size
+#print axioms Blake3ServilCore.compressAtTrunc16_eq_extract16
+#print axioms Blake3ServilCore.compressAt_eq_xof_for_counter_lt_2_58
+#print axioms Blake3ServilCore.compressChain16_zero
+#print axioms Blake3ServilCore.compressChain16_add
+#print axioms Blake3ServilCore.compressMerklePath_nil
+#print axioms Blake3ServilCore.hashSlices_singleton
+#print axioms Blake3ServilCore.hashSlices_append
+#print axioms Blake3ServilCore.hasher_updateList_finalize_eq_treeHash
+#print axioms Blake3ServilCore.outputReader_fill_position
+#print axioms Blake3ServilCore.outputReader_seek_read_consistent
+#print axioms Blake3ServilCore.spec_satisfies_contract
