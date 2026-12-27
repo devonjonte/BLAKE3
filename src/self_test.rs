@@ -405,47 +405,114 @@ pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
     use core::ffi::c_void;
     const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
     const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
+    const FILE_TYPE_CHAR: u32 = 2;
+    const FILE_TYPE_PIPE: u32 = 3;
+    const FILE_MODE_INFORMATION: u32 = 16;
+    const FILE_PIPE_LOCAL_INFORMATION: u32 = 24;
+    const FILE_SYNCHRONOUS_IO_ALERT: u32 = 0x0000_0010;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+    const FILE_PIPE_CONNECTED_STATE: u32 = 3;
     // STATUS_STACK_BUFFER_OVERRUN: hard process termination with the Windows
     // fail-fast-style exit code (uncatchable by Rust unwind/SEH handlers).
     const EXIT_FAIL_FAST: u32 = 0xC000_0409;
+    #[repr(C)]
+    struct IoStatusBlock {
+        status_or_pointer: usize,
+        information: usize,
+    }
+    #[repr(C)]
+    struct FilePipeLocalInformation {
+        named_pipe_type: u32,
+        named_pipe_configuration: u32,
+        maximum_instances: u32,
+        current_instances: u32,
+        inbound_quota: u32,
+        read_data_available: u32,
+        outbound_quota: u32,
+        write_quota_available: u32,
+        named_pipe_state: u32,
+        named_pipe_end: u32,
+    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn GetFileType(h_file: *mut c_void) -> u32;
+        fn WriteConsoleA(
+            h_console_output: *mut c_void,
+            lp_buffer: *const c_void,
+            n_number_of_chars_to_write: u32,
+            lp_number_of_chars_written: *mut u32,
+            lp_reserved: *mut c_void,
+        ) -> i32;
         fn WriteFile(h_file: *mut c_void, lp_buffer: *const c_void, n_bytes: u32, lp_written: *mut u32, lp_overlapped: *mut c_void) -> i32;
-        fn CreateThread(
-            lp_thread_attributes: *mut c_void,
-            dw_stack_size: usize,
-            lp_start_address: unsafe extern "system" fn(*mut c_void) -> u32,
-            lp_parameter: *mut c_void,
-            dw_creation_flags: u32,
-            lp_thread_id: *mut u32,
-        ) -> *mut c_void;
-        fn Sleep(dw_milliseconds: u32);
         fn GetCurrentProcess() -> *mut c_void;
         fn TerminateProcess(h_process: *mut c_void, u_exit_code: u32) -> i32;
     }
-    /// Bounded 1-second fail-stop watchdog (Windows equivalent of Unix `alarm(1)`):
-    /// ensures a stalled or full `STD_ERROR_HANDLE` pipe can never block termination.
-    unsafe extern "system" fn fail_stop_watchdog(_: *mut c_void) -> u32 {
-        // Sound: sleeps 1 second then unconditionally terminates the current process.
-        unsafe {
-            Sleep(1000);
-            let _ = TerminateProcess(GetCurrentProcess(), EXIT_FAIL_FAST);
-        }
-        0
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationFile(
+            file_handle: *mut c_void,
+            io_status_block: *mut IoStatusBlock,
+            file_information: *mut c_void,
+            length: u32,
+            file_information_class: u32,
+        ) -> i32;
     }
     let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
     let mut written: u32 = 0;
-    // Sound: `bytes` is a valid readable slice of at least `len` bytes, `written`
-    // is live writable stack storage, `fail_stop_watchdog` bounds any blocking
-    // `WriteFile` to 1 second (skipping `WriteFile` if watchdog creation fails),
-    // and `TerminateProcess` terminates this process.
+    // Read-only `NtQueryInformationFile` mutates no shared kernel handle state
+    // and spawns zero threads (preserving the crate's zero-thread contract and
+    // avoiding Windows loader-lock deadlocks). Console output uses
+    // `WriteConsoleA` (rejects serial ports and `NUL` immediately without
+    // blocking or taking an `OVERLAPPED` pointer); pipe output runs `WriteFile`
+    // only after verifying synchronous non-overlapped mode, connected state,
+    // and `write_quota_available >= len` (skipping sockets, overlapped handles,
+    // SMB/disk files, and full/nearly-full pipes), then calls `TerminateProcess`.
+    // Sound: all out-pointers target live stack variables of exact Win32/NT ABI
+    // sizes and `bytes` holds at least `len` readable bytes.
     unsafe {
         let h = GetStdHandle(STD_ERROR_HANDLE);
         if !h.is_null() && h != INVALID_HANDLE_VALUE {
-            let wd = CreateThread(core::ptr::null_mut(), 0, fail_stop_watchdog, core::ptr::null_mut(), 0, core::ptr::null_mut());
-            if !wd.is_null() {
-                let _ = WriteFile(h, bytes.as_ptr().cast(), len, &raw mut written, core::ptr::null_mut());
+            match GetFileType(h) {
+                FILE_TYPE_CHAR => {
+                    let _ = WriteConsoleA(h, bytes.as_ptr().cast(), len, &raw mut written, core::ptr::null_mut());
+                }
+                FILE_TYPE_PIPE => {
+                    let mut iosb = IoStatusBlock { status_or_pointer: 0, information: 0 };
+                    let mut file_mode: u32 = 0;
+                    let mode_status = NtQueryInformationFile(
+                        h,
+                        &raw mut iosb,
+                        (&raw mut file_mode).cast::<c_void>(),
+                        core::mem::size_of::<u32>() as u32,
+                        FILE_MODE_INFORMATION,
+                    );
+                    if mode_status == 0 && (file_mode & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT)) != 0 {
+                        let mut pipe_info = FilePipeLocalInformation {
+                            named_pipe_type: 0,
+                            named_pipe_configuration: 0,
+                            maximum_instances: 0,
+                            current_instances: 0,
+                            inbound_quota: 0,
+                            read_data_available: 0,
+                            outbound_quota: 0,
+                            write_quota_available: 0,
+                            named_pipe_state: 0,
+                            named_pipe_end: 0,
+                        };
+                        let pipe_status = NtQueryInformationFile(
+                            h,
+                            &raw mut iosb,
+                            (&raw mut pipe_info).cast::<c_void>(),
+                            core::mem::size_of::<FilePipeLocalInformation>() as u32,
+                            FILE_PIPE_LOCAL_INFORMATION,
+                        );
+                        if pipe_status == 0 && pipe_info.named_pipe_state == FILE_PIPE_CONNECTED_STATE && pipe_info.write_quota_available >= len {
+                            let _ = WriteFile(h, bytes.as_ptr().cast(), len, &raw mut written, core::ptr::null_mut());
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         let _ = TerminateProcess(GetCurrentProcess(), EXIT_FAIL_FAST);
@@ -1201,6 +1268,156 @@ mod windows_stops {
             .expect("spawn child");
         assert_eq!(out.status.code(), Some(0xC000_0409u32 as i32), "expected Windows fail-fast exit code: {:?}", out.status);
         assert!(start.elapsed() < std::time::Duration::from_secs(10), "fail-stop hung on full stderr pipe: {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn test_windows_fail_stop_preserves_shared_pipe_mode_and_skips_overlapped_pipe() {
+        use core::ffi::c_void;
+        use std::os::windows::io::FromRawHandle;
+        const CHILD: &str = "BLAKE3_WIN_STOP_PIPE_STATE_CHILD";
+        const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+        const PIPE_NOWAIT: u32 = 0x0000_0001;
+        const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
+        const PIPE_ACCESS_OUTBOUND: u32 = 0x0000_0002;
+        const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+        const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const OPEN_EXISTING: u32 = 3;
+        const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+            fn CreatePipe(h_read: *mut *mut c_void, h_write: *mut *mut c_void, lp_sec: *mut c_void, n_size: u32) -> i32;
+            fn DuplicateHandle(
+                h_source_process: *mut c_void,
+                h_source_handle: *mut c_void,
+                h_target_process: *mut c_void,
+                lp_target_handle: *mut *mut c_void,
+                dw_desired_access: u32,
+                b_inherit_handle: i32,
+                dw_options: u32,
+            ) -> i32;
+            fn GetNamedPipeHandleStateW(
+                h_named_pipe: *mut c_void,
+                lp_state: *mut u32,
+                lp_cur_instances: *mut u32,
+                lp_max_collection_count: *mut u32,
+                lp_collect_data_timeout: *mut u32,
+                lp_user_name: *mut u16,
+                n_max_user_name_size: u32,
+            ) -> i32;
+            fn CreateNamedPipeA(
+                lp_name: *const u8,
+                dw_open_mode: u32,
+                dw_pipe_mode: u32,
+                n_max_instances: u32,
+                n_out_buffer_size: u32,
+                n_in_buffer_size: u32,
+                n_default_time_out: u32,
+                lp_security_attributes: *mut c_void,
+            ) -> *mut c_void;
+            fn CreateFileA(
+                lp_file_name: *const u8,
+                dw_desired_access: u32,
+                dw_share_mode: u32,
+                lp_security_attributes: *mut c_void,
+                dw_creation_disposition: u32,
+                dw_flags_and_attributes: u32,
+                h_template_file: *mut c_void,
+            ) -> *mut c_void;
+            fn SetStdHandle(n_std_handle: u32, h_handle: *mut c_void) -> i32;
+            fn CloseHandle(h_object: *mut c_void) -> i32;
+        }
+        if let Ok(mode) = std::env::var(CHILD) {
+            if mode == "overlapped" {
+                let name = format!("\\\\.\\pipe\\blake3-servil-overlapped-{}\0", std::process::id());
+                // Sound: NUL-terminated pipe name and valid Win32 creation flags for an overlapped test pipe.
+                let server = unsafe {
+                    CreateNamedPipeA(name.as_ptr(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE, 1, 4096, 4096, 0, core::ptr::null_mut())
+                };
+                assert_ne!(server, INVALID_HANDLE_VALUE, "CreateNamedPipeA");
+                // Sound: NUL-terminated pipe name; connects client end so pipe state is CONNECTED.
+                let client = unsafe { CreateFileA(name.as_ptr(), GENERIC_READ, 0, core::ptr::null_mut(), OPEN_EXISTING, 0, core::ptr::null_mut()) };
+                assert_ne!(client, INVALID_HANDLE_VALUE, "CreateFileA");
+                // Sound: redirects child stderr to the overlapped pipe handle before fail-stop.
+                assert_ne!(unsafe { SetStdHandle(STD_ERROR_HANDLE, server) }, 0, "SetStdHandle");
+            }
+            PLANTED_WRONG_CASE.store(0, core::sync::atomic::Ordering::Relaxed);
+            run();
+            std::process::exit(0);
+        }
+
+        // 1. Duplicate `h_write` so the parent keeps a handle to the exact same write endpoint
+        //    inherited by the child, then verify fail-stop does NOT flip `PIPE_NOWAIT` on it.
+        let mut h_read: *mut c_void = core::ptr::null_mut();
+        let mut h_write: *mut c_void = core::ptr::null_mut();
+        // Sound: valid out-pointers for creating an anonymous test pipe of 4096 bytes.
+        assert_ne!(unsafe { CreatePipe(&raw mut h_read, &raw mut h_write, core::ptr::null_mut(), 4096) }, 0, "CreatePipe");
+        let mut h_write_child: *mut c_void = core::ptr::null_mut();
+        // Sound: duplicates `h_write` into an inheritable handle on the same kernel write endpoint.
+        assert_ne!(
+            unsafe {
+                let proc = GetCurrentProcess();
+                DuplicateHandle(proc, h_write, proc, &raw mut h_write_child, 0, 1, DUPLICATE_SAME_ACCESS)
+            },
+            0,
+            "DuplicateHandle"
+        );
+        // Sound: `h_write_child` is a valid owned OS pipe write handle transferred to `Stdio`.
+        let child_stderr = unsafe { std::process::Stdio::from_raw_handle(h_write_child) };
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "self_test::windows_stops::test_windows_fail_stop_preserves_shared_pipe_mode_and_skips_overlapped_pipe",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD, "shared")
+            .stdout(std::process::Stdio::null())
+            .stderr(child_stderr)
+            .status()
+            .expect("spawn shared-pipe child");
+        assert_eq!(status.code(), Some(0xC000_0409u32 as i32), "expected fail-fast code: {status:?}");
+        let mut state_after: u32 = 0;
+        // Sound: `h_write` is a live write-endpoint handle and `state_after` is writable stack storage.
+        assert_ne!(
+            unsafe {
+                GetNamedPipeHandleStateW(
+                    h_write,
+                    &raw mut state_after,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    0,
+                )
+            },
+            0,
+            "GetNamedPipeHandleStateW after"
+        );
+        assert_eq!(state_after & PIPE_NOWAIT, 0, "fail-stop must not mutate shared write-endpoint PIPE_NOWAIT state");
+        // Sound: closes owned test pipe handles.
+        unsafe {
+            let _ = CloseHandle(h_write);
+            let _ = CloseHandle(h_read);
+        }
+
+        // 2. Verify an overlapped stderr pipe is skipped cleanly without passing null OVERLAPPED to WriteFile.
+        let ov = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "self_test::windows_stops::test_windows_fail_stop_preserves_shared_pipe_mode_and_skips_overlapped_pipe",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD, "overlapped")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn overlapped child");
+        assert_eq!(ov.code(), Some(0xC000_0409u32 as i32), "overlapped stderr fail-stop exit code: {ov:?}");
     }
 }
 
