@@ -1468,6 +1468,7 @@ mod detected_test {
     #[test]
     fn test_compress_x86_scalar_le32_state_matches_official() {
         let key: crate::CVWords = [0x1111_2222, 0x3333_4444, 0x5555_6666, 0x7777_8888, 0x9999_aaaa, 0xbbbb_cccc, 0xdddd_eeee, 0xffff_0001];
+        let mut golden = crate::test::Golden::new("compress_x86_scalar_le32_state");
         for block_len in [0u8, 1, 15, 16, 31, 32] {
             let mut block = [0u8; crate::BLOCK_LEN];
             for (i, b) in block[..usize::from(block_len)].iter_mut().enumerate() {
@@ -1490,11 +1491,11 @@ mod detected_test {
                     for i in 0..8 {
                         got[4 * i..4 * i + 4].copy_from_slice(&(s[i] ^ s[i + 8]).to_le_bytes());
                     }
-                    let want = crate::test_support::official::compress_xof(&key, &block, block_len, counter, flags);
-                    assert_eq!(got, want[..32], "len={block_len} ctr={counter:#x} flags={flags:#x}");
+                    golden.add(&got);
                 }
             }
         }
+        golden.check(0x4038dd4066858122);
     }
 
     /// `Platform::from_code` round-trips every discriminant valid on this

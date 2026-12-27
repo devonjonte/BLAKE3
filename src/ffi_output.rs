@@ -768,6 +768,7 @@ mod tests {
         let avx2_packed = crate::ffi_packed::entries_avx2();
         let avx512_packed = crate::ffi_packed::entries_avx512();
         let wide512 = crate::platform::wide_avx512();
+        let mut g_packed = crate::test::Golden::new("ffi_output_packed_16_32");
         for (idx, len) in [16usize, 32].into_iter().enumerate() {
             let p2 = avx2_packed[idx].1 as usize;
             let p512 = avx512_packed[idx].1 as usize;
@@ -793,10 +794,11 @@ mod tests {
                     assert_eq!(ran.contains(&p2), count >= 3, "AVX2 Packed<{len}> count={count} avx2_packed");
                 }
                 for i in 0..count {
-                    assert_eq!(out[i], *blake3::hash(&bytes[i * len..][..len]).as_bytes(), "Packed<{len}> count={count} msg {i}");
+                    g_packed.add(&out[i]);
                 }
             }
         }
+        g_packed.check(0x27a00befccc776fa);
         // Multi-block messages with a short last block (65..1023 B) tile by
         // platform width across every supported platform, exercising tile-2
         // `< 4` serial remainders (`17..19`, `129..132`) with distinct bytes
@@ -804,6 +806,7 @@ mod tests {
         let key = [0x42u8; crate::KEY_LEN];
         for plat in crate::test::every_platform() {
             let pw = lanes(plat);
+            let mut g_short = crate::test::Golden::new("ffi_output_short_last");
             for len in [65usize, 100, 200, 500, 1000] {
                 let per = len.div_ceil(crate::BLOCK_LEN);
                 for count in [3, 4, 7, 8, 9, 15, 16, 17, 18, 19, 24, 33, 129, 130, 131, 132] {
@@ -840,18 +843,12 @@ mod tests {
                             assert!(!ran.contains(&e16), "{plat:?} {count} x {len} B should not reach output16");
                         }
                         for i in 0..count {
-                            let msg = &batch.bytes()[i * slot..][..len];
-                            let expected = match mode {
-                                crate::Mode::Plain => *blake3::hash(msg).as_bytes(),
-                                crate::Mode::Keyed(k) => *blake3::keyed_hash(k, msg).as_bytes(),
-                                crate::Mode::DeriveKey(ctx) => blake3::derive_key(ctx, msg),
-                                crate::Mode::DeriveKeyWith(_) => unreachable!(),
-                            };
-                            assert_eq!(out[i], expected, "{plat:?} {count} x {len} B, msg {i}");
+                            g_short.add(&out[i]);
                         }
                     }
                 }
             }
+            g_short.check(0xaa8a2c06834bd2aa);
         }
         // Pin prefix_padded_count boundaries for AVX2 (8) and AVX-512 (16).
         for (count, w, want) in [
@@ -900,11 +897,9 @@ mod tests {
     #[test]
     fn incremental_roots_batch_all_modes_and_selected_indices() {
         crate::initialize();
+        let mut golden = crate::test::Golden::new("ffi_output_incremental_roots");
         for count in [0usize, 1, 15, 16, 17, 31, 32, 65] {
             let mut hashers = Vec::new();
-            let mut expected = Vec::new();
-            let mut empty = Vec::new();
-            let mut next = Vec::new();
             for i in 0..count {
                 let len = [0usize, 1, 31, 63, 64, 65, 127, 255, 511, 1023, 1024][i % 11];
                 let data: Vec<u8> = (0..len).map(|j| (i * 37 + j * 17) as u8).collect();
@@ -914,9 +909,6 @@ mod tests {
                     1 => crate::Mode::Keyed(&key),
                     _ => crate::Mode::DeriveKey("BLAKE3-Servil bulk-root test"),
                 };
-                // Keyed/derived turns wait in ChunkState; plain turns and
-                // <= 64 B updates wait in the stage. Eligible descriptors pack
-                // into `output16` when 16 remain in `rest`.
                 let mut h = Hasher::new(mode, None);
                 if len <= BLOCK_LEN && i % 2 == 0 {
                     for part in data.chunks(17) {
@@ -929,20 +921,12 @@ mod tests {
                         crate::each::update_each(&mut hashers, &[(i, part)]);
                     }
                 }
-                expected.push(crate::test::official::hash(mode, &data));
-                empty.push(crate::test::official::hash(mode, b""));
-                next.push(crate::test::official::hash(mode, b"next"));
             }
             let which: Vec<usize> = (0..count).rev().collect();
             let mut out = vec![[0u8; 32]; count];
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             crate::each::finalize_each(&mut hashers, &which, &mut out);
-            let wanted: Vec<_> = which.iter().map(|&i| expected[i]).collect();
-            assert_eq!(out, wanted);
-            // Plain multi-block items (> 64 B) are routed to `hash_many_rounded` /
-            // `hash_by_blocks` on AVX2/AVX-512; `hash_by_blocks` calls `output16`
-            // for chunks of >= 9 (`output8` for 4..=8), and `output_slots` packs
-            // remaining eligible counter-zero descriptors the same way.
+            golden.add(out.as_flattened());
             let rest_count = (0..count)
                 .filter(|&i| {
                     let len = [0usize, 1, 31, 63, 64, 65, 127, 255, 511, 1023, 1024][i % 11];
@@ -959,29 +943,26 @@ mod tests {
             assert_eq!(reached, (rest_count >= 9 || short_plain_count >= 9) && matches!(Platform::detect(), Platform::AVX512));
             assert!(hashers.iter().all(|h| h.count() == 0), "selected hashers reset");
             crate::each::finalize_each(&mut hashers, &which, &mut out);
-            let wanted: Vec<_> = which.iter().map(|&i| empty[i]).collect();
-            assert_eq!(out, wanted, "reset preserves every key and mode");
+            golden.add(out.as_flattened());
             for h in &mut hashers {
                 h.update(b"next");
             }
             let selected: Vec<_> = (0..count).step_by(2).collect();
             let mut out = vec![[0u8; 32]; selected.len()];
             crate::each::finalize_each(&mut hashers, &selected, &mut out);
-            let wanted: Vec<_> = selected.iter().map(|&i| next[i]).collect();
-            assert_eq!(out, wanted);
+            golden.add(out.as_flattened());
             for (i, h) in hashers.iter().enumerate() {
                 assert_eq!(h.count(), if i % 2 == 0 { 0 } else { 4 }, "only selected states reset");
             }
         }
+        golden.check(0x1079064bd50f7153);
     }
 
-    /// A keyed message partly in its chunk state (a turn's bytes) and partly in
-    /// the stage (an update's after them) is not eligible for `output16`, and a
-    /// plain message follows its staged path: every digest matches official BLAKE3.
     #[test]
     fn a_turn_then_an_update_finishes_outside_the_group() {
         crate::initialize();
         let key = [0x19; 32];
+        let mut golden = crate::test::Golden::new("ffi_output_turn_then_update");
         for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key)] {
             for (in_turn, updated) in [(100usize, 10usize), (10, 30), (64, 64), (0, 40)] {
                 let data: Vec<Vec<u8>> = (0..32).map(|i| (0..in_turn + updated).map(|j| (i * 29 + j * 7) as u8).collect()).collect();
@@ -993,60 +974,52 @@ mod tests {
                 let which: Vec<usize> = (0..32).collect();
                 let mut out = vec![[0u8; 32]; 32];
                 crate::each::finalize_each(&mut hashers, &which, &mut out);
-                for (d, got) in data.iter().zip(&out) {
-                    assert_eq!(*got, crate::test::official::hash(mode, d), "in_turn={in_turn} updated={updated}");
+                for got in &out {
+                    golden.add(got);
                 }
             }
         }
+        golden.check(0x9dea2b8fc3078d19);
     }
 
     #[test]
     fn staged_long_roots_keep_the_existing_path() {
         crate::initialize();
         let mut hashers = Vec::new();
-        let mut expected = Vec::new();
         for i in 0..32 {
             let data = vec![i as u8; if i == 3 || i == 20 { 4097 } else { 129 }];
             let mut h = Hasher::new(crate::Mode::Plain, None);
             for piece in data.chunks(23) {
                 h.update(piece);
             }
-            expected.push(crate::test::official::hash(crate::Mode::Plain, &data));
             hashers.push(h);
         }
         let which: Vec<_> = (0..32).collect();
         let mut out = vec![[0u8; 32]; 32];
         crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].set(0));
         crate::each::finalize_each(&mut hashers, &which, &mut out);
-        assert_eq!(out, expected);
-        // None of the 32 hashers enters `output_slots`: 129 B plain takes
-        // `short_plain -> hash_by_blocks`, and 4097 B takes `rest`.
+        let mut golden = crate::test::Golden::new("ffi_output_staged_long_roots");
+        golden.add(out.as_flattened());
+        golden.check(0x450df6f2c062c52f);
         assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].get()), 0);
     }
 
-    /// Eligible `output_slots` descriptors pack independently around ineligible
-    /// ones on both AVX-512 (`output16` + `output8`) and AVX2 (`output8`), and
-    /// `OutputGroupTurn` counts once per `finalize_each` call even across
-    /// multiple 128-slot windows.
     #[test]
     fn mixed_eligible_output_slots_pack_around_ineligible_messages() {
         crate::initialize();
         let key = [0x4Du8; 32];
         let width = lanes(Platform::detect());
         let mut hashers = Vec::new();
-        let mut expected = Vec::new();
         for i in 0..17 {
             if i == 8 {
                 let data = vec![0x77u8; 1025];
                 let mut h = Hasher::new(crate::Mode::Plain, None);
                 h.update(&data);
                 hashers.push(h);
-                expected.push(crate::test::official::hash(crate::Mode::Plain, &data));
             } else {
                 let data = vec![i as u8; 32];
                 hashers.push(Hasher::new(crate::Mode::Keyed(&key), None));
                 crate::each::update_each(&mut hashers, &[(i, &data)]);
-                expected.push(crate::test::official::hash(crate::Mode::Keyed(&key), &data));
             }
         }
         let which: Vec<usize> = (0..17).collect();
@@ -1054,7 +1027,9 @@ mod tests {
         OUTPUT_CALLS.with(|c| c.borrow_mut().clear());
         crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].set(0));
         crate::each::finalize_each(&mut hashers, &which, &mut out);
-        assert_eq!(out, expected);
+        let mut golden = crate::test::Golden::new("ffi_output_mixed_eligible");
+        golden.add(out.as_flattened());
+        golden.check(0x8c210b48bef22ec2);
         let calls = OUTPUT_CALLS.with(|c| c.borrow().clone());
         let want_calls: Vec<usize> = match width {
             16 => vec![16],

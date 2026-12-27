@@ -1049,7 +1049,6 @@ mod test {
     /// official BLAKE3's value for the subtree.
     #[test]
     fn rows_of_a_subtree_that_begins_past_chunk_zero_merge_by_its_own_chunks() {
-        use blake3::hazmat::HasherExt;
         const GROUP: usize = 16 * CHUNK_LEN;
         const FIRST: u64 = 64;
         let input: std::vec::Vec<u8> = (0..4 * GROUP).map(|i| (i % 251) as u8).collect();
@@ -1061,8 +1060,9 @@ mod test {
             feed(&k, &mut chunk, &mut stack, FIRST, group);
         }
         assert_eq!(hooks.children.borrow().as_slice(), [GROUP], "the first group alone asks for its children: the three after are rows");
-        let want = blake3::Hasher::new().set_input_offset(FIRST * CHUNK_LEN as u64).update(&input).finalize_non_root();
-        assert_eq!(final_node(&k, &chunk, &stack).chaining_value(), want);
+        let mut golden = crate::test::Golden::new("rows_subtree_past_chunk_zero");
+        golden.add(&final_node(&k, &chunk, &stack).chaining_value());
+        golden.check(0x90331ff856e8b392);
     }
 
     /// The rows' values computed together are each row's own: the value
@@ -1174,14 +1174,19 @@ mod test {
                 layers.extend((0..run).step_by(TILE).map(|start| (run - start).min(TILE)));
                 run /= 2;
             }
+            let (want_64g, want_all) = match width {
+                16 => ("74cb441fd087764ca9c3694da742ebe30cbeb3060a17009ca81825c7a8d10343", "e74739bd32658ee8b88baa9587f2d8b12a66d56571f239ca10ed881a656a7c92"),
+                32 => ("96fbba37478c16b7614c890b26832f67b541cf14e69ab8ebf0c739818588c9f1", "2b917e9b08e4bcc78ebbb8018efa570f6c50881fa9bd88e8a11885285dfded7e"),
+                w => panic!("no fixed golden vector for width {w}"),
+            };
             let asked = hooks.parents.borrow().len();
-            assert_eq!(final_node(&k, &chunk, &stack).root_bytes(), *blake3::hash(&input[..64 * group]).as_bytes());
+            assert_eq!(final_node(&k, &chunk, &stack).root_bytes(), *crate::Hash::from_hex(want_64g).unwrap().as_bytes());
             assert_eq!(hooks.parents.borrow()[asked..], layers, "rows of {width}: the output's parents, each layer in as few calls as take it");
             // And with a hundred bytes more, in a chunk of their own after the stack's 64 groups.
             let asked = hooks.parents.borrow().len();
             let mut tail = k.new_chunk((64 * width) as u64);
             tail.update(&input[64 * group..]);
-            assert_eq!(above(&k, &stack, 1, tail.output()).root_bytes(), *blake3::hash(&input).as_bytes());
+            assert_eq!(above(&k, &stack, 1, tail.output()).root_bytes(), *crate::Hash::from_hex(want_all).unwrap().as_bytes());
             assert_eq!(hooks.parents.borrow()[asked..], layers, "rows of {width}: the same layers under the bytes that follow");
         }
         // A single live row folds through `get` (ending with scalar `parent`
@@ -1209,14 +1214,19 @@ mod test {
         const GROUP: usize = 16 * CHUNK_LEN;
         let input: std::vec::Vec<u8> = (0..64 * GROUP).map(|i| (i % 251) as u8).collect();
         // 0 rows (32 KiB), 1 row (48 KiB), 2 rows (80 KiB), 6 rows (64 x 16 KiB).
-        for pieces in [&[2 * GROUP][..], &[3 * GROUP], &[5 * GROUP], &[GROUP; 64]] {
+        for (pieces, want_hex) in [
+            (&[2 * GROUP][..], "162183d1f9184474f5a5c9e6224e66720cdb6523f822e52d9b1efa30893f48f9"),
+            (&[3 * GROUP], "88c8baf84eb0b231f985d2be3540430506a9280fd0ec4cec74524bbc33bbc5df"),
+            (&[5 * GROUP], "3daa2b89500252062203576296f88829dfca427b83719b49b0993edea9ae39de"),
+            (&[GROUP; 64], "74cb441fd087764ca9c3694da742ebe30cbeb3060a17009ca81825c7a8d10343"),
+        ] {
             let mut hasher = std::boxed::Box::new(crate::convenience::Hasher::new(crate::Mode::Plain, None));
             let mut total = 0usize;
             for &len in pieces {
                 hasher.update(&input[total..total + len]);
                 total += len;
             }
-            let want = *blake3::hash(&input[..total]).as_bytes();
+            let want = *crate::Hash::from_hex(want_hex).unwrap().as_bytes();
             let got = std::thread::scope(|s| {
                 std::thread::Builder::new()
                     .name(std::string::String::from("digest-reader"))

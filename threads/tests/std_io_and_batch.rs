@@ -53,28 +53,29 @@ fn output_reader_read_and_seek_match_official() {
 
 #[test]
 fn output_reader_clones_seek_and_read_independently() {
+    #[path = "../../tests/common/golden.rs"]
+    mod golden;
     initialize();
     let key = [42u8; 32];
     let mut h = Hasher::new(Mode::Keyed(&key), None);
     h.update(b"reader");
     let mut a = h.finalize_xof();
-    let mut b = blake3::Hasher::new_keyed(&key).update(b"reader").finalize_xof();
+    let mut g = golden::Golden::new("threads_std_io_reader_clones");
     for pos in [0, 1, 63, 64, 65, 1 << 42, u64::MAX - 94, u64::MAX] {
         a.set_position(pos);
-        b.set_position(pos);
         let n = 95.min(u64::MAX - pos) as usize;
-        let (mut x, mut y) = ([0; 95], [0; 95]);
+        let mut x = [0; 95];
         assert_eq!(a.read(&mut x).unwrap(), n);
-        b.fill(&mut y[..n]);
-        assert_eq!(x, y);
-        let (mut c, mut d) = (a.clone(), b.clone());
-        assert_eq!(c.seek(SeekFrom::Current(-1)).unwrap(), d.seek(SeekFrom::Current(-1)).unwrap());
+        g.add(&x);
+        let mut c = a.clone();
+        let expected_prev = pos + n as u64 - 1;
+        assert_eq!(c.seek(SeekFrom::Current(-1)).unwrap(), expected_prev);
         let to = pos / 2 + 7;
-        assert_eq!((c.seek(SeekFrom::Start(to)).unwrap(), d.seek(SeekFrom::Start(to)).unwrap()), (to, to));
+        assert_eq!(c.seek(SeekFrom::Start(to)).unwrap(), to);
         c.fill(&mut x[..9]);
-        d.fill(&mut y[..9]);
-        assert_eq!(x[..9], y[..9]);
+        g.add(&x[..9]);
     }
+    g.check(0x80c001179aef7f46);
 }
 
 #[test]

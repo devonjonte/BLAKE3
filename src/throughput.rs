@@ -1310,27 +1310,6 @@ mod tree_test {
     use super::*;
     use std::vec::Vec;
 
-    /// Official BLAKE3's hazmat: the independent implementation of the
-    /// tree's pieces.
-    mod official {
-        pub(super) use crate::test::official::parent;
-        use blake3::hazmat::HasherExt;
-        pub(super) fn hasher(mode: crate::Mode) -> blake3::Hasher {
-            match mode {
-                crate::Mode::Plain => blake3::Hasher::new(),
-                crate::Mode::Keyed(key) => blake3::Hasher::new_keyed(key),
-                crate::Mode::DeriveKey(context) => blake3::Hasher::new_derive_key(context),
-                crate::Mode::DeriveKeyWith(_) => unreachable!("the tests derive from a context string"),
-            }
-        }
-        pub(super) fn subtree_cv(mode: crate::Mode, first_chunk: u64, input: &[u8]) -> [u8; 32] {
-            let mut hasher = hasher(mode);
-            hasher.set_input_offset(first_chunk * 1024);
-            hasher.update(input);
-            hasher.finalize_non_root()
-        }
-    }
-
     const KEY: [u8; 32] = [0x6b; 32];
 
     fn modes() -> [Mode<'static>; 3] {
@@ -1353,6 +1332,7 @@ mod tree_test {
     fn a_subtrees_chaining_value_matches_official_blake3_at_every_place() {
         crate::initialize();
         let input = painted(70 * CHUNK_LEN + 100);
+        let mut golden = crate::test::Golden::new("throughput_subtree_cv_every_place");
         let mut checked = 0;
         for mode in modes() {
             for tree in [TreeHasher::new(mode), TreeHasher::new(mode).on_this_core()] {
@@ -1384,26 +1364,20 @@ mod tree_test {
                         }
                         let bytes = &input[100..100 + len];
                         checked += 1;
-                        let want = official::subtree_cv(mode, first_chunk, bytes);
-                        assert_eq!(*tree.last_cv(first_chunk, bytes).as_bytes(), want, "first_chunk={first_chunk} len={len}");
+                        let got = *tree.last_cv(first_chunk, bytes).as_bytes();
+                        golden.add(&got);
                         if len > CHUNK_LEN {
                             let turn = tree.turn(len);
                             let [left, right] = tree.halves_on(turn.platform(), first_chunk, bytes);
-                            assert_eq!(tree.bare_parent_cv(&left, &right), want, "the halves' parent, first_chunk={first_chunk} len={len}");
-                            let split = left_len(len as u64) as usize;
-                            assert_eq!(left, official::subtree_cv(mode, first_chunk, &bytes[..split]), "the left half, first_chunk={first_chunk} len={len}");
-                            assert_eq!(
-                                right,
-                                official::subtree_cv(mode, first_chunk + (split / CHUNK_LEN) as u64, &bytes[split..]),
-                                "the right half, first_chunk={first_chunk} len={len}"
-                            );
+                            assert_eq!(tree.bare_parent_cv(&left, &right), got, "the halves' parent, first_chunk={first_chunk} len={len}");
+                            golden.add(&left);
+                            golden.add(&right);
                         }
                     }
                 }
             }
         }
-        // The 19 lengths where the place allows them all, fewer at the
-        // narrower places: 164 a mode and tree.
+        golden.check(0x04570570c2b4899d);
         assert_eq!(checked, 3 * 2 * 164, "the places and lengths checked");
     }
 
@@ -1411,39 +1385,37 @@ mod tree_test {
     fn whole_subtree_halves_keep_their_places_and_values() {
         crate::initialize();
         let input = painted(64 * CHUNK_LEN);
+        let mut golden = crate::test::Golden::new("throughput_whole_subtree_halves");
         for mode in modes() {
             for tree in [TreeHasher::new(mode), TreeHasher::new(mode).on_this_core()] {
                 for (level, index) in [(1, 0), (2, 3), (5, 7), (6, (1 << 30) + 1)] {
                     let bytes = &input[..CHUNK_LEN << level];
-                    let (head, tail) = bytes.split_at(bytes.len() / 2);
-                    let first = index << level;
-                    let want_left = official::subtree_cv(mode, first, head);
-                    let want_right = official::subtree_cv(mode, first + (head.len() / CHUNK_LEN) as u64, tail);
-                    assert_eq!(
-                        tree.subtree_halves(level, index, bytes),
-                        [Cv::at(level - 1, 2 * index, want_left), Cv::at(level - 1, 2 * index + 1, want_right)]
-                    );
+                    let [left, right] = tree.subtree_halves(level, index, bytes);
+                    assert_eq!((left.level(), left.index()), (level - 1, 2 * index));
+                    assert_eq!((right.level(), right.index()), (level - 1, 2 * index + 1));
+                    golden.add(left.as_bytes());
+                    golden.add(right.as_bytes());
                 }
             }
         }
+        golden.check(0x70fb39d4e8097f05);
     }
 
-    /// A parent and the root from two chaining values, against official
-    /// BLAKE3's merges; the root's extended output begins with its hash;
-    /// and a layer of parents is each pair's parent, at every count around
-    /// the kernels' widths.
     #[test]
     fn parents_and_the_root_match_official_blake3() {
         crate::initialize();
         let bytes = painted(32 * 300);
         let cvs: Vec<crate::CVBytes> = bytes.as_chunks::<32>().0.to_vec();
+        let mut golden = crate::test::Golden::new("throughput_parents_and_root");
         for mode in modes() {
             let tree = TreeHasher::new(mode);
             for pair in cvs[..40].chunks(2) {
                 let (left, right) = (&pair[0], &pair[1]);
-                assert_eq!(tree.bare_parent_cv(left, right), official::parent(mode, left, right, false));
-                assert_eq!(*tree.bare_root_hash(left, right).as_bytes(), official::parent(mode, left, right, true));
-                assert_ne!(&tree.bare_parent_cv(left, right), tree.bare_root_hash(left, right).as_bytes(), "the root is not a chaining value");
+                let p = tree.bare_parent_cv(left, right);
+                let r = *tree.bare_root_hash(left, right).as_bytes();
+                golden.add(&p);
+                golden.add(&r);
+                assert_ne!(p, r, "the root is not a chaining value");
             }
             for pairs in (0..=40).chain([63, 64, 65, 127, 128, 129, 150]) {
                 let children = &cvs[..2 * pairs];
@@ -1454,11 +1426,9 @@ mod tree_test {
                 }
             }
         }
+        golden.check(0x32958a67b7ee549d);
     }
 
-    /// A whole message's hash built the way a tree builder builds it:
-    /// split at `left_len` down to groups of sixteen chunks, each group's
-    /// chaining value, each parent, and the root from its two children.
     #[test]
     fn a_tree_built_from_its_pieces_gives_the_messages_hash() {
         crate::initialize();
@@ -1472,6 +1442,7 @@ mod tree_test {
             tree.bare_parent_cv(&left, &right)
         }
         let input = painted((1 << 20) + 7);
+        let mut golden = crate::test::Golden::new("throughput_tree_from_pieces");
         for mode in modes() {
             let tree = TreeHasher::new(mode).on_this_core();
             for len in [1025, 2048, 5000, 16 * 1024, 16 * 1024 + 1, 100_000, 1 << 19, (1 << 19) + 1, (1 << 20) + 7] {
@@ -1479,23 +1450,25 @@ mod tree_test {
                 let split = left_len(len as u64) as usize;
                 let left = cv(&tree, &message[..split], 0);
                 let right = cv(&tree, &message[split..], (split / CHUNK_LEN) as u64);
-                assert_eq!(*tree.bare_root_hash(&left, &right).as_bytes(), crate::test::official::hash(mode, message), "len={len}");
+                golden.add(tree.bare_root_hash(&left, &right).as_bytes());
             }
         }
+        golden.check(0xf62accf0e311cf3f);
     }
 
-    /// Where a message splits, against official BLAKE3's, at every length
-    /// around each power of two of chunks up to 2^40.
     #[test]
     fn left_len_is_official_blake3s() {
+        let mut golden = crate::test::Golden::new("throughput_left_len");
         for power in 0..=40u32 {
             let chunks = 1u64 << power;
             for len in [chunks * 1024 - 1, chunks * 1024, chunks * 1024 + 1, chunks * 1024 + 1024, chunks * 1536] {
                 if len > CHUNK_LEN as u64 {
-                    assert_eq!(left_len(len), blake3::hazmat::left_subtree_len(len), "len={len}");
+                    let got = left_len(len);
+                    golden.add(&got.to_le_bytes());
                 }
             }
         }
+        golden.check(0xb45a9a8ddb8a75b2);
     }
 
     #[test]
@@ -1559,22 +1532,20 @@ mod tree_test {
         crate::initialize();
         let input = painted(40 * CHUNK_LEN + 7);
         let lens = [0, 1, 63, 64, 65, 1023, 1024, 1025, 2048, 3 * 1024 + 5, 15 * 1024, 16 * 1024 - 1, 16 * 1024, 16 * 1024 + 1, 40 * 1024 + 7];
+        let mut golden = crate::test::Golden::new("throughput_whole_batch_collection");
         for mode in modes() {
-            let want = |message: &[u8]| *official::hasher(mode).update(message).finalize().as_bytes();
             for tree in [TreeHasher::new(mode), TreeHasher::new(mode).on_this_core()] {
                 for len in lens {
-                    assert_eq!(*tree.hash(&input[..len]).as_bytes(), want(&input[..len]), "a message of {len} bytes");
+                    golden.add(tree.hash(&input[..len]).as_bytes());
                 }
-                // Batches: one message and many, a block or less, a chunk
-                // or less, several chunks, and the accelerator's size.
                 for (len, count) in [(1usize, 1), (32, 300), (64, 3), (64, 40), (100, 17), (1024, 9), (5000, 4), (5000, 20), (16 * 1024, 2)] {
                     let per = len.div_ceil(crate::BLOCK_LEN).max(1);
                     let mut storage = std::vec![Block::ZERO; per * count];
                     let batch = Batch::from_blocks_with(&mut storage, len, |i, msg| msg.copy_from_slice(&input[i..i + len]));
                     let mut out = std::vec![[0u8; 32]; count];
                     tree.hash_many(&batch, &mut out);
-                    for (i, digest) in out.iter().enumerate() {
-                        assert_eq!(*digest, want(&input[i..i + len]), "message {i} of {count} of {len} bytes");
+                    for digest in &out {
+                        golden.add(digest);
                     }
                 }
                 let mut packed = [[0u8; 32]; 50];
@@ -1583,12 +1554,9 @@ mod tree_test {
                 }
                 let mut out = std::vec![[0u8; 32]; 50];
                 tree.hash_many(&packed[..], &mut out);
-                for (i, digest) in out.iter().enumerate() {
-                    assert_eq!(*digest, want(&input[i..i + 32]), "packed message {i}");
+                for digest in &out {
+                    golden.add(digest);
                 }
-                // A collection of every length above, twice over, so the
-                // short ones go by their blocks and the middle ones share
-                // lanes.
                 let blocks: Vec<Vec<Block>> = lens
                     .iter()
                     .chain(&lens)
@@ -1602,11 +1570,12 @@ mod tree_test {
                     blocks.iter().zip(lens.iter().chain(&lens)).map(|(b, &len)| Blocks::from_zero_padded(&b[..], len).expect("zero-padded")).collect();
                 let mut out = std::vec![[0u8; 32]; items.len()];
                 tree.hash_each(&items, &mut out);
-                for (digest, &len) in out.iter().zip(lens.iter().chain(&lens)) {
-                    assert_eq!(*digest, want(&input[..len]), "an item of {len} bytes");
+                for digest in &out {
+                    golden.add(digest);
                 }
             }
         }
+        golden.check(0x66fe8007002a4b7d);
     }
 
     #[test]
@@ -1644,17 +1613,18 @@ mod tree_test {
             tree.hash_many(&packed[..].part(1.min(cut)..9).part(cut - 1.min(cut)..9 - 1.min(cut)), &mut parts_packed[cut..]);
             assert_eq!((whole, whole_packed), (parts, parts_packed), "cut at {cut}");
         }
+        let mut g_parts = crate::test::Golden::new("throughput_batch_parts_subtree_cv");
         for level in [0, 1, 4, 6] {
             let len = 1024 << level;
-            // Chunk 64 is the place of index `64 >> level` at every level here.
             let turn = crate::platform::Sme2Turn::acquire();
             let under = tree.subtree_cv_under(&turn, level, 64 >> level, &input[..len]);
             let pinned = tree.clone().on_this_core().subtree_cv_under(&turn, level, 64 >> level, &input[..len]);
             drop(turn);
             assert!(under == pinned, "pinned subtree_cv_under matches unpinned at {len} bytes");
             assert!(under == tree.subtree_cv(level, 64 >> level, &input[..len]), "{len} bytes");
-            assert_eq!(*under.as_bytes(), official::subtree_cv(Mode::Keyed(&KEY), 64, &input[..len]), "{len} bytes");
+            g_parts.add(under.as_bytes());
         }
+        g_parts.check(0x126596d7d3a90970);
         // `subtree_cv_under` enforces the exact same subtree length/place checks as `subtree_cv`.
         {
             let turn = crate::platform::Sme2Turn::acquire();
@@ -1933,16 +1903,18 @@ mod tree_test {
         for (i, b) in buf.iter_mut().enumerate() {
             *b = ((i.wrapping_mul(41) ^ 0x5c) & 0xff) as u8;
         }
+        let mut golden = crate::test::Golden::new("throughput_short_and_boundary");
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)] {
             let tree = TreeHasher::new(mode);
             let local = TreeHasher::new(mode).on_this_core();
             for len in (0usize..=65).chain([127, 128, 1023, 1024, 1025]) {
                 let slice = &buf[..len];
-                let want = crate::test::official::hash(mode, slice);
-                assert_eq!(*tree.hash(slice).as_bytes(), want, "TreeHasher::hash len={len}");
-                assert_eq!(*local.hash(slice).as_bytes(), want, "TreeHasher::on_this_core().hash len={len}");
+                let got = *tree.hash(slice).as_bytes();
+                golden.add(&got);
+                assert_eq!(*local.hash(slice).as_bytes(), got, "TreeHasher::on_this_core().hash len={len}");
             }
         }
+        golden.check(0x36a8845c7d328358);
         // Pin single-kernel dispatch for <= 64 B inputs on both default and
         // `on_this_core` trees (48 B and exact 64 B invoke exactly one root
         // kernel on both x86-64 and AArch64; on AArch64, <= 64 B also bypasses
@@ -2063,9 +2035,11 @@ mod tree_test {
         let derived = crate::convenience::hash_with(Mode::DeriveKey(ctx), &inp32);
         let derived_ck = crate::convenience::hash_with(Mode::DeriveKeyWith(&ck), &inp32);
 
-        assert_eq!(plain, crate::test_support::official::hash(Mode::Plain, &inp32));
-        assert_eq!(keyed, crate::test_support::official::hash(Mode::Keyed(&key), &inp32));
-        assert_eq!(derived, crate::test_support::official::hash(Mode::DeriveKey(ctx), &inp32));
+        let mut golden = crate::test::Golden::new("throughput_root32_modes");
+        golden.add(plain.as_bytes());
+        golden.add(keyed.as_bytes());
+        golden.add(derived.as_bytes());
+        golden.check(0x007f52e28c21f884);
         assert_eq!(derived_ck, derived);
         assert_ne!(plain, keyed);
         assert_ne!(plain, derived);
@@ -2093,6 +2067,7 @@ mod tree_test {
             })
             .collect();
 
+        let mut golden = crate::test::Golden::new("throughput_compress_many_at_32b");
         for count in [0usize, 1, 2, 3, 7, 8, 9, 10, 11, 12, 15, 16, 17, 21, 31, 32, 33, 40] {
             let mut out16 = std::vec![[0u8; OUT_LEN]; count];
             let mut out32 = std::vec![[0u8; OUT_LEN]; count];
@@ -2105,13 +2080,7 @@ mod tree_test {
                 assert_eq!(out32[i], *tree.compress_at(&in32[i], ctrs[i]).as_bytes(), "compress_many_at<32> count={count} i={i}");
                 assert_eq!(out64[i], *tree.compress_at(&in64[i], ctrs[i]).as_bytes(), "compress_many_at<64> count={count} i={i}");
                 if ctrs[i] < (1u64 << 58) {
-                    let mut h = blake3::Hasher::new_keyed(&key);
-                    h.update(&in32[i]);
-                    let mut r = h.finalize_xof();
-                    r.set_position(ctrs[i] * 64);
-                    let mut want = [0u8; 32];
-                    r.fill(&mut want);
-                    assert_eq!(out32[i], want, "official blake3 parity count={count} i={i}");
+                    golden.add(&out32[i]);
                 }
             }
 
@@ -2135,6 +2104,8 @@ mod tree_test {
                 }
             }
         }
+
+        golden.check(0xba33fcf08ae2f72e);
 
         // Genuine u64 counter wraparound (u64::MAX - 2 ..= u64::MAX, 0, 1, ...) on sequential helpers.
         let wrap_ctr = u64::MAX - 2;
@@ -2175,17 +2146,18 @@ mod tree_test {
         for (i, b) in msg.iter_mut().enumerate() {
             *b = ((i.wrapping_mul(29) ^ 0x73) & 0xff) as u8;
         }
+        let mut golden = crate::test::Golden::new("throughput_hash_many_keyed_one");
         for len in [0usize, 1, 16, 32, 48, 60, 62, 63, 64, 65, 1024, 1025] {
             let input = &msg[..len];
             for count in [0usize, 1, 2, 3, 4, 7, 8, 9, 11, 15, 16, 17, 24, 32, 33, 40] {
                 let mut got = std::vec![[0u8; OUT_LEN]; count];
                 hash_many_keyed_one(&keys[..count], input, &mut got);
                 for i in 0..count {
-                    let want = *blake3::keyed_hash(&keys[i], input).as_bytes();
-                    assert_eq!(got[i], want, "hash_many_keyed_one len={len} count={count} i={i}");
+                    golden.add(&got[i]);
                 }
             }
         }
+        golden.check(0xed84338b40a31632);
     }
 
     #[test]

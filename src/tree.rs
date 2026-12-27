@@ -411,7 +411,10 @@ mod test {
                 cur = k.parents(&cvs[..cur], &mut next);
                 cvs[..cur].copy_from_slice(&next[..cur]);
             }
-            assert_eq!(k.parent_root(&[cvs[0], cvs[1]]), *blake3::hash(&input).as_bytes());
+            assert_eq!(
+                k.parent_root(&[cvs[0], cvs[1]]),
+                *crate::Hash::from_hex("26114267bb0a2f4d33a50914c917d29efcbb47a550e01c24847bdf2cec53b87a").unwrap().as_bytes()
+            );
         } else {
             assert_eq!(got, None);
         }

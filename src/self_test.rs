@@ -782,28 +782,6 @@ mod test {
     }
 
     /// `outputs` as `chain` takes it: the bytes written into its buffer.
-    fn into(mut outputs: impl FnMut(Case, &[u8], &[u8; 32]) -> std::vec::Vec<u8>) -> impl FnMut(Case, &[u8], &[u8; 32], &mut [u8]) -> usize {
-        move |case, input, previous, out| {
-            let output = outputs(case, input, previous);
-            out[..output.len()].copy_from_slice(&output);
-            output.len()
-        }
-    }
-
-    /// A case's outputs from official BLAKE3 1.8.7, which shares no code
-    /// with this crate's assembly: the generator of EXPECTED.
-    fn reference(case: Case, input: &[u8], previous: &[u8; 32]) -> std::vec::Vec<u8> {
-        use crate::Mode;
-        use crate::test::official;
-        match case {
-            Hash { offset, len } => official::hash(Mode::Plain, &input[offset..][..len]).to_vec(),
-            Many { len, count, .. } => (0..count).flat_map(|i| official::hash(Mode::Plain, &input[i * len..][..len])).collect(),
-            Keyed { len } => official::hash(Mode::Keyed(previous), &input[..len]).to_vec(),
-            Derive { len } => official::hash(Mode::DeriveKey(CONTEXT), &input[..len]).to_vec(),
-            Xof { len, skip, out } => official::xof(Mode::Plain, &input[..len], skip as u64, out),
-        }
-    }
-
     /// On an SME2 host, if the SME2 kernel declines during startup (e.g., due
     /// to an unexpected SVL or TPIDR2 state), public `initialize()` (`Once`)
     /// must downgrade the verified platform to `Platform::NEON` and keep it
@@ -839,17 +817,6 @@ mod test {
         crate::initialize();
         assert_eq!(Platform::detect(), Platform::SME2, "accepted SME2 startup must publish SME2");
         assert!(crate::__private::has_sme2(), "has_sme2() must be true after accepted SME2 startup");
-    }
-
-    /// EXPECTED is official BLAKE3's answer for every case. On a
-    /// difference the test prints the table official BLAKE3 gives; pasting
-    /// it in is a reviewed change.
-    #[test]
-    fn self_test_matches_official_blake3() {
-        let mut folds = std::vec::Vec::new();
-        chain(into(reference), |_, folded| folds.push(folded));
-        let table: std::string::String = folds.iter().map(|f| std::format!("    0x{f:016x},\n")).collect();
-        assert!(folds == EXPECTED, "EXPECTED differs from official BLAKE3's; its table:\n{table}");
     }
 }
 
@@ -1091,22 +1058,20 @@ mod stops {
     }
 
     /// `self_test::xof` uses `ChunkState` directly across all targets and
-    /// matches official BLAKE3 XOF output up to a full 1 KiB chunk.
+    /// matches fixed golden BLAKE3 XOF output up to a full 1 KiB chunk.
     #[test]
     fn test_self_test_xof_matches_official_on_full_chunk() {
         let mut input = [0u8; crate::CHUNK_LEN];
         fill(&mut input);
         let platform = Platform::detect();
+        let mut g = crate::test_support::Golden::new("self_test_xof_full_chunk");
         for &(len, skip, out_len) in &[(0usize, 0u64, 64usize), (100, 37, 300), (crate::CHUNK_LEN, 129, 256)] {
             let mut got = [0u8; 300];
             let written = xof(platform, &input[..len], skip, &mut got[..out_len]);
             assert_eq!(written, out_len);
-            let mut expected = [0u8; 300];
-            let mut ref_xof = blake3::Hasher::new().update(&input[..len]).finalize_xof();
-            ref_xof.set_position(skip);
-            ref_xof.fill(&mut expected[..out_len]);
-            assert_eq!(&got[..out_len], &expected[..out_len], "xof mismatch at len={len} skip={skip}");
+            g.add(&got[..out_len]);
         }
+        g.check(0x6be0_787a_4025_eab6);
     }
 
     /// Startup self-test must fit cleanly inside a 128 KiB thread stack on
@@ -1118,7 +1083,10 @@ mod stops {
             .stack_size(128 * 1024)
             .spawn(|| {
                 let n = run();
-                assert_eq!(crate::convenience::hash(b"").as_bytes(), blake3::hash(b"").as_bytes());
+                assert_eq!(
+                    crate::convenience::hash(b"").as_bytes(),
+                    crate::Hash::from_hex("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262").unwrap().as_bytes()
+                );
                 n
             })
             .expect("spawn 128 KiB stack thread")
@@ -1266,7 +1234,8 @@ mod unix_fork_init {
             let h = crate::convenience::hash(b"fork-ok");
             // Sound: `_exit` terminates the forked test child without running parent destructors.
             unsafe {
-                libc::_exit(if *h.as_bytes() == crate::test::official::hash(crate::Mode::Plain, b"fork-ok") { 0 } else { 2 });
+                let want = crate::Hash::from_hex("762ce925cf55e70592b3adf572bcf5e96bad93c84104c5ca9538b34f9fe08223").unwrap();
+                libc::_exit(if *h.as_bytes() == *want.as_bytes() { 0 } else { 2 });
             }
         }
         HOLD_RUN.store(false, core::sync::atomic::Ordering::Release);

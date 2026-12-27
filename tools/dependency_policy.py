@@ -298,24 +298,24 @@ def no_audit_record_libc(stage):
 
 
 def optional_feature_only_safe_to_run(stage):
-    """Plant an optional feature depending on safe-to-run-only arrayvec: default builds ignore it, so ONLY
+    """Plant an optional feature depending on safe-to-run-only hex: default builds ignore it, so ONLY
     deploy-strength checking under --all-features catches it."""
-    ver = locked_version(stage / "release" / "checkout" / "Cargo.lock", "arrayvec")
-    strip_audit_evidence(stage, "arrayvec", replace_with=[(ver, "agent-safe-to-run")])
+    ver = locked_version(stage / "release" / "checkout" / "Cargo.lock", "hex")
+    strip_audit_evidence(stage, "hex", replace_with=[(ver, "agent-safe-to-run")])
     add_section_dep(stage / "release" / "checkout" / "Cargo.toml", "dependencies",
-                    f'arrayvec = {{ version = "={ver}", default-features = false, optional = true }}')
+                    f'hex = {{ version = "={ver}", default-features = false, optional = true }}')
     edit(stage / "release" / "checkout" / "Cargo.lock", r'(name = "blake3-servil-core"\nversion = "[^"]*"\ndependencies = \[\n)',
-         r'\g<1> "arrayvec",\n')
+         r'\g<1> "hex",\n')
 
 
-def arrayvec_in_what_ships(stage):
-    """arrayvec is safe-to-run only (tests); adding it to blake3-servil's normal dependencies must fail audits."""
-    pkg = locked_package(stage / "release" / "checkout" / "Cargo.lock", "arrayvec")
+def hex_in_what_ships(stage):
+    """hex is safe-to-run only (tests); adding it to blake3-servil's normal dependencies must fail audits."""
+    pkg = locked_package(stage / "release" / "checkout" / "Cargo.lock", "hex")
     ver = pkg["version"]
-    strip_audit_evidence(stage, "arrayvec", replace_with=[(ver, "agent-safe-to-run")])
+    strip_audit_evidence(stage, "hex", replace_with=[(ver, "agent-safe-to-run")])
     checkout, lock = stage / "release" / "checkout", stage / "release" / "checkout" / "Cargo.lock"
-    add_section_dep(checkout / "threads" / "Cargo.toml", "dependencies", f'arrayvec = "{ver}"')
-    edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "arrayvec",\n')
+    add_section_dep(checkout / "threads" / "Cargo.toml", "dependencies", f'hex = "{ver}"')
+    edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "hex",\n')
 
 
 def libc_in_what_ships(stage):
@@ -355,10 +355,10 @@ CONTROLS = [
      an_optional_feature_gpl_crate, {"release": ["by path", "licenses"]}),
     ("a shipped crate with all audit evidence stripped",
      no_audit_record_libc, {"release": ["audits"]}),
-    ("optional feature depending on safe-to-run-only arrayvec (tests deploy check under all-features)",
+    ("optional feature depending on safe-to-run-only hex (tests deploy check under all-features)",
      optional_feature_only_safe_to_run, {"release": ["audits"]}),
-    ("arrayvec (safe-to-run only) reintroduced into what ships",
-     arrayvec_in_what_ships, {"release": ["audits"]}),
+    ("hex (safe-to-run only) reintroduced into what ships",
+     hex_in_what_ships, {"release": ["audits"]}),
     ("libc (test-only safe-to-run exemption) promoted to shipped dependencies",
      libc_in_what_ships, {"release": ["audits"]}),
     ("versions whose yank status cannot be read",
@@ -396,7 +396,7 @@ def main(arguments):
     with staged() as stage:
         if arguments[:1] == ["vet"]:
             # cargo-vet 0.10.4 takes these two options after a subcommand, and refuses them before it.
-            return subprocess.run(["cargo", "vet", *arguments[1:], "--manifest-path", stage / "release" / "Cargo.toml",
+            return subprocess.run(["cargo", "vet", *arguments[1:], "--manifest-path", stage / "release" / "checkout" / "Cargo.toml",
                                    "--store-path", ROOT / AUDITS]).returncode
         if arguments:
             sys.exit(__doc__)

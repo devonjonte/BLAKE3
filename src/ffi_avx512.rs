@@ -163,6 +163,7 @@ mod test {
         for (i, b) in block.iter_mut().enumerate() {
             *b = (i as u8).wrapping_mul(17).wrapping_add(3);
         }
+        let mut golden = crate::test::Golden::new("avx512_xof_many32");
         for counter in [0u64, 1, (u32::MAX as u64) - 17, (u32::MAX as u64) - 1, u64::MAX - 5] {
             for nblocks in [32usize, 33, 64, 65, 96] {
                 let mut got = vec![0u8; nblocks * BLOCK_LEN];
@@ -176,18 +177,10 @@ mod test {
                     let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                     assert!(ran.contains(&xof32), "nblocks={nblocks} must dispatch through blake3_servil_xof_many32_avx512");
                 }
-                for b in 0..nblocks {
-                    let want = crate::test_support::official::compress_xof(
-                        &cv,
-                        &block,
-                        47,
-                        counter.wrapping_add(b as u64),
-                        crate::CHUNK_START | crate::CHUNK_END | crate::ROOT,
-                    );
-                    assert_eq!(&got[b * BLOCK_LEN..(b + 1) * BLOCK_LEN], &want[..], "counter={counter:#x} nblocks={nblocks} b={b}");
-                }
+                golden.add(&got);
             }
         }
+        golden.check(0x763b39950b1c2f72);
     }
 
     #[test]

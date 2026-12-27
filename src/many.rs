@@ -1201,6 +1201,7 @@ mod test {
         let input = [std::vec![9; CHUNK_LEN], std::vec![7; CHUNK_LEN], std::vec![2; CHUNK_LEN]];
         let mut out = [[0; OUT_LEN]; 3];
         let hash_many_calls = || crate::COUNTED.with(|c| c[crate::Counted::HashManyCall as usize].get());
+        let mut golden = crate::test::Golden::new("many_separately_borrowed_whole_blocks");
         for len in [64, 65, 128, 192, 256, 512, 1024] {
             let before = out;
             let bytes = |i: usize| &input[i][..len];
@@ -1210,13 +1211,14 @@ mod test {
             let calls_delta = hash_many_calls() - calls_before;
             assert_eq!(calls_delta, u64::from(grouped), "HashManyCall delta for {len} bytes");
             if grouped {
-                for (i, digest) in out.iter().enumerate() {
-                    assert_eq!(digest, blake3::hash(bytes(i)).as_bytes());
+                for digest in &out {
+                    golden.add(digest);
                 }
             } else {
                 assert_eq!(out, before, "a group without a kernel leaves no output");
             }
         }
+        golden.check(0xaa61f57cd6d025d0);
         let before = out;
         let calls_before = hash_many_calls();
         assert!(!tree.try_hash_group(out.len(), |i| &input[i][..if i == 0 { 64 } else { 63 }], |i, digest| out[i] = digest));
@@ -1358,6 +1360,7 @@ mod test {
             // scalar fallbacks on SSE4.1), `5..=7 -> 8`, `9..=10` stay unrounded on
             // AVX-512, `11..=15 -> 16`, `31 -> 16 + 16`, and `131` crosses `TABLE = 128`.
             let m128 = messages(2 * BLOCK_LEN, TABLE + 3);
+            let mut g128 = crate::test::Golden::new("many_blocks_m128");
             for count in [2usize, 3, 4, 5, 7, 8, 9, 10, 11, 15, 16, 31, TABLE + 3] {
                 let mut out = vec![[0u8; OUT_LEN]; count];
                 crate::COUNTED.with(|c| c[crate::Counted::CompressInPlace as usize].set(0));
@@ -1404,14 +1407,16 @@ mod test {
                     }
                 };
                 assert_eq!(got, want, "128 B count={count} on {platform:?}");
-                for (i, o) in out.iter().enumerate() {
-                    assert_eq!(*o, *blake3::hash(&m128[i * 2 * BLOCK_LEN..][..2 * BLOCK_LEN]).as_bytes(), "128 B count={count} msg {i}");
+                for o in &out {
+                    g128.add(o);
                 }
             }
+            g128.check(0x7a5753f5bc9b49e1);
 
             // 2b. 192 B (3 blocks) via `hash_many_on`: `9..=10` remain unrounded
             // on AVX-512 (`blocks >= 4` boundary).
             let m192 = messages(3 * BLOCK_LEN, 10);
+            let mut g192 = crate::test::Golden::new("many_blocks_m192");
             for count in [9usize, 10] {
                 let mut out = vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
@@ -1423,13 +1428,15 @@ mod test {
                     "192 B count={count} on {platform:?} must call only its own ISA hash_many assembly"
                 );
                 assert_eq!(got, vec![(3, count)], "192 B count={count} stays unrounded on {platform:?}");
-                for (i, o) in out.iter().enumerate() {
-                    assert_eq!(*o, *blake3::hash(&m192[i * 3 * BLOCK_LEN..][..3 * BLOCK_LEN]).as_bytes(), "192 B count={count} msg {i}");
+                for o in &out {
+                    g192.add(o);
                 }
             }
+            g192.check(0x731daef22ae6ce99);
 
             // 3. 256 B (4 blocks) via `hash_many_on`: full rounding including `9..=10 -> 16` on AVX-512.
             let m256 = messages(4 * BLOCK_LEN, 31);
+            let mut g256 = crate::test::Golden::new("many_blocks_m256");
             for count in [3usize, 5, 9, 10, 15, 16, 19, 31] {
                 let mut out = vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
@@ -1470,14 +1477,16 @@ mod test {
                     }
                 };
                 assert_eq!(got, want, "256 B count={count} on {platform:?}");
-                for (i, o) in out.iter().enumerate() {
-                    assert_eq!(*o, *blake3::hash(&m256[i * 4 * BLOCK_LEN..][..4 * BLOCK_LEN]).as_bytes(), "256 B count={count} msg {i}");
+                for o in &out {
+                    g256.add(o);
                 }
             }
+            g256.check(0xad4b818dcd4b4122);
 
             // 4. 1024 B (16 blocks) via `hash_many_on`: routes through `sse41::hash_blocks_x86` -> `hash_many_rounded` (Zen 5 wide 32 on 19/31).
             let m1k = messages(CHUNK_LEN, 31);
             let wide = is_512 && crate::platform::wide_avx512();
+            let mut g1k = crate::test::Golden::new("many_blocks_m1k");
             for count in [9usize, 15, 19, 31] {
                 let mut out = vec![[0u8; OUT_LEN]; count];
                 let got = calls(&mut || hash_many_on(&m1k[..count * CHUNK_LEN], CHUNK_LEN, CHUNK_LEN, crate::IV, 0, &mut out, platform));
@@ -1512,10 +1521,11 @@ mod test {
                     }
                 };
                 assert_eq!(got, want, "1024 B count={count} on {platform:?}");
-                for (i, o) in out.iter().enumerate() {
-                    assert_eq!(*o, *blake3::hash(&m1k[i * CHUNK_LEN..][..CHUNK_LEN]).as_bytes(), "1024 B count={count} msg {i}");
+                for o in &out {
+                    g1k.add(o);
                 }
             }
+            g1k.check(0xa0e3619a93fac865);
 
             // 5. `hash_group_across` (2048 B) rounds full chunks via `hash_many_rounded`.
             if is_512 || is_2 {
@@ -1523,16 +1533,20 @@ mod test {
                 let mut out = vec![[0u8; OUT_LEN]; 15];
                 let got = calls(&mut || hash_many_on(&m2k[..7 * 2 * CHUNK_LEN], 2 * CHUNK_LEN, 2 * CHUNK_LEN, crate::IV, 0, &mut out[..7], platform));
                 assert_eq!(got, vec![(16, 8), (16, 8), (1, 7)], "2048 B n=7 across on {platform:?}");
+                let mut g2k7 = crate::test::Golden::new("many_blocks_m2k_7");
                 for i in 0..7 {
-                    assert_eq!(out[i], *blake3::hash(message(&m2k, 2 * CHUNK_LEN, i)).as_bytes());
+                    g2k7.add(&out[i]);
                 }
+                g2k7.check(0x943fc8e1cf2548c5);
                 if is_512 {
                     let got15 = calls(&mut || hash_many_on(&m2k, 2 * CHUNK_LEN, 2 * CHUNK_LEN, crate::IV, 0, &mut out, platform));
                     let want15 = if wide { vec![(1, 8), (16, 8), (16, 8), (1, 7)] } else { vec![(16, 16), (16, 16), (1, 15)] };
                     assert_eq!(got15, want15, "2048 B n=15 across on AVX-512");
-                    for (i, o) in out.iter().enumerate() {
-                        assert_eq!(*o, *blake3::hash(message(&m2k, 2 * CHUNK_LEN, i)).as_bytes());
+                    let mut g2k15 = crate::test::Golden::new("many_blocks_m2k_15");
+                    for o in &out {
+                        g2k15.add(o);
                     }
+                    g2k15.check(0xf7a330cd0dabff77);
                 }
             }
         }
@@ -1759,8 +1773,8 @@ mod test {
                     .iter()
                     .map(|&mode| (0..count).map(|i| *crate::convenience::hash_with(mode, message(&bytes, len, i)).as_bytes()).collect())
                     .collect();
-                for (&mode, want) in api_modes.iter().zip(&wants) {
-                    golden.add(want.as_flattened(), || (0..count).flat_map(|i| crate::test::official::hash(mode, message(&bytes, len, i))).collect());
+                for want in &wants {
+                    golden.add(want.as_flattened());
                 }
                 // Four alignments of the input (a wrong pointer step shows
                 // at any of them): 64 took the suite from 2 s to 16 s.
@@ -2062,33 +2076,33 @@ mod test {
             hash_many_on(&[], len, slot, crate::IV, 0, &mut [], platform);
             assert_eq!(crate::RAN.with(|r| r.get()), 0, "empty batch len={len} slot={slot} should record no path");
         }
+        let mut golden = crate::test::Golden::new("many_single_message_batch");
         for len in [0usize, 1, 16, 32, 48, 63, 64, 65, 128, 1023, 1024, 1025, 4096] {
             let buf = messages(len, 1);
             let slot = slot_len(len);
-            for &(mode, key, flags) in &modes {
+            for &(_mode, key, flags) in &modes {
                 let mut out = [[0u8; OUT_LEN]; 1];
                 crate::RAN.with(|r| r.set(0));
                 hash_many_on(&buf, len, slot, key, flags, &mut out, platform);
                 let ran = crate::RAN.with(|r| r.get());
                 assert!(ran & crate::Ran::MessageAlone as u32 != 0, "len={len} should record MessageAlone");
-                let expected = crate::test::official::hash(mode, &buf[..len]);
-                assert_eq!(out[0], expected, "single batch len={len} flags={flags}");
+                golden.add(&out[0]);
             }
         }
         // Packed single-message batches (`slot == len` for 16/32 B).
         for len in [16usize, 32] {
             let mut msg = vec![0u8; len];
             crate::test::paint_test_input(&mut msg);
-            for &(mode, key, flags) in &modes {
+            for &(_mode, key, flags) in &modes {
                 let mut out = [[0u8; OUT_LEN]; 1];
                 crate::RAN.with(|r| r.set(0));
                 hash_many_on(&msg, len, len, key, flags, &mut out, platform);
                 let ran = crate::RAN.with(|r| r.get());
                 assert!(ran & crate::Ran::MessageAlone as u32 != 0, "packed len={len} should record MessageAlone");
-                let expected = crate::test::official::hash(mode, &msg);
-                assert_eq!(out[0], expected, "packed single batch len={len} flags={flags}");
+                golden.add(&out[0]);
             }
         }
+        golden.check(0x11a4c004da6e74d6);
     }
 
     #[cfg(target_arch = "x86_64")]

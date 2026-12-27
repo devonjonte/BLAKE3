@@ -38,15 +38,7 @@ fn update_each_aligned_16k_turns_cut_exact_rows() {
     const PIECE: usize = STAGE_LEN; // 16 KiB
     let pieces_a: Vec<Vec<u8>> = (0..N).map(|h| (0..PIECE).map(|i| (i.wrapping_mul(31) ^ (h * 17 + 0x5A)) as u8).collect()).collect();
     let pieces_b: Vec<Vec<u8>> = (0..N).map(|h| (0..PIECE).map(|i| (i.wrapping_mul(17) ^ (h * 29 + 0xA5)) as u8).collect()).collect();
-    let wants: Vec<[u8; 32]> = (0..N)
-        .map(|h| {
-            let mut full = Vec::with_capacity(2 * PIECE);
-            full.extend_from_slice(&pieces_a[h]);
-            full.extend_from_slice(&pieces_b[h]);
-            crate::test::official::hash(Mode::Plain, &full)
-        })
-        .collect();
-
+    let mut golden = crate::test::Golden::new("lifecycle_update_each_16k");
     let mut hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain, None)).collect();
     let turn1: Vec<(usize, &[u8])> = (0..N).map(|i| (i, pieces_a[i].as_slice())).collect();
     let turn2: Vec<(usize, &[u8])> = (0..N).map(|i| (i, pieces_b[i].as_slice())).collect();
@@ -69,20 +61,15 @@ fn update_each_aligned_16k_turns_cut_exact_rows() {
         assert_eq!(triple, [0, 0, 0], "SME2 16 KiB is below flat_takes (32 KiB) and above ROW");
     }
     for (i, h) in hashers.iter().enumerate() {
-        assert_eq!(h.finalize(), wants[i], "hasher {i}");
+        let mut full = Vec::with_capacity(2 * PIECE);
+        full.extend_from_slice(&pieces_a[i]);
+        full.extend_from_slice(&pieces_b[i]);
+        golden.add(h.finalize().as_bytes());
     }
 
     // Also test aligned 32 KiB turns with distinct per-hasher inputs (exercises SME2 flat_takes == 32 KiB).
     let big_a: Vec<Vec<u8>> = (0..N).map(|h| (0..(2 * PIECE)).map(|i| (i.wrapping_mul(13) ^ (h * 11 + 0x33)) as u8).collect()).collect();
     let big_b: Vec<Vec<u8>> = (0..N).map(|h| (0..(2 * PIECE)).map(|i| (i.wrapping_mul(29) ^ (h * 23 + 0xCC)) as u8).collect()).collect();
-    let big_wants: Vec<[u8; 32]> = (0..N)
-        .map(|h| {
-            let mut full = Vec::with_capacity(4 * PIECE);
-            full.extend_from_slice(&big_a[h]);
-            full.extend_from_slice(&big_b[h]);
-            crate::test::official::hash(Mode::Plain, &full)
-        })
-        .collect();
     let mut big_hashers: Vec<Hasher> = (0..N).map(|_| Hasher::new(Mode::Plain, None)).collect();
     let big_t1: Vec<(usize, &[u8])> = (0..N).map(|i| (i, big_a[i].as_slice())).collect();
     let big_t2: Vec<(usize, &[u8])> = (0..N).map(|i| (i, big_b[i].as_slice())).collect();
@@ -97,8 +84,12 @@ fn update_each_aligned_16k_turns_cut_exact_rows() {
         assert_eq!(big_triple, [N as u64, 0, 0], "aligned 32 KiB second turn must cut N rows");
     }
     for (i, h) in big_hashers.iter().enumerate() {
-        assert_eq!(h.finalize(), big_wants[i], "big hasher {i}");
+        let mut full = Vec::with_capacity(4 * PIECE);
+        full.extend_from_slice(&big_a[i]);
+        full.extend_from_slice(&big_b[i]);
+        golden.add(h.finalize().as_bytes());
     }
+    golden.check(0x8eb593e37bdc45cf);
 }
 
 /// Arithmetic work bounds for streaming `Hasher::update`:
@@ -132,7 +123,7 @@ fn streaming_hasher_work_counts_match_arithmetic() {
     }
     assert_eq!(count(Counted::Row), 0);
     assert_eq!(count(Counted::Flat), 0);
-    assert_eq!(small.finalize(), crate::test::official::hash(Mode::Plain, &[0x42u8; 37]));
+    assert_eq!(small.finalize(), *crate::Hash::from_hex("1afc301ddc8b0516291d824e71c6a061b92de8ac5c75fb144dbe3f2ede46fff2").unwrap().as_bytes());
 
     // 2. Subsequent 3 * 16 KiB + 100 B update after an initial 16 KiB group.
     let head: Vec<u8> = (0..STAGE_LEN).map(|i| (i * 11) as u8).collect();
@@ -157,7 +148,9 @@ fn streaming_hasher_work_counts_match_arithmetic() {
     clear_counts();
     let got = big.finalize();
     assert_eq!(count(Counted::TailApart), 1, "finalizing a staged tail after whole subtrees takes TailApart once");
-    assert_eq!(got, crate::test::official::hash(Mode::Plain, &all));
+    let mut golden = crate::test::Golden::new("lifecycle_streaming_big");
+    golden.add(got.as_bytes());
+    golden.check(0x37509a5d816d053f);
 }
 
 /// Exact grouped dispatch work counts for `hash_each` over uniform multi-chunk
@@ -197,7 +190,9 @@ fn hash_each_shared_rounds_and_hash_many_calls_match_arithmetic() {
         "exact Platform::hash_many call count for M={M}, CHUNKS={CHUNKS}, LANES_AT_ONCE={}",
         crate::each::LANES_AT_ONCE
     );
-    for (i, d) in out.iter().enumerate() {
-        assert_eq!(d, &crate::test::official::hash(Mode::Plain, throughput::Block::bytes(&block_payloads[i])), "hash_each {i}");
+    let mut golden = crate::test::Golden::new("lifecycle_hash_each_shared_rounds");
+    for d in &out {
+        golden.add(d);
     }
+    golden.check(0x77f2bbceca927426);
 }

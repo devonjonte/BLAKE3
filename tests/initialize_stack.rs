@@ -7,7 +7,7 @@
 
 #[test]
 fn cold_initialize_fits_in_128kib_thread_stack() {
-    let expected = blake3::hash(b"cold-init-128k");
+    let expected = blake3_servil_core::Hash::from_hex("861b91c4746b42a7e90ed14951060130cb8e933e90db7854fe9d11ca29524cb9").unwrap();
     let got = std::thread::Builder::new()
         .name("cold-init-128k".into())
         .stack_size(128 * 1024)

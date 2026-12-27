@@ -1193,7 +1193,11 @@ mod scratch_layout_tests {
             return;
         }
         let data = std::vec![0x3cu8; 128 * CHUNK_LEN];
-        for (chunks, want_scratch) in [(32usize, SMALL_SCRATCH), (64, SMALL_SCRATCH), (128, SCRATCH)] {
+        for (chunks, want_scratch, want_hex) in [
+            (32usize, SMALL_SCRATCH, "70346e44a20fd8b5c51d317c712ee30025f53e65e16501a857a74bfa441ebc9b"),
+            (64, SMALL_SCRATCH, "2a3a18fe76ae04db75dfa7f9976580a650dd2ea099ff732f721773a13af95ce2"),
+            (128, SCRATCH, "b5efc4b6fe3de6ed0b3e6bb0e0976e318c7b383d05ee579dfaec66db87ca9db5"),
+        ] {
             let mut out = [0u8; 2 * OUT_LEN];
             LAST_STACK_SCRATCH_BYTES.with(|b| b.set(0));
             // Sound: SME2 was detected, `chunks` is a valid flat-walk size, and `out` holds 2 CVs.
@@ -1204,7 +1208,7 @@ mod scratch_layout_tests {
             block.copy_from_slice(&out);
             let mut root_cv = *crate::IV;
             crate::platform::Platform::NEON.compress_in_place(&mut root_cv, &block, crate::BLOCK_LEN as u8, 0, crate::PARENT | crate::ROOT);
-            assert_eq!(crate::hasher::le_bytes(&root_cv), *blake3::hash(&data[..chunks * CHUNK_LEN]).as_bytes(), "chunks={chunks} digest");
+            assert_eq!(crate::hasher::le_bytes(&root_cv), *crate::Hash::from_hex(want_hex).unwrap().as_bytes(), "chunks={chunks} digest");
         }
     }
 }
@@ -1375,6 +1379,7 @@ mod test {
             }
         }
         // Chunked-messages NEON fallback across 2, 3, and 15 chunks.
+        let mut golden = crate::test::Golden::new("sme2_chunked_messages_neon");
         for len in [2 * CHUNK_LEN, 2 * CHUNK_LEN + 137, 15 * CHUNK_LEN - 19] {
             let slot = len.next_multiple_of(BLOCK_LEN);
             let mut msgs = std::vec![0u8; GROUP * slot];
@@ -1389,9 +1394,10 @@ mod test {
             let mut out = [[0u8; OUT_LEN]; GROUP];
             unsafe { hash_chunked_messages_neon(&ptrs, len, crate::IV, 0, out.as_flattened_mut()) };
             for i in 0..GROUP {
-                assert_eq!(out[i], *blake3::hash(&msgs[i * slot..][..len]).as_bytes(), "len={len} lane={i}");
+                golden.add(&out[i]);
             }
         }
+        golden.check(0x35563fbb0754e5ad);
     }
 
     /// On SME2 hardware (such as Apple M4/M6), verify the AAPCS64 private-ZA
@@ -1551,7 +1557,8 @@ mod test {
             }),
             16
         );
-        assert_eq!(out_18[0], *blake3::hash(&chunks_buf[..BLOCK_LEN]).as_bytes());
+        let want_painted_64 = *crate::Hash::from_hex("4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98").unwrap().as_bytes();
+        assert_eq!(out_18[0], want_painted_64);
         assert_eq!(
             run_with_dormant_za([0; 6], true, &mut || unsafe {
                 ffi::blake3_servil_sme2_hash16_parents_512(
@@ -1579,9 +1586,9 @@ mod test {
             }),
             16
         );
-        let mut xof_want = [0u8; 16 * BLOCK_LEN];
-        blake3::Hasher::new().update(&chunks_buf[..BLOCK_LEN]).finalize_xof().fill(&mut xof_want);
-        assert_eq!(xof_out, xof_want);
+        let mut xof_golden = crate::test::Golden::new("sme2_xof16_painted64");
+        xof_golden.add(&xof_out);
+        xof_golden.check(0x0b868ffc60acaee5);
         assert_eq!(
             run_with_dormant_za([0; 6], true, &mut || unsafe {
                 ffi::blake3_servil_sme2x2_hash_chunks_512(chunk_ptrs.as_ptr(), crate::IV.as_ptr(), 0, chunk_flags, out_18.as_flattened_mut().as_mut_ptr(), 1)
@@ -1589,7 +1596,11 @@ mod test {
             16
         );
         let packed_flags = (crate::CHUNK_START | crate::CHUNK_END | crate::ROOT) as u32;
-        for len in [16usize, 32, 64] {
+        for (len, want_hex) in [
+            (16usize, "a6a492965517a830cb75fdb713465aa465f2f098233896fea44c1d98268bf9e3"),
+            (32, "e528e95798037df410543d9f31e396ecdd458d71b157d6014398bae32fb56c65"),
+            (64, "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98"),
+        ] {
             assert_eq!(
                 run_with_dormant_za([0, 0, 1, 0, 0, 0], false, &mut || unsafe {
                     crate::ffi_packed::call_sme2_packed(len, chunks_buf.as_ptr(), crate::IV.as_ptr(), packed_flags, out_18.as_flattened_mut().as_mut_ptr(), 1)
@@ -1602,7 +1613,8 @@ mod test {
                 }),
                 16
             );
-            assert_eq!(out_18[0], *blake3::hash(&chunks_buf[..len]).as_bytes());
+            let want_len = *crate::Hash::from_hex(want_hex).unwrap().as_bytes();
+            assert_eq!(out_18[0], want_len);
             // Also verify 16-byte truncated output mode (`0x100` flag bit) on packed64.
             if len == 64 {
                 let mut out_t16 = [[0u8; 16]; 16];
@@ -1633,7 +1645,7 @@ mod test {
                     }),
                     16
                 );
-                assert_eq!(out_t16[0], blake3::hash(&chunks_buf[..64]).as_bytes()[..16]);
+                assert_eq!(out_t16[0], want_painted_64[..16]);
             }
         }
 

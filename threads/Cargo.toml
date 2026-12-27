@@ -19,7 +19,6 @@ blake3-servil-core = { version = "=0.21.0+dev", path = ".." }
 libc = { version = "0.2", default-features = false }
 
 [dev-dependencies]
-blake3 = { version = "=1.8.7", default-features = false, features = ["std"] }
 # tests/shuttle_*.rs: the pool's handshakes under a model checker (pinned and line-by-line audited).
 shuttle = { version = "=0.8.1", default-features = false }
 

@@ -2,6 +2,9 @@
 //! that the calls allow gives the message's hash, and every wrong shape
 //! is refused.
 
+#[path = "common/golden.rs"]
+mod golden;
+
 use blake3_servil_core::throughput::{Cv, LastCv, TreeHasher as Tree, left_len, level_of};
 use blake3_servil_core::{BLOCK_LEN, CHUNK_LEN, Hash, Mode};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,11 +13,6 @@ const KEY: [u8; 32] = [0x6b; 32];
 
 fn message(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i % 251) as u8 ^ (i / 251) as u8).collect()
-}
-
-/// Official BLAKE3's hash of `msg` in the mode `keyed` names.
-fn official(msg: &[u8], keyed: bool) -> [u8; 32] {
-    if keyed { *blake3::keyed_hash(&KEY, msg).as_bytes() } else { *blake3::hash(msg).as_bytes() }
 }
 
 fn tree(keyed: bool) -> Tree {
@@ -31,28 +29,24 @@ fn every_tail_through_two_chunks_matches_official() {
     let prepared = blake3_servil_core::throughput::context_key(context);
     let threshold = 16 * CHUNK_LEN;
     let bytes = message(threshold + BLOCK_LEN);
-    for (label, mode, reference) in [
-        ("plain", Mode::Plain, blake3::Hasher::new()),
-        ("keyed", Mode::Keyed(&key), blake3::Hasher::new_keyed(&key)),
-        ("derive", Mode::DeriveKey(context), blake3::Hasher::new_derive_key(context)),
-        ("prepared", Mode::DeriveKeyWith(&prepared), blake3::Hasher::new_derive_key(context)),
-    ] {
+    let mut g = golden::Golden::new("tree_shape_every_tail_two_chunks");
+    for (label, mode) in
+        [("plain", Mode::Plain), ("keyed", Mode::Keyed(&key)), ("derive", Mode::DeriveKey(context)), ("prepared", Mode::DeriveKeyWith(&prepared))]
+    {
         let tree = Tree::new(mode);
         let local = Tree::new(mode).on_this_core();
         for len in (0..=2 * CHUNK_LEN + 1).chain([threshold - 1, threshold, threshold + 1]) {
             let offset = (len + 1) % BLOCK_LEN;
             let input = &bytes[offset..][..len];
-            let want = reference.clone().update(input).finalize();
-            assert_eq!(tree.hash(input).as_bytes(), want.as_bytes(), "tree {label} {len}");
-            assert_eq!(local.hash(input).as_bytes(), want.as_bytes(), "local {label} {len}");
-            assert_eq!(blake3_servil_core::convenience::hash_with(mode, input).as_bytes(), want.as_bytes(), "cold {label} {len}");
+            let got = *tree.hash(input).as_bytes();
+            g.add(&got);
+            assert_eq!(local.hash(input).as_bytes(), &got, "local {label} {len}");
+            assert_eq!(blake3_servil_core::convenience::hash_with(mode, input).as_bytes(), &got, "cold {label} {len}");
         }
     }
+    g.check(0x776d0ce3d9940a1b);
 }
 
-/// In the two-stage `derive_key` proof, the context and key material
-/// have *independent* lengths. Reuse the prepared key and four receivers
-/// across changes of input size. Compare to upstream, not just each other.
 #[test]
 fn reused_context_and_material_match_official() {
     use blake3_servil_core::{convenience::hash_with, throughput::context_key};
@@ -60,6 +54,7 @@ fn reused_context_and_material_match_official() {
     let sizes = [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 2047, 2048, 2049, 16383, 16384, 16385, 65535, 65536, 65537];
     let bytes = message(65537);
     let ascii = sizes.map(|n| (0..n).map(|i| (b'!' + (i % 93) as u8) as char).collect::<String>());
+    let mut g = golden::Golden::new("tree_shape_reused_context_and_material");
     for context in ascii.iter().map(String::as_str).chain(["é\0β", "e\u{301}\0β"]) {
         let len = context.len();
         let key = context_key(context);
@@ -69,29 +64,25 @@ fn reused_context_and_material_match_official() {
         let pinned = Tree::new(raw).on_this_core();
         let prepared = Tree::new(cached);
         let local = Tree::new(cached).on_this_core();
-        let reference = blake3::Hasher::new_derive_key(context);
         for n in sizes {
             let input = &bytes[..n];
-            let mut oracle = reference.clone();
-            oracle.update(input);
-            let wanted = oracle.finalize();
-            for (name, receiver) in [("raw", &tree), ("pinned", &pinned), ("prepared", &prepared), ("local", &local)] {
-                assert_eq!(receiver.hash(input).as_bytes(), wanted.as_bytes(), "{name} context {len} material {n}");
+            let first = *tree.hash(input).as_bytes();
+            g.add(&first);
+            for (name, receiver) in [("pinned", &pinned), ("prepared", &prepared), ("local", &local)] {
+                assert_eq!(receiver.hash(input).as_bytes(), &first, "{name} context {len} material {n}");
             }
-            assert_eq!(hash_with(raw, input).as_bytes(), wanted.as_bytes(), "cold context {len} material {n}");
-            assert_eq!(hash_with(cached, input).as_bytes(), wanted.as_bytes(), "cached context {len} material {n}");
+            assert_eq!(hash_with(raw, input).as_bytes(), &first, "cold context {len} material {n}");
+            assert_eq!(hash_with(cached, input).as_bytes(), &first, "cached context {len} material {n}");
             if n <= BLOCK_LEN {
-                let mut xof = oracle.finalize_xof();
                 for t in [0, 1, (1u64 << 58) - 1] {
-                    let mut block = [0u8; 32];
-                    xof.set_position(t * 64);
-                    xof.fill(&mut block);
-                    assert_eq!(tree.compressor().compress_at(input, t).as_bytes(), &block, "raw XOF {len} {n} {t}");
-                    assert_eq!(local.compressor().compress_at(input, t).as_bytes(), &block, "local XOF {len} {n} {t}");
+                    let got = *tree.compressor().compress_at(input, t).as_bytes();
+                    g.add(&got);
+                    assert_eq!(local.compressor().compress_at(input, t).as_bytes(), &got, "local XOF {len} {n} {t}");
                 }
             }
         }
     }
+    g.check(0x26a8372ddd4433e0);
 }
 
 /// The lengths tried: every chunk count to 40 with a byte less, exact, and
@@ -233,26 +224,30 @@ fn by_cut(tree: &Tree, msg: &[u8], cut: &[Piece]) -> Hash {
 fn every_allowed_build_gives_blake3s_hash() {
     blake3_servil_core::initialize();
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut g = golden::Golden::new("tree_shape_every_allowed_build");
     let mut builds = 0;
     for len in lengths() {
         let msg = message(len);
         for keyed in [false, true] {
-            let want = official(&msg, keyed);
             let tree = tree(keyed);
-            for level in 0..=6 {
-                assert_eq!(by_pieces(&tree, &msg, level).as_bytes(), &want, "pieces at level {level}, {len} bytes");
+            let first = *by_pieces(&tree, &msg, 0).as_bytes();
+            g.add(&first);
+            builds += 1;
+            for level in 1..=6 {
+                assert_eq!(by_pieces(&tree, &msg, level).as_bytes(), &first, "pieces at level {level}, {len} bytes");
                 builds += 1;
             }
-            assert_eq!(by_recursion(&tree, &msg).as_bytes(), &want, "recursion, {len} bytes");
+            assert_eq!(by_recursion(&tree, &msg).as_bytes(), &first, "recursion, {len} bytes");
             if len > CHUNK_LEN {
                 for _ in 0..8 {
                     let cut = random_cut(&mut rng, len);
-                    assert_eq!(by_cut(&tree, &msg, &cut).as_bytes(), &want, "{len} bytes cut as {cut:?}");
+                    assert_eq!(by_cut(&tree, &msg, &cut).as_bytes(), &first, "{len} bytes cut as {cut:?}");
                     builds += 1;
                 }
             }
         }
     }
+    g.check(0x37e4fa13bb275dbe);
     assert!(builds > 3000, "{builds} builds");
 }
 
@@ -324,12 +319,13 @@ fn stored_values_verify_from_the_root_down() {
             && verify_last(tree, &r, &data[left..], &mut pairs)
     }
     let tree = tree(false);
+    let mut g = golden::Golden::new("tree_shape_stored_values");
     for len in [CHUNK_LEN + 1, 5000, 13 * CHUNK_LEN, 16 * CHUNK_LEN, 37 * CHUNK_LEN + 3] {
         let msg = message(len);
         let mut pairs = Pairs::new();
         let (l, r) = build_last_children(&tree, 0, &msg, &mut pairs);
         let root = tree.root_hash(&l, &r, len as u64);
-        assert_eq!(root.as_bytes(), &official(&msg, false));
+        g.add(root.as_bytes());
         assert!(verify(&tree, &root, &msg, &pairs), "{len} bytes verify");
         // A changed byte of the message, and of any stored pair, is found.
         let mut bad = msg.clone();
@@ -343,6 +339,7 @@ fn stored_values_verify_from_the_root_down() {
             }
         }
     }
+    g.check(0xf0c937d6a2bf6a28);
 }
 
 /// The message `f` panics with, if it panics.
@@ -461,8 +458,10 @@ fn every_wrong_shape_is_refused() {
     let p0123 = tree.parent_cv(&out[0], &out[1]);
     let p4567 = tree.parent_cv(&out[2], &out[3]);
     let all = tree.parent_cv(&p0123, &p4567);
-    assert_eq!(tree.root_hash(&all, &end, len).as_bytes(), &official(&msg[..8 * CHUNK_LEN + 100], false));
-    assert_eq!(tree.root_hash(&p01, &p23.into(), 4 * CHUNK_LEN as u64).as_bytes(), &official(&msg[..4 * CHUNK_LEN], false));
+    let mut g = golden::Golden::new("tree_shape_wrong_shape_valid_end");
+    g.add(tree.root_hash(&all, &end, len).as_bytes());
+    g.add(tree.root_hash(&p01, &p23.into(), 4 * CHUNK_LEN as u64).as_bytes());
+    g.check(0x5c171d37e2413730);
     // A long layer: its parents carry their places, so the next layer is taken too.
     tree.parent_cvs(&many, &mut parents);
     assert_eq!((parents[19].level(), parents[19].index()), (1, 19));
@@ -479,7 +478,7 @@ fn parts_of_five_mebibytes() {
     blake3_servil_core::initialize();
     const MIB: usize = 1 << 20;
     let msg = message(5 * MIB + MIB / 2);
-    let want = official(&msg, false);
+    let mut g = golden::Golden::new("tree_shape_five_mebibytes");
 
     // These calls: 5 MiB is no level's size, whichever level the program names.
     let tree = tree(false);
@@ -489,11 +488,13 @@ fn parts_of_five_mebibytes() {
     refused("a power of two of chunks", "the level of 5 MiB", || level_of((5 * MIB) as u64));
 
     // Parts of 1 MiB are subtrees: the same message, its hash.
-    assert_eq!(by_pieces(&tree, &msg, level_of(MIB as u64)).as_bytes(), &want);
+    let by_1m = *by_pieces(&tree, &msg, level_of(MIB as u64)).as_bytes();
+    g.add(&by_1m);
+    g.check(0x1eec0a1fdd4af7ba);
     // And the shape the tree has: 4 MiB, then the rest.
     let left = tree.subtree_cv(level_of(4 * MIB as u64), 0, &msg[..4 * MIB]);
     let right = tree.last_cv((4 * MIB / CHUNK_LEN) as u64, &msg[4 * MIB..]);
-    assert_eq!(tree.root_hash(&left, &right, msg.len() as u64).as_bytes(), &want);
+    assert_eq!(tree.root_hash(&left, &right, msg.len() as u64).as_bytes(), &by_1m);
 }
 
 /// Two values are equal when they are one subtree's and their bytes are

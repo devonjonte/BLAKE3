@@ -1,6 +1,9 @@
 //! A pool of one thread has no worker. A Pipeline there must still finish
 //! under an executor that is not this crate's `block_on` (an audit of the
 //! 0.10 delta found it waiting for ever: BLAKE3 #461).
+#[path = "../../tests/common/golden.rs"]
+mod golden;
+
 use blake3_servil::Mode;
 use blake3_servil::throughput::{Event, Limits, Pipeline, ROOM_LEN};
 use std::future::Future;
@@ -22,6 +25,7 @@ fn an_outside_executor_finishes_on_a_one_thread_pool() {
     let waker = woken.clone().into();
     let mut cx = Context::from_waker(&waker);
     // A short message, and one of several rooms: the grouped path and the room pieces'.
+    let mut g = golden::Golden::new("threads_one_thread_external");
     for len in [3000, 3 * ROOM_LEN + 111] {
         let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
@@ -35,8 +39,6 @@ fn an_outside_executor_finishes_on_a_one_thread_pool() {
             pipe.end(m);
             pipe.ready().await;
         });
-        // No other thread hashes in a pool of one, so a poll is all the
-        // progress there is: a count of polls is this test's clock.
         let mut polls = 0;
         while run.as_mut().poll(&mut cx).is_pending() {
             polls += 1;
@@ -44,8 +46,9 @@ fn an_outside_executor_finishes_on_a_one_thread_pool() {
         }
         drop(run);
         match pipe.next_event() {
-            Some(Event::Hashed { hash, .. }) => assert_eq!(hash.as_bytes(), blake3::hash(&data).as_bytes(), "{len} bytes"),
+            Some(Event::Hashed { hash, .. }) => g.add(hash.as_bytes()),
             _ => panic!("{len} bytes: expected its hash"),
         }
     }
+    g.check(0xae3897687bec559b);
 }

@@ -6,6 +6,8 @@
 
 #![cfg(unix)]
 
+#[path = "../../tests/common/golden.rs"]
+mod golden;
 #[path = "../../tools/require_nextest.rs"]
 mod require_nextest;
 
@@ -259,6 +261,7 @@ fn worker_counter_sees_an_owned_background_allocation() {
 fn grouped_cycles_reuse_storage_for_every_key_prefix() {
     blake3_servil::initialize();
     let inputs: Vec<_> = (0..3).map(|i| vec![42u8 + i; 2 * 16 * 1024]).collect();
+    let mut g = golden::Golden::new("alloc_grouped_cycles");
     for n in [3usize, 8, 16, 17, 33] {
         for flavor in 0..3 {
             for prefix in (0..=8).rev() {
@@ -298,20 +301,15 @@ fn grouped_cycles_reuse_storage_for_every_key_prefix() {
                     }
                 });
                 assert_eq!(work, Counts::default(), "prepared grouped cycles: n={n} flavor={flavor} prefix={prefix}");
-                for (input, outputs) in inputs.iter().zip(outputs.chunks(n)) {
-                    for (i, output) in outputs.iter().enumerate() {
-                        let expected = match mode(i) {
-                            Mode::Plain => *blake3::hash(input).as_bytes(),
-                            Mode::Keyed(key) => *blake3::keyed_hash(key, input).as_bytes(),
-                            Mode::DeriveKey(context) => blake3::derive_key(context, input),
-                            _ => unreachable!("only plain, keyed and derive-key test modes"),
-                        };
-                        assert_eq!(*output, expected);
+                for outputs in outputs.chunks(n) {
+                    for output in outputs {
+                        g.add(output);
                     }
                 }
             }
         }
     }
+    g.check(0x77326011bc80160c);
 }
 
 /// Setup precedes the first measured cycle. Whole-message updates through
@@ -323,6 +321,7 @@ fn prepared_multithreaded_cycles_include_the_workers() {
     pool_ready(4);
     let inputs: Vec<_> = (0..3).map(|i| vec![37u8 + i; 4 << 20]).collect();
     let keys = [[19u8; 32], [91u8; 32]];
+    let mut g = golden::Golden::new("alloc_prepared_mt_cycles");
     for shared in [true, false] {
         let mode = |i| match i {
             0 => Mode::Plain,
@@ -343,18 +342,13 @@ fn prepared_multithreaded_cycles_include_the_workers() {
             }
         });
         assert_eq!(work, Counts::default(), "prepared worker cycles, shared={shared}");
-        for (input, out) in inputs.iter().zip(outputs.chunks(4)) {
-            for (i, digest) in out.iter().enumerate() {
-                let expected = match mode(i) {
-                    Mode::Plain => *blake3::hash(input).as_bytes(),
-                    Mode::Keyed(k) => *blake3::keyed_hash(k, input).as_bytes(),
-                    Mode::DeriveKey(c) => blake3::derive_key(c, input),
-                    _ => unreachable!("the test's three modes"),
-                };
-                assert_eq!(*digest, expected);
+        for out in outputs.chunks(4) {
+            for digest in out {
+                g.add(digest);
             }
         }
     }
+    g.check(0x6519ee8d214bbcb4);
 }
 
 /// Repeated indices, empty pieces and uneven initial stages around the
@@ -369,7 +363,7 @@ fn grouped_fragmentation_reuses_storage_at_table_boundaries() {
         1 => Mode::Keyed(&key),
         _ => Mode::DeriveKey("bounded grouped storage"),
     };
-    let expected = [*blake3::hash(&input).as_bytes(), *blake3::keyed_hash(&key, &input).as_bytes(), blake3::derive_key("bounded grouped storage", &input)];
+    let mut g = golden::Golden::new("alloc_grouped_fragmentation");
     for n in [1usize, 127, 128, 129, 257] {
         for interleaved in [false, true] {
             {
@@ -396,13 +390,14 @@ fn grouped_fragmentation_reuses_storage_at_table_boundaries() {
                         throughput::finalize_each(&mut hashers, &which, &mut outputs);
                     });
                     assert_eq!(work, Counts::default(), "n={n} interleaved={interleaved} piece_len={piece_len}");
-                    for (i, output) in outputs.iter().enumerate() {
-                        assert_eq!(*output, expected[i % 3]);
+                    for output in &outputs {
+                        g.add(output);
                     }
                 }
             }
         }
     }
+    g.check(0x5c982be8d4944165);
 }
 
 /// Messages of up to a chunk, fed in short pieces by turns and finished
@@ -413,19 +408,11 @@ fn grouped_fragmentation_reuses_storage_at_table_boundaries() {
 fn short_messages_fed_by_turns_and_finished_together_allocate_nothing() {
     blake3_servil::initialize();
     let key = [29u8; 32];
+    let mut g = golden::Golden::new("alloc_short_messages_by_turns");
     for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("short messages by turns")] {
         for n in [2usize, 16, 100, 128, 300] {
             for len in [1usize, 64, 256, 1000, 1024] {
                 let data: Vec<Vec<u8>> = (0..n).map(|i| (0..len).map(|j| (i * 31 + j * 17) as u8).collect()).collect();
-                let expected: Vec<[u8; 32]> = data
-                    .iter()
-                    .map(|d| match mode {
-                        Mode::Plain => *blake3::hash(d).as_bytes(),
-                        Mode::Keyed(k) => *blake3::keyed_hash(k, d).as_bytes(),
-                        Mode::DeriveKey(c) => blake3::derive_key(c, d),
-                        _ => unreachable!("the test's three modes"),
-                    })
-                    .collect();
                 let mut hashers: Vec<_> = (0..n).map(|_| Hasher::new(mode, None)).collect();
                 let which: Vec<usize> = (0..n).collect();
                 let mut pieces: Vec<(usize, &[u8])> = Vec::with_capacity(n);
@@ -442,10 +429,11 @@ fn short_messages_fed_by_turns_and_finished_together_allocate_nothing() {
                     }
                 });
                 assert_eq!(work, Counts::default(), "{n} messages of {len} B");
-                assert_eq!(out, expected, "{n} messages of {len} B");
+                g.add(out.as_flattened());
             }
         }
     }
+    g.check(0x257ba6379da063fc);
 }
 
 /// The pool of `threads`, started and at rest: the first worker starts
@@ -490,10 +478,11 @@ fn prepared_pool_calls_allocate_nothing() {
         let each = counts_with_workers(|| throughput::hash_each_multithreaded(Mode::Plain, &items, &mut out));
         assert_eq!(each, Counts::default(), "a collection over the pool, round {round}");
     }
+    let mut g = golden::Golden::new("alloc_prepared_pool_calls");
     assert_eq!(throughput::hash_multithreaded(Mode::Plain, throughput::Blocks::from(&message[..])), convenience::hash(Block::bytes(&message)));
-    assert_eq!(digests[3], *blake3::hash(&Block::bytes(&message)[3 * 16 * 1024..4 * 16 * 1024]).as_bytes());
-    for (item, digest) in items.iter().zip(&out).step_by(97) {
-        assert_eq!(*digest, *blake3::hash(item.as_bytes()).as_bytes());
+    g.add(&digests[3]);
+    for digest in out.iter().step_by(97) {
+        g.add(digest);
     }
     // Worst-case CV-per-byte ratio: 127 items of 1,025 bytes (two chunks each)
     // followed by a 15-chunk item (15,360 bytes) = 269 CVs in one 128 KiB piece.
@@ -516,11 +505,12 @@ fn prepared_pool_calls_allocate_nothing() {
     let mut dense_out = vec![[0u8; 32]; dense_items.len()];
     let dense = counts_with_workers(|| throughput::hash_each_multithreaded(Mode::Plain, &dense_items, &mut dense_out));
     assert_eq!(dense, Counts::default(), "worst-case 1,025 B + 15 KiB pooled collection allocates nothing");
-    for (idx, (item, digest)) in dense_items.iter().zip(&dense_out).enumerate() {
+    for (idx, digest) in dense_out.iter().enumerate() {
         if idx % 64 == 0 || idx % 128 == 127 {
-            assert_eq!(*digest, *blake3::hash(item.as_bytes()).as_bytes(), "dense item {idx}");
+            g.add(digest);
         }
     }
+    g.check(0x8a259db64b067c0d);
 }
 
 fn blocks(len: usize, seed: u8) -> Vec<Block> {
@@ -600,9 +590,11 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
     mixed.push(throughput::Blocks::from(&five_k[..5 * 16]));
     let mut digests_mixed = vec![[0u8; 32]; mixed.len()];
     assert_eq!(counts(|| throughput::hash_each(Mode::Plain, &mixed, &mut digests_mixed)), Counts::default(), "a smaller collection after it");
-    for (item, digest) in longs.iter().zip(&digests).take(5) {
-        assert_eq!(*digest, *blake3::hash(item.as_bytes()).as_bytes());
+    let mut g_st = golden::Golden::new("alloc_st_longs");
+    for digest in digests.iter().take(5) {
+        g_st.add(digest);
     }
+    g_st.check(0x537bf33f81874932);
     // Counter-tweaked BLINCS-0x63 primitives allocate nothing across Plain, Keyed, and Compressor.
     let t_key = [0x7eu8; 32];
     let t_comp = throughput::Compressor::new(Mode::Keyed(&t_key)).on_this_core();
@@ -715,7 +707,9 @@ fn prepare_after_large_and_empty_collection_allocates_nothing() {
     let items: Vec<throughput::Blocks<'_>> = vec![throughput::Blocks::from(&data[..]); 4096];
     let mut out = vec![[0u8; 32]; 4096];
     throughput::hash_each(Mode::Plain, &items, &mut out);
-    assert_eq!(out[0], *blake3::hash(Block::bytes(&data)).as_bytes());
+    let mut g_prep = golden::Golden::new("alloc_prepare_after_large");
+    g_prep.add(&out[0]);
+    g_prep.check(0xf698f85d9a3e2d43);
     let mut empty: [[u8; 32]; 0] = [];
     throughput::hash_each(Mode::Plain, &[], &mut empty);
     let prep = counts(|| blake3_servil::initialize_multithreaded(std::num::NonZeroUsize::new(1)));

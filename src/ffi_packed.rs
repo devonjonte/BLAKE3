@@ -1270,14 +1270,15 @@ pub(crate) mod tests {
     use crate::OUT_LEN;
     use crate::throughput::hash_many;
 
-    fn check_width<const N: usize>()
+    fn check_width<const N: usize>(golden_name: &'static str, want_golden: u64)
     where
         [[u8; N]]: crate::block::Prepared,
     {
         crate::initialize();
         let key = [0x42u8; 32];
         let ctx = "blake3-servil packed direct-load test";
-        for (m_idx, mode) in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)].into_iter().enumerate() {
+        let mut golden = crate::test::Golden::new(golden_name);
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)] {
             for count in [0usize, 1, 7, 8, 9, 10, 11, 12, 15, 16, 17, 22, 24, 27, 32, 33, 43] {
                 let mut packed = std::vec![[0u8; N]; count];
                 for (i, slot) in packed.iter_mut().enumerate() {
@@ -1287,19 +1288,19 @@ pub(crate) mod tests {
                 }
                 let mut out = std::vec![[0u8; OUT_LEN]; count];
                 hash_many(mode, packed.as_slice(), &mut out);
-                for (i, slot) in packed.iter().enumerate() {
-                    let want = crate::test::official::hash(mode, slot);
-                    assert_eq!(out[i], want, "Packed<{N}> count={count} i={i} mode={m_idx}");
+                for got in &out {
+                    golden.add(got);
                 }
             }
         }
+        golden.check(want_golden);
     }
 
     #[test]
     fn packed_16_32_64_match_official_across_counts_and_modes() {
-        check_width::<16>();
-        check_width::<32>();
-        check_width::<64>();
+        check_width::<16>("ffi_packed_16", 0xb66b172c228ef2db);
+        check_width::<32>("ffi_packed_32", 0x8e28cea9c1d46c26);
+        check_width::<64>("ffi_packed_64", 0xe318770c91af720d);
     }
 
     #[test]
@@ -1397,6 +1398,7 @@ pub(crate) mod tests {
         let avx2_entries = entries_avx2();
         let avx512_entries = entries_avx512();
         let rflags = crate::CHUNK_START | crate::CHUNK_END | crate::ROOT;
+        let mut golden = crate::test::Golden::new("ffi_packed_x86_wide_narrow");
         for wide in [false, true] {
             for (idx, len) in [16usize, 32, 64].into_iter().enumerate() {
                 let p2 = if len == crate::BLOCK_LEN { 0 } else { avx2_entries[idx].1 as usize };
@@ -1427,12 +1429,12 @@ pub(crate) mod tests {
                         assert_eq!(ran.contains(&p2), want_p2, "wide={wide} len={len} count={count} p2");
                     }
                     for i in 0..done {
-                        let want = crate::test::official::hash(Mode::Plain, &input[i * len..(i + 1) * len]);
-                        assert_eq!(out[i], want, "wide={wide} len={len} count={count} lane={i}");
+                        golden.add(&out[i]);
                     }
                 }
             }
         }
+        golden.check(0xfe831c31d05cf349);
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -1458,6 +1460,7 @@ pub(crate) mod tests {
         ];
         let key_bytes = [0x42u8; 32];
         let ctx = "blake3-servil neon packed tail test";
+        let mut golden = crate::test::Golden::new("ffi_packed_neon_padded_tail");
         for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(ctx)] {
             let (key, flags) = mode.key_and_flags();
             for (idx, len) in [16usize, 32, 64].into_iter().enumerate() {
@@ -1503,16 +1506,17 @@ pub(crate) mod tests {
                         );
                     }
                     for i in 0..done {
-                        let want = crate::test::official::hash(mode, &input[i * len..][..len]);
-                        assert_eq!(out[i], want, "NEON packed<{len}> count={count} i={i}");
+                        golden.add(&out[i]);
                     }
                 }
             }
         }
+        golden.check(0x8e5eb14c1c23c4ff);
         // When running on a 512-bit SME2 thread, also verify post-SME2 NEON
         // in-place overlapping tails (16 + 7..=11 and 32 + 8..=10) check both
         // kernels, exact in-place pointer offsets, and distinct per-lane digests.
         if let Some(sme2) = Platform::sme2() {
+            let mut g_sme2 = crate::test::Golden::new("ffi_packed_sme2_plus_neon_tail");
             let sme2_entries = [
                 ffi_sme2::blake3_servil_sme2_packed16 as *const () as usize,
                 ffi_sme2::blake3_servil_sme2_packed32 as *const () as usize,
@@ -1547,11 +1551,11 @@ pub(crate) mod tests {
                         );
                     }
                     for i in 0..done {
-                        let want = crate::test::official::hash(Mode::Keyed(&key_bytes), &input[i * len..][..len]);
-                        assert_eq!(out[i], want, "SME2+NEON packed<{len}> count={count} i={i}");
+                        g_sme2.add(&out[i]);
                     }
                 }
             }
+            g_sme2.check(0x9217b73e8ac9cf96);
         }
     }
 
@@ -1563,6 +1567,7 @@ pub(crate) mod tests {
         let own = Platform::own_core();
         let platforms: &[Platform] = if own == detected { &[detected] } else { &[detected, own] };
         for &platform in platforms {
+            let mut golden = crate::test::Golden::new("ffi_packed_guard_pages");
             for len in [16usize, 32, 64] {
                 for count in [8usize, 10, 11, 16, 19, 21, 22, 24, 26, 27, 32, 43] {
                     for at_end in [false, true] {
@@ -1576,12 +1581,13 @@ pub(crate) mod tests {
                         let mut out = Guarded::new(count * OUT_LEN, at_end);
                         let out_slice = out.bytes().as_chunks_mut::<OUT_LEN>().0;
                         crate::many::hash_many_on(input.bytes(), len, len, &crate::IV, 0, out_slice, platform);
-                        for (i, (msg, got)) in input.bytes().chunks_exact(len).zip(out_slice.iter()).enumerate() {
-                            assert_eq!(*got, crate::test::official::hash(Mode::Plain, msg), "len={len} count={count} at_end={at_end} i={i}");
+                        for got in out_slice.iter() {
+                            golden.add(got);
                         }
                     }
                 }
             }
+            golden.check(0x76a59cbaf53fd25d);
         }
     }
 
@@ -1614,22 +1620,12 @@ pub(crate) mod tests {
         let _ = hash_packed_groups(&input, 16, &crate::IV, 0, &mut out, Platform::detect());
     }
 
-    pub(crate) fn ref_compress_at(key: &CVWords, flags: u8, input: &[u8], counter: u64) -> [u8; OUT_LEN] {
-        let mut block = [0u8; crate::BLOCK_LEN];
-        block[..input.len()].copy_from_slice(input);
-        let xof = crate::test_support::official::compress_xof(key, &block, u8::try_from(input.len()).unwrap(), counter, flags | CHUNK_START | CHUNK_END | ROOT);
-        xof[..OUT_LEN].try_into().unwrap()
-    }
-
-    fn check_tweak_width<const N: usize>() {
+    fn check_tweak_width<const N: usize>(golden_name: &'static str, want_golden: u64) {
         crate::initialize();
         let key = [0x60u8; 32];
         let th = crate::throughput::Compressor::new(Mode::Keyed(&key));
         let th_core = crate::throughput::Compressor::new(Mode::Keyed(&key)).on_this_core();
-        let mut key_words = [0u32; 8];
-        for (w, ch) in key_words.iter_mut().zip(key.chunks_exact(4)) {
-            *w = u32::from_le_bytes(ch.try_into().unwrap());
-        }
+        let mut golden = crate::test::Golden::new(golden_name);
         for count in [0usize, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 15, 16, 17, 19, 20, 22, 31, 32, 33, 48, 63, 64, 67] {
             let mut inputs = std::vec![[0u8; N]; count];
             let mut counters = std::vec![0u64; count];
@@ -1645,32 +1641,32 @@ pub(crate) mod tests {
                     _ => 0xF000_0000_0000_0000u64 | ((i as u64) << 33) | (i as u64),
                 };
             }
-            for hasher in [&th, &th_core] {
-                let mut out16 = std::vec![[0u8; 16]; count];
-                hasher.compress_many_at_trunc16(&inputs, &counters, &mut out16);
-                for i in 0..count {
-                    let want = ref_compress_at(&key_words, crate::KEYED_HASH, &inputs[i], counters[i]);
-                    assert_eq!(out16[i], want[..16], "compress_many_at_trunc16<{N}> count={count} i={i}");
-                    // For t < 2^58, verify bit-exact parity with standard official BLAKE3 keyed XOF seek (64 * t).
-                    if counters[i] < (1u64 << 58) {
-                        let mut xof = blake3::Hasher::new_keyed(&key);
-                        xof.update(&inputs[i]);
-                        let mut reader = xof.finalize_xof();
-                        reader.set_position(counters[i] * 64);
-                        let mut xof_out = [0u8; 32];
-                        reader.fill(&mut xof_out);
-                        assert_eq!(out16[i], xof_out[..16], "XOF seek parity mismatch for N={N} i={i}");
-                    }
+            let mut first = std::vec![[0u8; 16]; count];
+            th.compress_many_at_trunc16(&inputs, &counters, &mut first);
+            let mut second = std::vec![[0u8; 16]; count];
+            th_core.compress_many_at_trunc16(&inputs, &counters, &mut second);
+            assert_eq!(second, first, "compress_many_at_trunc16<{N}> count={count} on_this_core mismatch");
+            for i in 0..count {
+                golden.add(&first[i]);
+                if counters[i] < (1u64 << 58) {
+                    let mut xof = crate::Hasher::new(Mode::Keyed(&key), None);
+                    xof.update(&inputs[i]);
+                    let mut reader = xof.finalize_xof();
+                    reader.set_position(counters[i] * 64);
+                    let mut xof_out = [0u8; 32];
+                    reader.fill(&mut xof_out);
+                    assert_eq!(first[i], xof_out[..16], "XOF seek parity mismatch for N={N} i={i}");
                 }
             }
         }
+        golden.check(want_golden);
     }
 
     #[test]
     fn compress_many_at_16_32_64_match_reference_and_standard_xof() {
-        check_tweak_width::<16>();
-        check_tweak_width::<32>();
-        check_tweak_width::<64>();
+        check_tweak_width::<16>("ffi_packed_tweak_16", 0xa0b494923127aada);
+        check_tweak_width::<32>("ffi_packed_tweak_32", 0x2625373504a3a862);
+        check_tweak_width::<64>("ffi_packed_tweak_64", 0x273fba20ac687617);
     }
 
     // The ordinary XOF kernels give identical bytes, but dropping this dispatch
@@ -1708,6 +1704,7 @@ pub(crate) mod tests {
 
         // 1. Public OutputReader XOF API with 0-byte input at normal, BLINCS-0x63, and u32-wrap positions.
         let starts: [u64; 3] = [0, ((0x8u64) << 54) | ((0x63u64) << 46), 0x0000_0001_FFFF_FFFBu64];
+        let mut g_xof0 = crate::test::Golden::new("ffi_packed_xof_many_zero");
         for start in starts {
             for blocks in [0usize, 1, 7, 8, 9, 11, 15, 16, 17, 22, 31, 32, 33, 47, 48, 64, 67, 99] {
                 let nbytes = blocks * crate::BLOCK_LEN;
@@ -1715,14 +1712,10 @@ pub(crate) mod tests {
                 let mut rdr = crate::Hasher::new(Mode::Keyed(&key), None).finalize_xof();
                 rdr.set_position(start * 64);
                 rdr.fill(&mut got);
-
-                let mut want = std::vec![0u8; nbytes];
-                let mut ref_rdr = blake3::Hasher::new_keyed(&key).finalize_xof();
-                ref_rdr.set_position(start * 64);
-                ref_rdr.fill(&mut want);
-                assert_eq!(got, want, "OutputReader 0B XOF mismatch start={start:#x} blocks={blocks}");
+                g_xof0.add(&got);
             }
         }
+        g_xof0.check(0x6b07c6a09bfc4ce8);
 
         // 2. Direct Platform::xof_many across platforms including u32::MAX wrap, u64::MAX wrap,
         //    and non-zero block with block_len == 0 (must not take the zero-block fast path).
@@ -1846,6 +1839,7 @@ pub(crate) mod tests {
             ffi_neon::blake3_servil_neon_p11_packed_tweak32 as *const () as usize,
             ffi_neon::blake3_servil_neon_p11_packed_tweak64 as *const () as usize,
         ];
+        let mut golden = crate::test::Golden::new("ffi_packed_sme2_overlap_tweak");
         for (idx, len) in [16usize, 32, 64].into_iter().enumerate() {
             for count in [19usize, 22, 27, 31, 35, 44, 79, 80, 85, 90] {
                 let mut input = std::vec![0u8; count * len];
@@ -1861,8 +1855,7 @@ pub(crate) mod tests {
                 assert!(!ran16.contains(&neon_tweak[idx]), "unexpected NEON tweak fallback len={len} count={count}");
 
                 for i in 0..count {
-                    let want = ref_compress_at(&key, flags, &input[i * len..][..len], ctrs[i]);
-                    assert_eq!(out16[i], want[..16], "tweak16 len={len} count={count} i={i}");
+                    golden.add(&out16[i]);
                 }
             }
             let counts32: &[usize] = if len == 64 { &[29, 31, 45, 79, 80, 85, 90] } else { &[29, 31, 44, 45, 76, 78, 79, 85, 90, 95] };
@@ -1880,8 +1873,7 @@ pub(crate) mod tests {
                 assert!(!ran32.contains(&neon_tweak[idx]), "unexpected NEON tweak32 fallback len={len} count={count}");
 
                 for i in 0..count {
-                    let want = ref_compress_at(&key, flags, &input[i * len..][..len], ctrs[i]);
-                    assert_eq!(out32[i], want, "tweak32 len={len} count={count} i={i}");
+                    golden.add(&out32[i]);
                 }
             }
         }
@@ -1903,11 +1895,11 @@ pub(crate) mod tests {
                 let done = hash_packed_tweak_groups::<16>(input.bytes(), 64, ctrs_guarded, &key, flags, out_slice, sme2);
                 assert_eq!(done, count);
                 for i in 0..count {
-                    let want = ref_compress_at(&key, flags, &input.bytes()[i * 64..][..64], ctrs_guarded[i]);
-                    assert_eq!(out_slice[i], want[..16], "guard count={count} at_end={at_end} i={i}");
+                    golden.add(&out_slice[i]);
                 }
             }
         }
+        golden.check(0xb3247168da002876);
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -1919,6 +1911,7 @@ pub(crate) mod tests {
         let at16 = ffi_neon::blake3_servil_aarch64_compress_at16 as *const () as usize;
         let at32 = ffi_neon::blake3_servil_aarch64_compress_at32 as *const () as usize;
 
+        let mut golden = crate::test::Golden::new("ffi_packed_aarch64_compress_one_at");
         for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil compress_at16/32 test")] {
             let (key, flags) = mode.key_and_flags();
             for len in 0usize..=64 {
@@ -1927,19 +1920,23 @@ pub(crate) mod tests {
                     for (i, b) in msg.iter_mut().enumerate() {
                         *b = ((i.wrapping_mul(41) ^ len.wrapping_mul(13) ^ 0x9b) & 0xff) as u8;
                     }
-                    let want = ref_compress_at(&key, flags, &msg, ctr);
+                    let mut first32 = None;
                     for platform in [Platform::NEON, Platform::detect()] {
                         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                         let got32 = compress_one_at::<OUT_LEN>(&msg, ctr, &key, flags, platform);
                         let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                        assert_eq!(got32, want, "compress_one_at<32> len={len} ctr={ctr:#x}");
+                        let expected32 = *first32.get_or_insert_with(|| {
+                            golden.add(&got32);
+                            got32
+                        });
+                        assert_eq!(got32, expected32, "compress_one_at<32> len={len} ctr={ctr:#x}");
                         assert_eq!(ran32.contains(&at16), len <= 16, "at16 dispatch len={len}");
                         assert_eq!(ran32.contains(&at32), (17..=32).contains(&len), "at32 dispatch len={len}");
 
                         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                         let got16 = compress_one_at::<16>(&msg, ctr, &key, flags, platform);
                         let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                        assert_eq!(got16, want[..16], "compress_one_at<16> len={len} ctr={ctr:#x}");
+                        assert_eq!(got16, expected32[..16], "compress_one_at<16> len={len} ctr={ctr:#x}");
                         assert_eq!(ran16.contains(&at16), len <= 16, "at16 trunc16 dispatch len={len}");
                         assert_eq!(ran16.contains(&at32), (17..=32).contains(&len), "at32 trunc16 dispatch len={len}");
                     }
@@ -1956,11 +1953,12 @@ pub(crate) mod tests {
                     *b = ((i.wrapping_mul(29) ^ 0x5c) & 0xff) as u8;
                 }
                 let ctr = 0xdead_beef_cafe_babeu64;
-                let want = ref_compress_at(&key, flags, g.bytes(), ctr);
-                assert_eq!(compress_one_at::<OUT_LEN>(g.bytes(), ctr, &key, flags, Platform::NEON), want, "guard32 len={len} at_end={at_end}");
-                assert_eq!(compress_one_at::<16>(g.bytes(), ctr, &key, flags, Platform::NEON), want[..16], "guard16 len={len} at_end={at_end}");
+                let got32 = compress_one_at::<OUT_LEN>(g.bytes(), ctr, &key, flags, Platform::NEON);
+                golden.add(&got32);
+                assert_eq!(compress_one_at::<16>(g.bytes(), ctr, &key, flags, Platform::NEON), got32[..16], "guard16 len={len} at_end={at_end}");
             }
         }
+        golden.check(0x4d87c1533a684116);
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -1982,6 +1980,7 @@ pub(crate) mod tests {
         ];
 
         // 1. Packed-tweak x4 across widths 16/32/64 B, counts 1..=27, full32 and trunc16.
+        let mut golden = crate::test::Golden::new("ffi_packed_neon_x4_tweak");
         for (idx, len) in [16usize, 32, 64].into_iter().enumerate() {
             for count in 1usize..=27 {
                 let mut input = std::vec![0u8; count * len];
@@ -2003,6 +2002,8 @@ pub(crate) mod tests {
                 {
                     plats.push(sme2);
                 }
+                let mut first16: Option<std::vec::Vec<[u8; 16]>> = None;
+                let mut first32: Option<std::vec::Vec<[u8; OUT_LEN]>> = None;
                 for plat in plats {
                     let mut out16 = std::vec![[0u8; 16]; count];
                     crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
@@ -2011,9 +2012,13 @@ pub(crate) mod tests {
                     assert_eq!(done16, want_done, "x4 t16 len={len} count={count} plat={plat:?}");
                     assert_eq!(ran16.contains(&x4_entries[idx]), want_x4, "x4 t16 ran len={len} count={count}");
                     assert_eq!(ran16.contains(&p11_entries[idx]), want_p11, "p11 t16 ran len={len} count={count}");
-                    for i in 0..done16 {
-                        let want = ref_compress_at(&key, flags, &input[i * len..][..len], ctrs[i]);
-                        assert_eq!(out16[i], want[..16], "x4 t16 digest len={len} count={count} i={i}");
+                    if let Some(ref f16) = first16 {
+                        assert_eq!(&out16[..done16], &f16[..done16]);
+                    } else {
+                        for i in 0..done16 {
+                            golden.add(&out16[i]);
+                        }
+                        first16 = Some(out16);
                     }
 
                     let mut out32 = std::vec![[0u8; OUT_LEN]; count];
@@ -2023,9 +2028,13 @@ pub(crate) mod tests {
                     assert_eq!(done32, want_done, "x4 f32 len={len} count={count} plat={plat:?}");
                     assert_eq!(ran32.contains(&x4_entries[idx]), want_x4, "x4 f32 ran len={len} count={count}");
                     assert_eq!(ran32.contains(&p11_entries[idx]), want_p11, "p11 f32 ran len={len} count={count}");
-                    for i in 0..done32 {
-                        let want = ref_compress_at(&key, flags, &input[i * len..][..len], ctrs[i]);
-                        assert_eq!(out32[i], want, "x4 f32 digest len={len} count={count} i={i}");
+                    if let Some(ref f32) = first32 {
+                        assert_eq!(&out32[..done32], &f32[..done32]);
+                    } else {
+                        for i in 0..done32 {
+                            golden.add(&out32[i]);
+                        }
+                        first32 = Some(out32);
                     }
                 }
             }
@@ -2039,15 +2048,13 @@ pub(crate) mod tests {
                     let out16_s = out16.bytes().as_chunks_mut::<16>().0;
                     let done16 = hash_packed_tweak_groups::<16>(input.bytes(), len, &ctrs, &key, flags, out16_s, Platform::NEON);
                     for i in 0..done16 {
-                        let want = ref_compress_at(&key, flags, &input.bytes()[i * len..][..len], ctrs[i]);
-                        assert_eq!(out16_s[i], want[..16], "guard x4 t16 len={len} count={count} at_end={at_end} i={i}");
+                        golden.add(&out16_s[i]);
                     }
                     let mut out32 = Guarded::new(count * OUT_LEN, at_end);
                     let out32_s = out32.bytes().as_chunks_mut::<OUT_LEN>().0;
                     let done32 = hash_packed_tweak_groups::<OUT_LEN>(input.bytes(), len, &ctrs, &key, flags, out32_s, Platform::NEON);
                     for i in 0..done32 {
-                        let want = ref_compress_at(&key, flags, &input.bytes()[i * len..][..len], ctrs[i]);
-                        assert_eq!(out32_s[i], want, "guard x4 f32 len={len} count={count} at_end={at_end} i={i}");
+                        golden.add(&out32_s[i]);
                     }
                 }
             }
@@ -2073,14 +2080,13 @@ pub(crate) mod tests {
                         hash_one_block_x4_aarch64(input.bytes(), last_len, &mk, mf, out_s);
                         let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                         assert!(ran.contains(&x4_ob), "expected x4_one_block count={count} last_len={last_len}");
-                        for i in 0..count {
-                            let msg = &input.bytes()[i * crate::BLOCK_LEN..][..last_len];
-                            let want = crate::test::official::hash(mode, msg);
-                            assert_eq!(out_s[i], want, "x4_one_block count={count} last_len={last_len} at_end={at_end} i={i}");
+                        for got in out_s.iter() {
+                            golden.add(got);
                         }
                     }
                 }
             }
         }
+        golden.check(0xea698a41b1c871b7);
     }
 }

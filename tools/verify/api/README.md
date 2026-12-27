@@ -58,11 +58,12 @@ workers. Other suites' service slots are separate. In particular, a result
 about the whole-message path does not discharge an incremental hash contract.
 
 [The native integration test](../../../tests/tree_shape.rs)
-`reused_context_and_material_match_official` compares with upstream BLAKE3
-1.8.7. It varies 19 contexts and 17 material lengths independently, including
-UTF-8 with embedded NULs, exact 1 KiB chunks, 16 KiB and 64 KiB boundaries,
-and the last representable XOF block. These 1,938 hash and 456 window
-comparisons exercise the host, not a cross target.
+`reused_context_and_material_match_official` checks against fixed golden test
+vectors (captured from upstream BLAKE3 1.8.7). It varies 19 contexts and 17
+material lengths independently, including UTF-8 with embedded NULs, exact 1 KiB
+chunks, 16 KiB and 64 KiB boundaries, and the last representable XOF block.
+These 1,938 hash and 456 window comparisons exercise the host, not a cross
+target.
 
 ## From initialization to a short hash on Arm64 macOS
 
@@ -235,11 +236,11 @@ review boundaries. The optional [machine-code check](#checking-the-arm64-macos-c
 covers the first of these separately.
 
 For a separate native check, `every_tail_through_two_chunks_matches_official`
-in [tree_shape.rs](../../../tests/tree_shape.rs) compares `TreeHasher::hash`
-with and without pinning and `convenience::hash_with` against official BLAKE3
-1.8.7. It tries all four modes, every byte length from 0 through 2,049 and
-16 KiB minus one, exactly and plus one. This samples the native services;
-it does not discharge the Lean hypotheses.
+in [tree_shape.rs](../../../tests/tree_shape.rs) checks `TreeHasher::hash`
+with and without pinning and `convenience::hash_with` against fixed golden test
+vectors (captured from official BLAKE3 1.8.7). It tries all four modes, every
+byte length from 0 through 2,049 and 16 KiB minus one, exactly and plus one.
+This samples the native services; it does not discharge the Lean hypotheses.
 
 ## What does a run guarantee a caller?
 

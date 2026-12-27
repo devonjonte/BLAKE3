@@ -1265,10 +1265,11 @@ mod test {
         for piece in input.chunks(4096) {
             update_each(&mut hashers, &[(0, piece), (1, piece), (2, piece), (3, piece)]);
         }
-        assert_eq!(hashers[0].clone().finalize(), crate::test::official::hash(Mode::Plain, &input));
-        assert_eq!(hashers[1].clone().finalize(), crate::test::official::hash(Mode::Keyed(&key), &input));
-        assert_eq!(hashers[2].clone().finalize(), crate::test::official::hash(Mode::Plain, &input));
-        assert_eq!(hashers[3].clone().finalize(), crate::test::official::hash(Mode::DeriveKey("cohort separation"), &input));
+        let mut golden = crate::test::Golden::new("each_plain_cohort_separation");
+        golden.add(hashers[0].clone().finalize().as_bytes());
+        golden.add(hashers[1].clone().finalize().as_bytes());
+        golden.add(hashers[2].clone().finalize().as_bytes());
+        golden.add(hashers[3].clone().finalize().as_bytes());
         // Exercise `hash_cohort` directly on a shared plain cohort as well
         // (independent lanes handle mixed x86 AVX2/AVX-512 turns above).
         let mut plain_cohort = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
@@ -1277,8 +1278,9 @@ mod test {
         }
         hash_cohort::<2>(&mut plain_cohort, &[0, 1]);
         for h in &plain_cohort {
-            assert_eq!(h.clone().finalize(), crate::test::official::hash(Mode::Plain, &input[..crate::STAGE_LEN]));
+            golden.add(h.clone().finalize().as_bytes());
         }
+        golden.check(0xd4aa429e75234968);
     }
 
     /// Multi-wave collections exceeding `WAVE_MESSAGES` and `WAVE_CVS` hash
@@ -1301,7 +1303,7 @@ mod test {
     #[test]
     fn finalize_each_groups_only_full_output_lanes() {
         crate::initialize();
-        let expected = crate::test::official::hash(Mode::Plain, b"output selector");
+        let mut g_sel = crate::test::Golden::new("each_output_selector");
         let width = crate::ffi_output::lanes(Platform::detect());
         for n in [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
             let mut hashers: Vec<_> = (0..n)
@@ -1318,9 +1320,12 @@ mod test {
             let turns = crate::COUNTED.with(|c| c[crate::Counted::OutputGroupTurn as usize].get());
             let expected_turns = u64::from(width != 0 && n >= 4);
             assert_eq!(turns, expected_turns, "output group dispatch n={n}");
-            assert!(out.iter().all(|digest| *digest == expected));
+            for digest in &out {
+                g_sel.add(digest);
+            }
             assert!(hashers.iter().all(|h| h.count() == 0));
         }
+        g_sel.check(0x1ca1e127d4483065);
         // Pin prefix_padded_count boundaries and observe real (blocks, padded)
         // calls at pair::hash_many_blocks plus exact output16/output8 call counts
         // across every platform (including count=2, 2+ groups, and AVX2 13..=15 -> 16).
@@ -1347,6 +1352,7 @@ mod test {
         let lens = [0usize, 1, 24, 48, 63, 64, 65, 96, 128, 192, 255, 384, 512, 768, 1000, 1024];
         for plat in crate::test::every_platform() {
             let pw = crate::ffi_output::lanes(plat);
+            let mut g_plat = crate::test::Golden::new("each_hash_by_blocks_x86");
             // Verify actual prefix padding passed to pair::hash_many_blocks.
             for n in [2usize, 4, 5, 7, 8, 9, 12, 13, 15, 16] {
                 let bufs: Vec<Vec<u8>> = (0..n).map(|i| vec![(i as u8).wrapping_mul(17); 256]).collect();
@@ -1356,8 +1362,8 @@ mod test {
                 hash_by_blocks(&slices, crate::IV, 0, &mut out, plat);
                 let calls = crate::pair::BLOCKS_CALLS.with(|c| c.borrow().clone());
                 assert_eq!(calls, vec![(3, crate::ffi_output::prefix_padded_count(n, pw))], "prefix padding {plat:?} n={n}");
-                for (i, buf) in bufs.iter().enumerate() {
-                    assert_eq!(out[i], *blake3::hash(buf).as_bytes(), "prefix {plat:?} n={n} item {i}");
+                for got in &out {
+                    g_plat.add(got);
                 }
             }
             for count in [2usize, 3, 4, 7, 8, 9, 12, 13, 15, 16, 19, 24, 33] {
@@ -1382,10 +1388,11 @@ mod test {
                     }
                 }
                 assert_eq!(calls, want_calls, "hash_by_blocks output calls {plat:?} count={count}");
-                for (i, buf) in bufs.iter().enumerate() {
-                    assert_eq!(out[i], *blake3::hash(buf).as_bytes(), "{plat:?} count={count} item {i}");
+                for got in &out {
+                    g_plat.add(got);
                 }
             }
+            g_plat.check(0x82904133d7ad8a18);
             // Non-zero counter (partial last chunks from hash_each_middle) must
             // NOT enter counter-zero output16/output8 kernels.
             let bufs: Vec<Vec<u8>> = (0..8).map(|i| vec![i as u8; 200]).collect();
@@ -1400,6 +1407,7 @@ mod test {
         // (including SSE4.1 -> width 0 and AVX2 -> width 8 on AVX-512 hosts).
         for p in crate::test::every_platform() {
             let w = crate::ffi_output::lanes(p);
+            let mut g_slots = crate::test::Golden::new("each_finalize_output_slots");
             for n in [2usize, 3, 4, 7, 8, 9, 15, 16, 19, 20, 24, 25, 32] {
                 let mut hashers: Vec<_> = (0..n)
                     .map(|i| {
@@ -1445,11 +1453,11 @@ mod test {
                     }
                 }
                 assert_eq!((done, calls), (want_done, want), "finalize_output_slots w={w} n={n}");
-                for i in 0..n {
-                    let mode = if i % 3 == 1 { Mode::Keyed(&[0x55; 32]) } else { Mode::Plain };
-                    assert_eq!(out[i], crate::test::official::hash(mode, &vec![i as u8; 32 + (i % 32)]), "w={w} n={n} item {i}");
+                for got in &out {
+                    g_slots.add(got);
                 }
             }
+            g_slots.check(0xeba032fc0ad5e86c);
         }
     }
 
@@ -1650,7 +1658,7 @@ mod test {
                 let expected: Vec<[u8; OUT_LEN]> = items.iter().map(|i| *crate::convenience::hash(i).as_bytes()).collect();
                 assert_eq!(out, expected, "{count} items");
             }
-            golden.add(out.as_flattened(), || items.iter().flat_map(|i| crate::test::official::hash(Mode::Plain, i)).collect());
+            golden.add(out.as_flattened());
         }
         golden.check(0x8fa73f9dac40c559);
     }
@@ -1794,9 +1802,11 @@ mod test {
         assert_eq!((hashers[1].staged_len(), hashers[1].count() - hashers[1].staged_len() as u64), (300, 0), "an update's first chunk waits in the stage");
         let keyed_in_turn = if cfg!(any(target_arch = "aarch64", target_arch = "riscv64")) { (300, 0) } else { (0, 300) };
         assert_eq!((hashers[2].staged_len(), hashers[2].count() - hashers[2].staged_len() as u64), keyed_in_turn, "a keyed turn's first chunk");
-        assert_eq!(hashers[0].finalize(), crate::test::official::hash(Mode::Plain, &bytes));
-        assert_eq!(hashers[1].finalize(), crate::test::official::hash(Mode::Plain, &bytes));
-        assert_eq!(hashers[2].finalize(), crate::test::official::hash(Mode::Keyed(&key), &bytes));
+        let mut golden = crate::test::Golden::new("each_turn_stages_first_chunk");
+        golden.add(hashers[0].finalize().as_bytes());
+        golden.add(hashers[1].finalize().as_bytes());
+        golden.add(hashers[2].finalize().as_bytes());
+        golden.check(0x5b7cc99e362e0e55);
     }
 
     /// x86-64 `finalize_each` exact dispatch boundaries for staged plain full
@@ -1808,6 +1818,7 @@ mod test {
     #[test]
     fn x86_finalize_each_batches_staged_plain_chunks_and_short_blocks() {
         crate::initialize();
+        let golden = core::cell::RefCell::new(crate::test::Golden::new("each_x86_finalize_batches"));
         let run_case = |lens: &[usize]| -> (u64, u64, bool) {
             let data: Vec<Vec<u8>> = lens.iter().enumerate().map(|(i, &n)| (0..n).map(|j| ((i * 41 + j * 13) & 0xff) as u8).collect()).collect();
             let mut hashers: Vec<_> = (0..lens.len()).map(|_| Hasher::new(Mode::Plain, None)).collect();
@@ -1826,8 +1837,8 @@ mod test {
             });
             crate::ROUNDED_WIDTH.with(|w| w.set(0));
             finalize_each(&mut hashers, &which, &mut out);
-            for (d, got) in data.iter().zip(&out) {
-                assert_eq!(*got, crate::test::official::hash(Mode::Plain, d), "len={}", d.len());
+            for got in &out {
+                golden.borrow_mut().add(got);
             }
             assert!(hashers.iter().all(|h| h.count() == 0));
             let rounded = crate::ROUNDED_WIDTH.with(|w| w.get()) != 0;
@@ -1857,6 +1868,7 @@ mod test {
         assert_eq!(run_case(&[1024; 131]), (5, 0, true), "131 full chunks cross the 128-index window and round window 2");
         // Straddling with a singleton in window 2 (128 full + 1 full): window 2 finishes scalar.
         assert_eq!(run_case(&[1024; 129]), (4, 0, false), "129 full chunks finish the 129th scalar in window 2");
+        golden.into_inner().check(0x80f5b6fabc795ad7);
     }
 
     /// Messages fed by turns and finished together match the official
@@ -1867,6 +1879,7 @@ mod test {
     fn messages_fed_by_turns_finish_together_and_reset() {
         crate::initialize();
         let key = [37; 32];
+        let mut golden = crate::test::Golden::new("each_messages_fed_by_turns");
         for n in [2, 16, 17, 64, 128, 130] {
             for len in [0, 1, 63, 64, 65, 255, 1023, 1024, 1025, 2048, 16385] {
                 for width in [17, 256] {
@@ -1881,16 +1894,19 @@ mod test {
                         let which: Vec<_> = (0..n).rev().collect();
                         let mut out = vec![[0; 32]; n];
                         finalize_each(&mut hashers, &which, &mut out);
-                        for (&i, got) in which.iter().zip(&out) {
-                            assert_eq!(*got, crate::test::official::hash(mode, &data[i]), "n={n}, len={len}, width={width}");
+                        for got in &out {
+                            golden.add(got);
                         }
                         assert!(hashers.iter().all(|h| h.count() == 0));
                         finalize_each(&mut hashers, &which, &mut out);
-                        assert!(out.iter().all(|got| *got == crate::test::official::hash(mode, &[])));
+                        for got in &out {
+                            golden.add(got);
+                        }
                     }
                 }
             }
         }
+        golden.check(0x77c689eed78ecd09);
     }
 
     /// AArch64: of the hashers one finish names, the plain messages of up
@@ -1908,6 +1924,7 @@ mod test {
         // whole blocks before their last, so they take a group call on a
         // CPU without SHA-3 too, whose shortest messages take none.
         let lens = [511usize, 1, 1024, 64, 65, 0, 63];
+        let mut golden = crate::test::Golden::new("each_aarch64_staged_first_chunks");
         for n in [3usize, 17, 128, 200] {
             let data: Vec<Vec<u8>> =
                 (0..n).map(|i| (0..if i % 5 == 3 { 3000 } else { lens[i % lens.len()] }).map(|j| (i * 37 + j * 13) as u8).collect()).collect();
@@ -1927,8 +1944,8 @@ mod test {
             let mut out = vec![[0; 32]; n];
             crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].set(0));
             finalize_each(&mut hashers, &which, &mut out);
-            for (&i, got) in which.iter().zip(&out) {
-                assert_eq!(*got, crate::test::official::hash(mode(i), &data[i]), "n={n}, message {i}");
+            for got in &out {
+                golden.add(got);
             }
             assert!(crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].get()) > 0, "the staged first chunks went by their blocks");
             assert!(hashers.iter().all(|h| h.count() == 0));
@@ -1940,7 +1957,9 @@ mod test {
         let mut out = [[0; 32]; 2];
         crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].set(0));
         finalize_each(&mut hashers, &[0, 1], &mut out);
-        assert_eq!(out, [crate::test::official::hash(Mode::Plain, &long[..700]), crate::test::official::hash(Mode::Plain, &long)]);
+        golden.add(&out[0]);
+        golden.add(&out[1]);
+        golden.check(0xbd8bbe1dc633eb61);
         assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].get()), 0, "one message of up to a chunk finishes alone");
     }
 
@@ -1959,33 +1978,31 @@ mod test {
         let secret = [0x9du8; crate::KEY_LEN];
         let entry = crate::sme2::ffi::blake3_servil_sme2_hash16_messages_512 as *const () as usize;
         let ran = || crate::RAN_ENTRIES.with(|r| r.borrow().contains(&entry));
+        let mut golden = crate::test::Golden::new("each_sme2_whole_block_table");
         for mode in [Mode::Plain, Mode::Keyed(&secret), Mode::DeriveKey("a table of whole blocks")] {
             let mut room = core::mem::MaybeUninit::uninit();
             let (key, flags) = mode.key(&mut room);
-            // Every whole-block length of up to a chunk (1..=16 blocks).
             for len in (64usize..=1024).step_by(64) {
                 for count in [1usize, 15, 16, 17, 31, 32, 63, 64, 127, 128] {
                     let data: Vec<Vec<u8>> = (0..count).map(|i| (0..len).map(|j| (i * 37 + j * 11) as u8).collect()).collect();
                     let items: Vec<&[u8]> = data.iter().map(|d| &d[..]).collect();
-                    let expected: Vec<_> = items.iter().map(|i| crate::test::official::hash(mode, i)).collect();
                     let mut out = vec![[0u8; OUT_LEN]; count];
                     crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                     hash_by_blocks(&items, key, flags, &mut out, Platform::SME2);
-                    assert_eq!(out, expected, "{count} x {len}");
+                    golden.add(out.as_flattened());
                     assert_eq!(ran(), count * len >= crate::SME2_SIZED_LEN, "the message kernel at {count} x {len}");
                 }
             }
-            // One message a byte short: the table is no longer of one length.
             let mut data: Vec<Vec<u8>> = (0..128).map(|i| (0..1024).map(|j| (i * 37 + j * 11) as u8).collect()).collect();
             data[1].pop();
             let items: Vec<&[u8]> = data.iter().map(|d| &d[..]).collect();
-            let expected: Vec<_> = items.iter().map(|i| crate::test::official::hash(mode, i)).collect();
             let mut out = vec![[0u8; OUT_LEN]; 128];
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             hash_by_blocks(&items, key, flags, &mut out, Platform::SME2);
-            assert_eq!(out, expected);
+            golden.add(out.as_flattened());
             assert!(!ran(), "the message kernel takes messages of one length");
         }
+        golden.check(0xfbd8f00f8af4a8cc);
     }
 
     /// A piece that outlasts its hasher's stage waits for the turn's flush
@@ -2009,16 +2026,16 @@ mod test {
         update_each(&mut hashers, &second);
         let passes = crate::COUNTED.with(|c| c[crate::Counted::HeldPass as usize].get());
         assert_eq!(passes, (N / TABLE) as u64, "every stage hashed in full passes of the table");
+        let mut golden = crate::test::Golden::new("each_outlasting_pieces");
         for h in &hashers {
-            assert_eq!(h.clone().finalize(), crate::test::official::hash(Mode::Plain, &input));
+            golden.add(h.clone().finalize().as_bytes());
         }
-        // Two pieces of one hasher in one turn apply in order: the second
-        // waits while the first's rest does.
         let mut pair = vec![Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
         let (a, b) = input.split_at(crate::STAGE_LEN + 100);
         update_each(&mut pair, &[(0, a), (1, &input[..7]), (0, b), (1, &input[7..])]);
-        assert_eq!(pair[0].clone().finalize(), crate::test::official::hash(Mode::Plain, &input));
-        assert_eq!(pair[1].clone().finalize(), crate::test::official::hash(Mode::Plain, &input));
+        golden.add(pair[0].clone().finalize().as_bytes());
+        golden.add(pair[1].clone().finalize().as_bytes());
+        golden.check(0xf8d007bd739b51bd);
     }
 
     /// Public mode and independent-parent availability choose the held
@@ -2041,16 +2058,15 @@ mod test {
         let mut input = vec![0u8; crate::STAGE_LEN];
         crate::test::paint_test_input(&mut input);
         let (a, b, c) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        let golden = core::cell::RefCell::new(crate::test::Golden::new("each_held_groups_pass_by_mode"));
         let passes = |modes: &[Mode]| {
             let mut hashers: Vec<Hasher> = modes.iter().map(|&m| Hasher::new(m, None)).collect();
-            // Pieces shorter than a group, so each hasher's group fills in
-            // its stage and is held for the turn.
             let pieces: Vec<(usize, &[u8])> = input.chunks(4096).flat_map(|piece| (0..modes.len()).map(move |i| (i, piece))).collect();
             crate::COUNTED.with(|c| c[crate::Counted::HeldPass as usize].set(0));
             update_each(&mut hashers, &pieces);
             let passes = crate::COUNTED.with(|c| c[crate::Counted::HeldPass as usize].get());
-            for (h, &m) in hashers.iter().zip(modes) {
-                assert_eq!(h.clone().finalize(), crate::test::official::hash(m, &input));
+            for h in &hashers {
+                golden.borrow_mut().add(h.clone().finalize().as_bytes());
             }
             passes
         };
@@ -2070,6 +2086,7 @@ mod test {
         let bounded = 600usize.div_ceil(TABLE) as u64;
         assert_eq!(passes(&[Mode::Keyed(&a); 600]), if independent { bounded } else { 600 }, "600 keyed hashers, bounded public route");
         assert_eq!(passes(&[Mode::Plain; 600]), bounded, "600 plain hashers, bounded passes");
+        golden.into_inner().check(0xc827447095c45353);
     }
 
     /// Parent rows cross messages and the ready-table boundary. Distinct
@@ -2077,6 +2094,7 @@ mod test {
     #[test]
     fn held_workspace_preserves_distinct_message_rows() {
         crate::initialize();
+        let mut golden = crate::test::Golden::new("each_held_workspace_rows");
         for n in [2usize, 15, 16, 17, 31, 32, 33, 127, 128, 129, 257] {
             let count = n.min(TABLE);
             let mut workspace = HeldWorkspace::<TABLE>::new();
@@ -2104,12 +2122,13 @@ mod test {
                     update_each(&mut hashers, &pieces);
                     assert!(hashers.iter().all(|h| h.held_group().is_none()), "each turn completes its held stages");
                 }
-                for (i, (h, input)) in hashers.iter_mut().zip(&inputs).enumerate() {
+                for (h, input) in hashers.iter_mut().zip(&inputs) {
                     h.update(&input[2 * crate::STAGE_LEN..]);
-                    assert_eq!(h.clone().finalize(), crate::test::official::hash(mode(i), input), "n={n} flavor={flavor} row={i}");
+                    golden.add(h.clone().finalize().as_bytes());
                 }
             }
         }
+        golden.check(0x44d4f36b106d65bb);
     }
 
     /// With public shape fixed, changing key equality or the number of
@@ -2120,6 +2139,7 @@ mod test {
         crate::initialize();
         let input = vec![42u8; 2 * crate::STAGE_LEN];
         for platform in crate::test::every_platform() {
+            let mut g_disp = crate::test::Golden::new("each_held_dispatch_prefixes");
             for n in [3usize, 8, 16, 17, 33] {
                 for mixed in [false, true] {
                     let mut reference = None;
@@ -2172,12 +2192,13 @@ mod test {
                         } else {
                             reference = Some(work);
                         }
-                        for (i, h) in hashers.iter().enumerate() {
-                            assert_eq!(h.clone().finalize(), crate::test::official::hash(mode(i), &input));
+                        for h in &hashers {
+                            g_disp.add(h.clone().finalize().as_bytes());
                         }
                     }
                 }
             }
+            g_disp.check(0x58a9a250ca46665b);
         }
     }
 
@@ -2192,6 +2213,7 @@ mod test {
             if width == 0 {
                 continue;
             }
+            let mut g_part = crate::test::Golden::new("each_held_key_groups_partition");
             for n in [2usize, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
                 for flavor in 0..4 {
                     let keys: Vec<[u8; 32]> = (0..n).map(|i| core::array::from_fn(|j| (i * 37 + j * 11) as u8)).collect();
@@ -2229,18 +2251,14 @@ mod test {
                         let end = offsets[i] + crate::STAGE_LEN;
                         assert_eq!(hashers[i].staged_len(), 0);
                         assert_eq!(hashers[i].count(), end as u64);
-                        assert_eq!(
-                            *hashers[i].clone().finalize().as_bytes(),
-                            crate::test::official::hash(modes[i], &data[i][..end]),
-                            "{platform:?} n={n} lane={i} flavor={flavor}"
-                        );
+                        g_part.add(hashers[i].clone().finalize().as_bytes());
                         hashers[i].update(&data[i][end..]);
-                        assert_eq!(*hashers[i].clone().finalize().as_bytes(), crate::test::official::hash(modes[i], &data[i]));
+                        g_part.add(hashers[i].clone().finalize().as_bytes());
                         let mut reader = hashers[i].clone().finalize_xof();
                         reader.set_position(13);
                         let mut out = [0u8; 129];
                         reader.fill(&mut out);
-                        assert_eq!(out.as_slice(), crate::test::official::xof(modes[i], &data[i], 13, out.len()));
+                        g_part.add(out.as_slice());
                     }
                     let partitions = crate::COUNTED.with(|c| c[crate::Counted::HeldPass as usize].get());
                     // Below INDEPENDENT_MIN a keyed hasher hashes alone, and the plain ones together.
@@ -2271,6 +2289,7 @@ mod test {
                     }
                 }
             }
+            g_part.check(0xa611fdba035797e5);
         }
     }
 
@@ -2289,6 +2308,7 @@ mod test {
             .collect();
         for platform in crate::test::every_platform() {
             let independent = independent_lanes(platform) != 0;
+            let mut g_pass = crate::test::Golden::new("each_held_passes_key_indep");
             for n in [3, 600] {
                 for flavor in 0..3 {
                     let mode = |i| match flavor {
@@ -2314,11 +2334,12 @@ mod test {
                         if independent || flavor == 0 { n.div_ceil(TABLE) as u64 } else { n as u64 },
                         "key-independent passes: {platform:?} n={n} flavor={flavor}"
                     );
-                    for (i, h) in hashers.iter().enumerate() {
-                        assert_eq!(h.clone().finalize(), crate::test::official::hash(mode(i), &input));
+                    for h in &hashers {
+                        g_pass.add(h.clone().finalize().as_bytes());
                     }
                 }
             }
+            g_pass.check(0xe315d9bfa4d24a98);
         }
     }
 
@@ -2434,7 +2455,9 @@ mod test {
                 let items = crate::test::items(&blocks, &slices);
                 let mut out = [[0u8; OUT_LEN]; 2];
                 tree.hash_each(&items, &mut out);
-                let matched = out[0] == *blake3::hash(&msg_a).as_bytes() && out[1] == *blake3::hash(&msg_b).as_bytes();
+                let want_a = *crate::Hash::from_hex("2121ed40890ee876c9f2eb20bcc6eb1bca4c3898f104edb9ebe51d3cd289e5ef").unwrap().as_bytes();
+                let want_b = *crate::Hash::from_hex("7300927ed09ec3be372e3e2e8829bd89cd56d9cab0a9974cbf4414e49ea7b027").unwrap().as_bytes();
+                let matched = out[0] == want_a && out[1] == want_b;
                 self.ok.store(matched, Ordering::SeqCst);
             }
         }
@@ -2454,7 +2477,7 @@ mod test {
             let items = crate::test::items(&blocks, &slices);
             let mut out = [[0u8; OUT_LEN]; 1];
             crate::throughput::hash_each(Mode::Plain, &items, &mut out);
-            assert_eq!(out[0], *blake3::hash(&msg).as_bytes());
+            assert_eq!(out[0], *crate::Hash::from_hex("686a5bebbfc3a88452735bd75047c0a1cd1bce7d971daead68e981977f06e1cd").unwrap().as_bytes());
         })
         .join()
         .expect("thread teardown with hash_each must not panic");
@@ -2469,7 +2492,7 @@ mod test {
     fn hash_held_selects_smallest_cohort_tier() {
         crate::initialize();
         let data = std::vec![0x42u8; crate::STAGE_LEN + 17];
-        let expected = *blake3::hash(&data).as_bytes();
+        let expected = *crate::Hash::from_hex("df4f6c7abc5f1af223f6506e2868476d9c1f79a7f9b5d93ecac5d806b4cab594").unwrap().as_bytes();
         for (count, expected_tier) in [(1usize, 1usize), (2, 16), (16, 16), (17, 16), (33, 16)] {
             let mut hashers: std::vec::Vec<Hasher> = (0..count).map(|_| Hasher::new(Mode::Plain, None)).collect();
             LAST_COHORT_TIER.with(|t| t.set(0));
@@ -2495,9 +2518,9 @@ mod test {
     fn small_held_cohorts_fit_in_64kib_stack() {
         crate::initialize();
         let data = std::vec![0x42u8; crate::STAGE_LEN + 97];
-        let expected_plain = *blake3::hash(&data).as_bytes();
+        let expected_plain = *crate::Hash::from_hex("92e09f61d2bba15b1e16130902e227ecd293a8cf733421888932b81aeaa112b9").unwrap().as_bytes();
         let key = [0x5Au8; 32];
-        let expected_keyed = *blake3::keyed_hash(&key, &data).as_bytes();
+        let mut g_keyed = crate::test::Golden::new("each_small_held_cohorts_keyed");
         for (count, keyed_first, piece_len) in [
             (1usize, false, 4096usize),
             (2, false, 4096),
@@ -2525,7 +2548,11 @@ mod test {
                 .expect("spawn 64 KiB thread")
                 .join()
                 .expect("held cohort must fit in 64 KiB stack");
-            assert_eq!(first, if keyed_first { expected_keyed } else { expected_plain }, "cohort of {count} (keyed={keyed_first}) first");
+            if keyed_first {
+                g_keyed.add(&first);
+            } else {
+                assert_eq!(first, expected_plain, "cohort of {count} (keyed={keyed_first}) first");
+            }
             assert_eq!(last, expected_plain, "cohort of {count} (keyed={keyed_first}) last");
             #[cfg(target_arch = "x86_64")]
             if keyed_first && count >= INDEPENDENT_MIN && matches!(Platform::detect(), Platform::AVX2 | Platform::AVX512) {
@@ -2533,6 +2560,7 @@ mod test {
             }
             let _ = saw_independent;
         }
+        g_keyed.check(0xeedab1eb1ba2060d);
     }
 
     /// Every middle chunk count (`2..=15`, exact and partial tails `1, 63, 64,
@@ -2576,11 +2604,12 @@ mod test {
         let slices: std::vec::Vec<&[u8]> = raw.iter().map(|v| v.as_slice()).collect();
         let blocks = crate::test::messages(&slices);
         let items = crate::test::items(&blocks, &slices);
-        for (m, mode) in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("each middle simd")].into_iter().enumerate() {
+        let mut golden = crate::test::Golden::new("each_middle_all_chunk_counts");
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("each middle simd")] {
             let mut out = std::vec![[0u8; OUT_LEN]; items.len()];
             crate::throughput::hash_each(mode, &items, &mut out);
-            for (i, s) in slices.iter().enumerate() {
-                assert_eq!(out[i], crate::test::official::hash(mode, s), "mode={m} item {i} len={}", s.len());
+            for got in &out {
+                golden.add(got);
             }
         }
 
@@ -2608,8 +2637,8 @@ mod test {
                 c[crate::Counted::HashManyCall as usize].set(0);
             });
             crate::throughput::hash_each(Mode::Plain, &it, &mut out);
-            for (i, msg) in s.iter().enumerate() {
-                assert_eq!(out[i], crate::test::official::hash(Mode::Plain, msg), "15-chunk count={count} i={i}");
+            for got in &out {
+                golden.add(got);
             }
             let by_blocks = crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].get());
             let hash_many = crate::COUNTED.with(|c| c[crate::Counted::HashManyCall as usize].get());
@@ -2652,16 +2681,16 @@ mod test {
             let mut out = std::vec![[0u8; OUT_LEN]; lens.len()];
             crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].set(0));
             crate::throughput::hash_each(Mode::Plain, &it, &mut out);
-            for (i, msg) in s.iter().enumerate() {
-                assert_eq!(out[i], crate::test::official::hash(Mode::Plain, msg), "{label} i={i}");
+            for got in &out {
+                golden.add(got);
             }
             let got_calls = crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].get());
             assert_eq!(got_calls, want_calls, "{label}: exact ByBlocksCall count");
         }
 
         // All-small collection returns via the fast block path.
+        let small_bufs = [fill(64), fill(128)];
         if block_lanes {
-            let small_bufs = [fill(64), fill(128)];
             let s: std::vec::Vec<&[u8]> = small_bufs.iter().map(|v| v.as_slice()).collect();
             let b = crate::test::messages(&s);
             let it = crate::test::items(&b, &s);
@@ -2669,12 +2698,15 @@ mod test {
             crate::COUNTED.with(|c| c[crate::Counted::EachRound as usize].set(0));
             crate::throughput::hash_each(Mode::Plain, &it, &mut out);
             assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::EachRound as usize].get()), 0);
-            for (i, msg) in s.iter().enumerate() {
-                assert_eq!(out[i], crate::test::official::hash(Mode::Plain, msg), "all-small fast exit i={i}");
+            let mut g_small = crate::test::Golden::new("each_middle_all_small");
+            for got in &out {
+                g_small.add(got);
             }
+            g_small.check(0x3c7713c05f34ab2a);
         }
 
         // BY_BLOCKS_AT_ONCE + 1 items at the same counter (c = 1, k = 7 -> 64/16 + 1 = 5 calls).
+        golden.check(0xcfaf28a52998842b);
         let over_full = BY_BLOCKS_AT_ONCE + 1;
         let bufs: std::vec::Vec<std::vec::Vec<u8>> = (0..over_full).map(|_| fill(CHUNK_LEN + 512)).collect();
         let s: std::vec::Vec<&[u8]> = bufs.iter().map(|v| v.as_slice()).collect();
@@ -2683,9 +2715,15 @@ mod test {
         let mut out = std::vec![[0u8; OUT_LEN]; over_full];
         crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].set(0));
         crate::throughput::hash_each(Mode::Plain, &it, &mut out);
-        for (i, msg) in s.iter().enumerate() {
-            assert_eq!(out[i], crate::test::official::hash(Mode::Plain, msg), "over_full i={i}");
+        let mut g_over = crate::test::Golden::new("each_middle_over_full");
+        for got in &out {
+            g_over.add(got);
         }
+        g_over.check(match BY_BLOCKS_AT_ONCE {
+            64 => 0xdd0c389b24082e81,
+            128 => 0x9b9b7f89acda583f,
+            n => panic!("no fixed golden for BY_BLOCKS_AT_ONCE {n}"),
+        });
         let got_calls = crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].get());
         let want_over_full = if block_lanes { (BY_BLOCKS_AT_ONCE as u64 / 16) + 1 } else { 0 };
         assert_eq!(got_calls, want_over_full, "BY_BLOCKS_AT_ONCE + 1 same-counter partial tails flush exactly");
@@ -2702,6 +2740,10 @@ mod test {
         assert!(res.is_err(), "out-of-range piece index must panic");
         let mut out = [[0u8; OUT_LEN]; 1];
         crate::throughput::finalize_each(&mut hs, &[0], &mut out);
-        assert_eq!(out[0], crate::test::official::hash(Mode::Plain, b""), "prior hasher must not suffer partial suffix loss on out-of-range panic");
+        assert_eq!(
+            out[0],
+            *crate::Hash::from_hex("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262").unwrap().as_bytes(),
+            "prior hasher must not suffer partial suffix loss on out-of-range panic"
+        );
     }
 }

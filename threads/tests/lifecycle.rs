@@ -11,6 +11,8 @@
 
 use blake3_servil::{Mode, throughput::*};
 
+#[path = "../../tests/common/golden.rs"]
+mod golden;
 #[path = "../../tools/require_nextest.rs"]
 mod require_nextest;
 
@@ -61,14 +63,6 @@ use std::{
 /// each: a Pipeline that ignored its key or its context fails here.
 const KEY: [u8; 32] = [7; 32];
 const MODES: [Mode<'static>; 3] = [Mode::Plain, Mode::Keyed(&KEY), Mode::DeriveKey("BLAKE3-Servil Pipeline lifecycle test")];
-fn official(mode: Mode<'static>, bytes: &[u8]) -> [u8; 32] {
-    match mode {
-        Mode::Plain => *blake3::hash(bytes).as_bytes(),
-        Mode::Keyed(key) => *blake3::keyed_hash(key, bytes).as_bytes(),
-        Mode::DeriveKey(context) => blake3::derive_key(context, bytes),
-        _ => unreachable!(),
-    }
-}
 
 struct Counter(AtomicUsize, thread::Thread);
 impl Wake for Counter {
@@ -115,11 +109,10 @@ struct Open {
 enum Owed<'a> {
     Hash(Vec<u8>, Option<Lent<'a>>, bool),
     Abort,
-    Batch(Vec<[u8; 32]>),
+    Batch(usize),
 }
-struct Walk<'a> {
+struct Walk<'a, 'g> {
     p: Pipeline<usize, Vec<u8>>,
-    mode: Mode<'static>,
     limits: Limits,
     open: Vec<Open>,
     rooms: Vec<(Room, usize)>,
@@ -127,10 +120,11 @@ struct Walk<'a> {
     data: &'a [u8],
     next: usize,
     ready: bool,
+    g: &'g mut golden::Golden,
 }
-impl<'a> Walk<'a> {
-    fn new(mode: Mode<'static>, limits: Limits, data: &'a [u8]) -> Self {
-        Self { p: Pipeline::new(mode, limits), mode, limits, open: vec![], rooms: vec![], owed: VecDeque::new(), data, next: 0, ready: false }
+impl<'a, 'g> Walk<'a, 'g> {
+    fn new(mode: Mode<'static>, limits: Limits, data: &'a [u8], g: &'g mut golden::Golden) -> Self {
+        Self { p: Pipeline::new(mode, limits), limits, open: vec![], rooms: vec![], owed: VecDeque::new(), data, next: 0, ready: false, g }
     }
     fn choices(&self) -> Vec<Step> {
         use Step::*;
@@ -170,7 +164,7 @@ impl<'a> Walk<'a> {
         match (event, owed) {
             (Event::Hashed { tag: t, hash, owner }, Owed::Hash(bytes, loan, owned)) => {
                 assert_eq!(t, tag);
-                assert_eq!(*hash.as_bytes(), official(self.mode, &bytes));
+                self.g.add(hash.as_bytes());
                 assert_eq!(owner.as_deref(), owned.then_some(bytes.as_slice()));
                 drop(loan);
             }
@@ -178,10 +172,10 @@ impl<'a> Walk<'a> {
                 assert_eq!(t, tag);
                 assert!(owner.is_none());
             }
-            (Event::Batch { tag: t, batch, digests }, Owed::Batch(expect)) => {
+            (Event::Batch { tag: t, batch, digests }, Owed::Batch(expect_len)) => {
                 assert_eq!(t, tag);
-                assert_eq!(batch.len(), expect.len());
-                assert_eq!(&*digests, &expect);
+                assert_eq!(batch.len(), expect_len);
+                self.g.add(digests.as_flattened());
             }
             _ => panic!("wrong event kind for tag {tag}"),
         }
@@ -254,14 +248,12 @@ impl<'a> Walk<'a> {
                     }
                     Step::Batch(_) => {
                         let mut batch = OwnedBatch::new(73, 3);
-                        let mut expected = vec![];
                         for j in 0..3 {
                             let b = &self.data[tag % 251 + j..][..73];
                             batch.set(j, b);
-                            expected.push(official(self.mode, b));
                         }
                         self.p.batch(m, batch, vec![[0; 32]; 3].into());
-                        Owed::Batch(expected)
+                        Owed::Batch(3)
                     }
                     _ => unreachable!(),
                 };
@@ -282,14 +274,14 @@ impl<'a> Walk<'a> {
 }
 /// `Pipeline::new`, the Pipeline that takes no owners: a message on loan,
 /// and one through a Room where it has one.
-async fn without_owners(mode: Mode<'static>, limits: Limits, data: &[u8]) {
+async fn without_owners(mode: Mode<'static>, limits: Limits, data: &[u8], g: &mut golden::Golden) {
     let mut p = Pipeline::<usize>::new(mode, limits);
     let m = p.message(1, None).await;
     // Sound: `data` outlives the Pipeline, and the guard is held until its event is taken.
     let guard = unsafe { p.lent(m, &data[..1025]) };
     p.ready().await;
     let Some(Event::Hashed { tag: 1, hash, owner: None }) = p.next_event() else { panic!("the loan's event") };
-    assert_eq!(*hash.as_bytes(), official(mode, &data[..1025]));
+    g.add(hash.as_bytes());
     drop(guard);
     {
         let mut pb = Pipeline::<usize, (), blake3_servil::throughput::Packed<32>>::new(mode, Limits { messages: 1, rooms: 0 });
@@ -300,11 +292,11 @@ async fn without_owners(mode: Mode<'static>, limits: Limits, data: &[u8]) {
         }
         pb.batch(mb, packed, vec![[0u8; 32]; 4].into_boxed_slice());
         pb.ready().await;
-        let Some(Event::Batch { batch, digests, .. }) = pb.next_event() else {
+        let Some(Event::Batch { digests, .. }) = pb.next_event() else {
             panic!("expected packed Event::Batch");
         };
         for i in 0..4 {
-            assert_eq!(digests[i], official(mode, &batch[i]));
+            g.add(&digests[i]);
         }
     }
     if limits.rooms > 0 {
@@ -316,22 +308,22 @@ async fn without_owners(mode: Mode<'static>, limits: Limits, data: &[u8]) {
         p.end(m);
         p.ready().await;
         let Some(Event::Hashed { tag: 2, hash, owner: None }) = p.next_event() else { panic!("the Room's event") };
-        assert_eq!(*hash.as_bytes(), official(mode, &data[..37]));
+        g.add(hash.as_bytes());
     }
     assert!(p.next_event().is_none());
 }
 async fn exercise() {
+    let mut g = golden::Golden::new("threads_pipeline_lifecycle_exercise");
     let data: Vec<_> = (0..3 * 1024 * 1024 + 1).map(|j| (j % 251) as u8).collect();
     let mut paths = 0;
     for messages in 1..=3 {
         for rooms in 0..=2 {
             let limits = Limits { messages, rooms };
-            without_owners(MODES[(messages + rooms) % 3], limits, &data).await;
-            // Replay rather than clone a Pipeline with live workers. Each digit chooses one legal step in the current state.
+            without_owners(MODES[(messages + rooms) % 3], limits, &data, &mut g).await;
             const DEPTH: usize = 5;
             let mut digits = [0; DEPTH];
             loop {
-                let mut w = Walk::new(MODES[paths % 3], limits, &data[..ROOM_LEN + 251]);
+                let mut w = Walk::new(MODES[paths % 3], limits, &data[..ROOM_LEN + 251], &mut g);
                 let mut widths = [0; DEPTH];
                 for d in 0..DEPTH {
                     let choices = w.choices();
@@ -350,12 +342,13 @@ async fn exercise() {
     const SEED: u64 = 0x774aa90;
     eprintln!("seed {SEED:#x}");
     let mut rng = SplitMix64(SEED);
-    let mut w = Walk::new(MODES[1], Limits { messages: 3, rooms: 2 }, &data);
+    let mut w = Walk::new(MODES[1], Limits { messages: 3, rooms: 2 }, &data, &mut g);
     for _ in 0..2300 {
         let choices = w.choices();
         w.step(choices[rng.range(choices.len())]).await;
     }
     w.finish().await;
+    g.check(0x19d6becb48421c8b);
 }
 fn run(n: usize) {
     blake3_servil::initialize_multithreaded(Some(n.try_into().unwrap()));
@@ -382,7 +375,9 @@ fn a_pipeline_and_its_tokens_move_to_another_thread_mid_message() {
         let Some(Event::Hashed { tag: 9, hash, owner: None }) = p.next_event() else { panic!("the message's event") };
         *hash.as_bytes()
     });
-    assert_eq!(there.join().unwrap(), official(mode, &data));
+    let mut g = golden::Golden::new("threads_pipeline_move_thread");
+    g.add(&there.join().unwrap());
+    g.check(0x77195542272ac815);
 }
 #[test]
 fn keyed_pipeline_with_owners_and_batches_mixes_owned_and_packed() {
@@ -400,18 +395,19 @@ fn keyed_pipeline_with_owners_and_batches_mixes_owned_and_packed() {
     let (m0, m1) = block_on(async { (p.message(0, None).await, p.message(1, None).await) });
     p.owned(m0, owned_msg.clone());
     p.batch(m1, packed, vec![[0u8; 32]; 1030].into_boxed_slice());
+    let mut g = golden::Golden::new("threads_pipeline_keyed_mix");
     let mut got = 0;
     while got < 2 {
         match p.next_event() {
             Some(Event::Hashed { tag: 0, hash, owner: Some(buf) }) => {
                 assert_eq!(buf, owned_msg);
-                assert_eq!(*hash.as_bytes(), official(mode, &owned_msg));
+                g.add(hash.as_bytes());
                 got += 1;
             }
             Some(Event::Batch { tag: 1, batch, digests }) => {
                 assert_eq!(batch.len(), 1030);
                 for i in 0..1030 {
-                    assert_eq!(digests[i], official(mode, &batch[i]));
+                    g.add(&digests[i]);
                 }
                 got += 1;
             }
@@ -419,6 +415,7 @@ fn keyed_pipeline_with_owners_and_batches_mixes_owned_and_packed() {
             None => block_on(p.ready()),
         }
     }
+    g.check(0xff59f9dd37f54f8b);
 }
 #[test]
 fn both_executors_deliver_the_promised_events_without_workers() {

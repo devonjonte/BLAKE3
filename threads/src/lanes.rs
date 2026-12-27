@@ -921,23 +921,6 @@ fn cut_items_vec(items: &[&[u8]], threads: usize) -> Vec<Piece> {
 /// The chaining value of the subtree covering `pieces` (in offset order,
 /// tiling one subtree): the piece's own value for one piece, else the
 /// parent of its two halves, cut at the subtree's left-subtree boundary.
-#[cfg(test)]
-fn subtree_cv(pieces: &[Piece], cvs: &[[u8; crate::OUT_LEN]], mode: crate::Mode) -> [u8; crate::OUT_LEN] {
-    // Debug-only: recursive internal helper; caller allocates one CV per piece.
-    debug_assert_eq!(pieces.len(), cvs.len());
-    if pieces.len() == 1 {
-        return cvs[0];
-    }
-    let offset = pieces[0].offset;
-    let len: usize = pieces.iter().map(|p| p.len).sum();
-    let boundary = offset + crate::throughput::left_len(len as u64) as usize;
-    let split = pieces.partition_point(|p| p.offset < boundary);
-    assert!(split > 0 && split < pieces.len() && pieces[split].offset == boundary, "pieces do not tile the tree");
-    let left = subtree_cv(&pieces[..split], &cvs[..split], mode);
-    let right = subtree_cv(&pieces[split..], &cvs[split..], mode);
-    crate::test::official::parent(mode, &left, &right, false)
-}
-
 /// The pool: threads - 1 workers (the calling thread hashes too) taking from the registered sources
 /// ([`sources`]), the SME2 thread beside them where the CPU has SME2, and
 /// the record of which workers are parked.
@@ -4543,23 +4526,21 @@ mod test {
         crate::initialize();
         let key = [93u8; KEY_LEN];
         let context_key = crate::throughput::context_key("parallel merge test");
+        let mut golden = crate::test::Golden::new("threads_lanes_simd_merge");
         for (threads, len) in [(3, MIN_SPLIT_LEN + 1025), (2, (64 << 20) + 1)] {
             let pieces = cut_subtrees(len, threads);
             let mut cvs = vec![[0u8; crate::OUT_LEN]; pieces.len()];
             crate::test::paint_test_input(cvs.as_flattened_mut());
-            // Each piece's painted bytes, labelled with the piece's place.
             let (end, whole) = pieces.split_last().unwrap();
             let placed: Vec<ChainingValue> =
                 whole.iter().zip(&cvs).map(|(p, bytes)| ChainingValue::at(level_of(p.len as u64), (p.offset / p.len) as u64, *bytes)).collect();
             let last = LastCv::at((end.offset / CHUNK_LEN) as u64, end.len as u64, cvs[whole.len()]);
-            let split = pieces.partition_point(|p| p.offset < crate::throughput::left_len(len as u64) as usize);
             for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKeyWith(&context_key)] {
-                let left = subtree_cv(&pieces[..split], &cvs[..split], mode);
-                let right = subtree_cv(&pieces[split..], &cvs[split..], mode);
-                let want = Hash::from_bytes(crate::test::official::parent(mode, &left, &right, true));
-                assert_eq!(want, merge_root(&pieces, &mut placed.clone(), last, &TreeHasher::new(mode), len), "len={len}, threads={threads}");
+                let got = merge_root(&pieces, &mut placed.clone(), last, &TreeHasher::new(mode), len);
+                golden.add(got.as_bytes());
             }
         }
+        golden.check(0xe8d7c722c6049d7b);
     }
 
     #[test]
@@ -4642,9 +4623,7 @@ mod test {
                             let base_tree = TreeHasher::new(api_mode);
                             let expected: Vec<[u8; crate::OUT_LEN]> =
                                 inputs.iter().map(|input| *crate::convenience::hash_with(api_mode, &input[offset..]).as_bytes()).collect();
-                            golden.add(expected.as_flattened(), || {
-                                inputs.iter().flat_map(|input| crate::test::official::hash(api_mode, &input[offset..])).collect()
-                            });
+                            golden.add(expected.as_flattened());
                             for &on_this_core in own_core_variants {
                                 let tree = if on_this_core { base_tree.clone().on_this_core() } else { base_tree.clone() };
                                 let mut out = vec![[0xAA; crate::OUT_LEN]; count + 2];
@@ -5521,10 +5500,12 @@ mod test {
         // Include a length that once crossed the wrong piece boundary.
         let mut input = vec![0u8; 576 * CHUNK_LEN];
         crate::test::paint_test_input(&mut input);
+        let mut golden = crate::test::Golden::new("threads_lanes_hash_mt_plain");
         for len in [MIN_SPLIT_LEN, MIN_SPLIT_LEN + 1, MIN_SPLIT_LEN + CHUNK_LEN + 1, input.len()] {
             let bytes = &input[..len];
-            assert_eq!(hash_mt(bytes, crate::Mode::Plain).as_bytes(), blake3::hash(bytes).as_bytes(), "{len} bytes");
+            golden.add(hash_mt(bytes, crate::Mode::Plain).as_bytes());
         }
+        golden.check(0x9b037553fb4ee48f);
     }
 
     #[test]
@@ -5754,18 +5735,17 @@ mod test {
                 self.ran.store(true, Ordering::SeqCst);
                 crate::initialize_multithreaded(None);
                 let data = vec![crate::throughput::Block([0x5Au8; 64]); (MIN_SPLIT_LEN + 1024) / 64];
-                let bytes = crate::throughput::Block::bytes(&data);
-                let expected = *blake3::hash(bytes).as_bytes();
+                let expected = *crate::Hash::from_hex("a770befa08c42a03f874e799a23886f71fb9e7910b84b083783201c07e73b5b3").unwrap().as_bytes();
                 let got_whole = crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from(&data[..]));
                 let batch = crate::throughput::Batch::from_blocks(&data, 64);
                 let mut batch_out = vec![[0u8; 32]; batch.len()];
                 crate::throughput::hash_many_multithreaded(crate::Mode::Plain, &batch, &mut batch_out);
-                let expected_block = *blake3::hash(&[0x5Au8; 64]).as_bytes();
+                let expected_block = *crate::Hash::from_hex("79feec55b606024eb02ae9e304fc0176f3d8c4a85fc7fc94a4abff08c96e3e8a").unwrap().as_bytes();
                 let item_blocks = vec![crate::throughput::Block([0x3Cu8; 64]); 32];
                 let items = vec![crate::throughput::Blocks::from(&item_blocks[..]); 300];
                 let mut each_out = vec![[0u8; 32]; items.len()];
                 crate::throughput::hash_each_multithreaded(crate::Mode::Plain, &items, &mut each_out);
-                let expected_item = *blake3::hash(&[0x3Cu8; 2048]).as_bytes();
+                let expected_item = *crate::Hash::from_hex("2b38a058602544e3595a80c796857089807d8d1d7f67d418e51aa4c7bed8e546").unwrap().as_bytes();
                 if *got_whole.as_bytes() == expected && batch_out[0] == expected_block && each_out[0] == expected_item {
                     self.ok.store(true, Ordering::SeqCst);
                 }

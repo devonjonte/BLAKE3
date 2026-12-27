@@ -213,15 +213,13 @@ fn rooms_owned_lent_and_modes_match_reference_across_boundaries() {
     ];
 
     // The same limits across modes exercise the reuse of PipeSlot.
+    let mut g = crate::test::Golden::new("pipeline_rooms_owned_lent_modes");
     for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("pipeline derive"), Mode::DeriveKeyWith(&ctx_key)] {
         let expected = lens.map(|len| {
             let bytes = &input[..len];
-            match mode {
-                Mode::Plain => *blake3::hash(bytes).as_bytes(),
-                Mode::Keyed(key) => *blake3::keyed_hash(key, bytes).as_bytes(),
-                Mode::DeriveKey(context) => blake3::derive_key(context, bytes),
-                Mode::DeriveKeyWith(_) => blake3::derive_key("pipeline modes", bytes),
-            }
+            let got = *convenience::hash_with(mode, bytes).as_bytes();
+            g.add(&got);
+            got
         });
         let mut pipe: Pipeline<_> = Pipeline::new(mode, Limits { messages: 4, rooms: 3 });
         for (idx, &len) in lens.iter().enumerate() {
@@ -301,6 +299,7 @@ fn rooms_owned_lent_and_modes_match_reference_across_boundaries() {
             }
         }
     }
+    g.check(0x44c32883ea1f6ec9);
 }
 
 #[test]
@@ -1010,15 +1009,17 @@ fn no_reap_group_pressure_refreshes_seen_group_epoch() {
         pipe.owned(m, input_for(i));
     }
     let evs = drain_all(&mut pipe, 257);
+    let mut g = crate::test::Golden::new("pipeline_inline_keyed_257");
     for (i, ev) in evs.into_iter().enumerate() {
         match ev {
             Event::Hashed { tag, hash, .. } => {
                 assert_eq!(tag, i);
-                assert_eq!(hash.as_bytes(), blake3::keyed_hash(&key, &input_for(i)).as_bytes());
+                g.add(hash.as_bytes());
             }
             _ => panic!("expected Hashed"),
         }
     }
+    g.check(0x270d57454a350273);
 }
 
 /// A commit that finds no piece node free takes back the finished ones
@@ -2905,8 +2906,9 @@ fn one_thread_pool_pipeline_allocates_zero_worker_tickets() {
         let lent = unsafe { p.lent(m, &msg) };
         block_on(p.ready());
         drop(lent);
+        let mut g = crate::test::Golden::new("pipeline_one_thread_pool");
         match p.next_event() {
-            Some(Event::Hashed { tag: 7, hash, .. }) => assert_eq!(hash.as_bytes(), blake3::hash(&msg).as_bytes()),
+            Some(Event::Hashed { tag: 7, hash, .. }) => g.add(hash.as_bytes()),
             _ => panic!("expected Hashed event"),
         }
         drop(p);
@@ -2922,9 +2924,10 @@ fn one_thread_pool_pipeline_allocates_zero_worker_tickets() {
         block_on(p2.ready());
         drop(lent2);
         match p2.next_event() {
-            Some(Event::Hashed { tag: 9, hash, .. }) => assert_eq!(hash.as_bytes(), blake3::hash(&big).as_bytes()),
+            Some(Event::Hashed { tag: 9, hash, .. }) => g.add(hash.as_bytes()),
             _ => panic!("expected Hashed event for multi-piece loan"),
         }
+        g.check(0x0c4611078a0eac98);
         return;
     }
     let exe = std::env::current_exe().unwrap();
@@ -3153,6 +3156,7 @@ fn batch_plans_and_non_batch_dispatch_locality_contract() {
     pipe.publish_open();
     let expected_after_reap: &[(u32, usize, u8, u32, bool)] =
         &[(10, one_ticket_count, 0, 1, true), (11, 4, 3, 1, true), (12, 0, 0, 1, true), (13, multi_ticket_count, 7, 0, false)];
+    let mut g = crate::test::Golden::new("pipeline_batch_plans_reap");
     for &(expected_tag, expected_count, seed, want_in_flight, s2_plan_live) in expected_after_reap {
         let ev = loop {
             if let Some(ev) = pipe.try_reap_one() {
@@ -3168,8 +3172,8 @@ fn batch_plans_and_non_batch_dispatch_locality_contract() {
         assert_eq!(digests.len(), expected_count, "returned digest count for tag {tag}");
         let want_batch = make_batch(expected_count, seed);
         assert_eq!(batch.bytes(), want_batch.bytes(), "returned batch input bytes must match seed for tag {tag}");
-        for (idx, digest) in digests.iter().enumerate() {
-            assert_eq!(*digest, *blake3::hash(&want_batch.bytes()[idx * 64..(idx + 1) * 64]).as_bytes());
+        for digest in digests.iter() {
+            g.add(digest);
         }
         if is_registered {
             assert_eq!(pipe.batches_in_flight, want_in_flight, "batches_in_flight after reaping tag {tag}");
@@ -3177,6 +3181,7 @@ fn batch_plans_and_non_batch_dispatch_locality_contract() {
             assert_eq!(pipe.bufs.batch_plans[s2].is_some(), s2_plan_live, "slot s2 plan state after reaping tag {tag}");
         }
     }
+    g.check(0x97fec50529c970ec);
     assert_eq!(pipe.batches_in_flight, 0);
     assert!(pipe.bufs.batch_plans.iter().all(Option::is_none), "all batch plans must retire after drain");
 
@@ -3279,10 +3284,16 @@ fn custom_mode_reuse_across_groups_and_pipelines_leaves_default_clean() {
     let limits = Limits { messages: 8, rooms: 4 };
     let short_data = [0x19u8; 128];
     let long_data = vec![0x7Au8; TASK_LEN * 2 + 17];
-    let want_plain_short = blake3::hash(&short_data);
-    let want_keyed_short = blake3::keyed_hash(&key, &short_data);
-    let want_plain_long = blake3::hash(&long_data);
-    let want_keyed_long = blake3::keyed_hash(&key, &long_data);
+    let want_plain_short = convenience::hash(&short_data);
+    let want_keyed_short = convenience::hash_with(Mode::Keyed(&key), &short_data);
+    let want_plain_long = convenience::hash(&long_data);
+    let want_keyed_long = convenience::hash_with(Mode::Keyed(&key), &long_data);
+    let mut g_custom = crate::test::Golden::new("pipeline_custom_mode_reuse");
+    g_custom.add(want_plain_short.as_bytes());
+    g_custom.add(want_keyed_short.as_bytes());
+    g_custom.add(want_plain_long.as_bytes());
+    g_custom.add(want_keyed_long.as_bytes());
+    g_custom.check(0x812d2d39feaf43d1);
 
     let mut p1 = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, limits);
     let m_ab = block_on(p1.message_with(Mode::Plain, 0, Some(64)));
@@ -3506,7 +3517,9 @@ fn piece_slots_tracks_active_multi_room_slots_in_o1_and_reclaims_in_alloc_piece_
         }
         block_on(pipe.ready());
     };
-    assert_eq!((tag2, *hash2.as_bytes()), (2, *blake3::hash(&d2).as_bytes()));
+    let mut g_ps = crate::test::Golden::new("pipeline_piece_slots_reclaim");
+    assert_eq!(tag2, 2);
+    g_ps.add(hash2.as_bytes());
     assert_eq!(pipe.piece_slots, [6]);
     assert_eq!(pipe.room_streams[2].piece_slot_pos, NONE);
     assert_eq!(pipe.room_streams[6].piece_slot_pos, 0);
@@ -3519,7 +3532,8 @@ fn piece_slots_tracks_active_multi_room_slots_in_o1_and_reclaims_in_alloc_piece_
         }
         block_on(pipe.ready());
     };
-    assert_eq!((tag6, *hash6.as_bytes()), (6, *blake3::hash(&d6).as_bytes()));
+    assert_eq!(tag6, 6);
+    g_ps.add(hash6.as_bytes());
     assert!(pipe.piece_slots.is_empty());
     assert_eq!(pipe.room_streams[6].piece_slot_pos, NONE);
     for pad in [pad0, pad1, pad3, pad5] {
@@ -3620,7 +3634,11 @@ fn piece_slots_tracks_active_multi_room_slots_in_o1_and_reclaims_in_alloc_piece_
             block_on(p2.ready());
         }
     }
-    assert_eq!(got, [(30, *blake3::hash(&data_u).as_bytes()), (10, *blake3::hash(&data_a).as_bytes()), (20, *blake3::hash(&data_b).as_bytes())]);
+    assert_eq!([got[0].0, got[1].0, got[2].0], [30, 10, 20]);
+    g_ps.add(&got[0].1);
+    g_ps.add(&got[1].1);
+    g_ps.add(&got[2].1);
+    g_ps.check(0xbc716c0ab0f00800);
     assert!(p2.piece_slots.is_empty());
     p2.abort(pad0);
     for pad in pads_mid {
@@ -3651,8 +3669,9 @@ fn test_pipeline_length_hint_64k_fast_path_and_lying_hints() {
         }
         block_on(p.ready());
     };
+    let mut g_hint = crate::test::Golden::new("pipeline_length_hint_64k");
     let Event::Hashed { tag: 1, hash, .. } = ev else { panic!("expected Hashed(1)") };
-    assert_eq!(*hash.as_bytes(), *blake3::hash(&data64).as_bytes());
+    g_hint.add(hash.as_bytes());
 
     // 2. Lying `Some(ROOM_LEN)` followed by a second commit (128 KiB and 64 KiB + 123 B and 64 KiB + 0 B).
     for tail_len in [ROOM_LEN, 123, 0] {
@@ -3676,7 +3695,7 @@ fn test_pipeline_length_hint_64k_fast_path_and_lying_hints() {
             block_on(p.ready());
         };
         let Event::Hashed { tag: 2, hash, .. } = ev else { panic!("expected Hashed(2)") };
-        assert_eq!(*hash.as_bytes(), *blake3::hash(&full).as_bytes(), "tail_len={tail_len}");
+        g_hint.add(hash.as_bytes());
     }
 
     // 3. Lying `Some(ROOM_LEN)` under `rooms == 1` forces `flush_sealed_short_rooms` to promote cleanly without deadlock.
@@ -3701,7 +3720,7 @@ fn test_pipeline_length_hint_64k_fast_path_and_lying_hints() {
         block_on(p1.ready());
     };
     let Event::Hashed { tag: 3, hash, .. } = ev else { panic!("expected Hashed(3)") };
-    assert_eq!(*hash.as_bytes(), *blake3::hash(&full128).as_bytes());
+    g_hint.add(hash.as_bytes());
 
     // 4. Abort & keyed mode with `Some(ROOM_LEN)` release room credits and match reference.
     let mut m_ab = block_on(p1.message(4, Some(ROOM_LEN as u64)));
@@ -3732,7 +3751,8 @@ fn test_pipeline_length_hint_64k_fast_path_and_lying_hints() {
         block_on(p1.ready());
     };
     let Event::Hashed { tag: 5, hash, .. } = ev else { panic!("expected Hashed(5)") };
-    assert_eq!(*hash.as_bytes(), *blake3::keyed_hash(&key, &data64).as_bytes());
+    g_hint.add(hash.as_bytes());
+    g_hint.check(0x77effc30fde024ed);
 }
 
 #[test]
@@ -3793,19 +3813,20 @@ fn finish_multi_slot_dispatches_batch_and_slice_from_desc_kind() {
     let m_batch = block_on(pipe.message(2, None));
     pipe.batch(m_batch, batch, vec![[0u8; OUT_LEN]; 256].into_boxed_slice());
 
+    let mut g_ms = crate::test::Golden::new("pipeline_multi_slot_dispatch");
     let mut saw_slice = false;
     let mut saw_batch = false;
     while !(saw_slice && saw_batch) {
         if let Some(ev) = pipe.next_event() {
             match ev {
                 Event::Hashed { tag: 1, hash, .. } => {
-                    assert_eq!(*hash.as_bytes(), *blake3::hash(&slice_data).as_bytes());
+                    g_ms.add(hash.as_bytes());
                     saw_slice = true;
                 }
                 Event::Batch { tag: 2, digests, .. } => {
                     assert_eq!(digests.len(), 256);
-                    for (i, d) in digests.iter().enumerate() {
-                        assert_eq!(d, blake3::hash(&[i as u8; 64]).as_bytes());
+                    for d in digests.iter() {
+                        g_ms.add(d);
                     }
                     saw_batch = true;
                 }
@@ -3815,4 +3836,5 @@ fn finish_multi_slot_dispatches_batch_and_slice_from_desc_kind() {
             block_on(pipe.ready());
         }
     }
+    g_ms.check(0xf0a99bcbacbe259d);
 }

@@ -69,14 +69,6 @@ dev-criteria = "agent-safe-to-run"
 version = "1.1.1"
 criteria = "agent-safe-to-run"
 
-[[exemptions.blake3]]
-version = "1.8.7"
-criteria = "agent-safe-to-run"
-
-[[exemptions.cc]]
-version = "1.4.3"
-criteria = "agent-safe-to-run"
-
 [[exemptions.generator]]
 version = "0.8.13"
 criteria = "agent-safe-to-run"

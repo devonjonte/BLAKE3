@@ -334,46 +334,6 @@ fn test_windows_init_wait_uses_blocking_sleep_not_yield() {
     assert!(!code.contains("Sleep(0);"), "ensure_slow must not use Sleep(0) on Windows");
 }
 
-/// The kernels servil shares a name with official BLAKE3 1.8.7, with
-/// official linked into this binary (a dev-dependency): each of servil's
-/// bindings reaches an entry of its own, and both crates hash alike.
-#[test]
-#[cfg(target_arch = "x86_64")]
-fn test_official_kernels_and_ours_stay_apart() {
-    // Official's names, as its own assembly exports them.
-    unsafe extern "C" {
-        fn blake3_compress_in_place_sse41();
-        fn blake3_compress_xof_sse41();
-        fn blake3_hash_many_sse41();
-        fn blake3_hash_many_avx2();
-    }
-    #[cfg(target_arch = "x86_64")]
-    unsafe extern "C" {
-        fn blake3_compress_in_place_avx512();
-        fn blake3_compress_xof_avx512();
-        fn blake3_hash_many_avx512();
-    }
-    crate::initialize();
-    let input = core::hint::black_box([42u8; 4096]);
-    assert_eq!(crate::hash_serial(&input, crate::IV, 0).as_bytes(), blake3::hash(&input).as_bytes());
-    #[allow(unused_mut)]
-    let mut pairs: Vec<(&str, *const (), *const ())> = vec![
-        ("compress_in_place_sse41", crate::sse41::ffi::blake3_servil_compress_in_place_sse41 as *const (), blake3_compress_in_place_sse41 as *const ()),
-        ("compress_xof_sse41", crate::sse41::ffi::blake3_servil_compress_xof_sse41 as *const (), blake3_compress_xof_sse41 as *const ()),
-        ("hash_many_sse41", crate::sse41::ffi::blake3_servil_hash_many_sse41 as *const (), blake3_hash_many_sse41 as *const ()),
-        ("hash_many_avx2", crate::avx2::ffi::blake3_servil_hash_many_avx2 as *const (), blake3_hash_many_avx2 as *const ()),
-    ];
-    #[cfg(target_arch = "x86_64")]
-    pairs.extend([
-        ("compress_in_place_avx512", crate::avx512::ffi::blake3_servil_compress_in_place_avx512 as *const (), blake3_compress_in_place_avx512 as *const ()),
-        ("compress_xof_avx512", crate::avx512::ffi::blake3_servil_compress_xof_avx512 as *const (), blake3_compress_xof_avx512 as *const ()),
-        ("hash_many_avx512", crate::avx512::ffi::blake3_servil_hash_many_avx512 as *const (), blake3_hash_many_avx512 as *const ()),
-    ]);
-    for (name, ours, official) in pairs {
-        assert_ne!(ours, official, "servil's {name} is bound to official's kernel");
-    }
-}
-
 // Interesting input lengths to run tests on.
 pub const TEST_CASES: &[usize] = &[
     0,
@@ -748,7 +708,7 @@ fn test_compress_chunks_parallel_every_cpu_platform() {
                 for &platform in &platforms[1..] {
                     assert!(run(platform) == first, "{platform:?}: {whole} whole chunks and {partial} bytes, counter {counter}");
                 }
-                golden.add(&first, || official::chunk_cvs(&input[..len], counter));
+                golden.add(&first);
             }
         }
     }
@@ -787,7 +747,7 @@ fn test_xof_many_every_cpu_platform() {
             for &platform in &platforms[1..] {
                 assert!(run(platform) == first, "{platform:?}: {blocks} blocks from counter {counter}");
             }
-            golden.add(&first, || (0..blocks).flat_map(|i| official::compress_xof(&cv, &block, block_len as u8, counter + i as u64, flags)).collect());
+            golden.add(&first);
         }
     }
     golden.check(0xce209f7b4d1fa413);
@@ -812,9 +772,7 @@ pub(crate) fn xof_groups_sweep(xof: &mut dyn FnMut(&crate::CVWords, &[u8; BLOCK_
                 let done = xof(&cv, &block, block_len, counter, flags, &mut out);
                 assert_eq!(done, blocks / 4 * 4 * BLOCK_LEN);
                 assert!(out[done..].iter().all(|&b| b == 0), "nothing past the groups");
-                golden.add(&out[..done], || {
-                    (0..done / BLOCK_LEN).flat_map(|i| official::compress_xof(&cv, &block, block_len, counter.wrapping_add(i as u64), flags)).collect()
-                });
+                golden.add(&out[..done]);
             }
         }
     }
@@ -845,17 +803,16 @@ fn test_avx2_xof_many_api() {
     let cv = [0x1122_3344u32, 0x5566_7788, 0x99aa_bbcc, 0xddee_ff00, 0x0123_4567, 0x89ab_cdef, 0xfedc_ba98, 0x7654_3210];
     let mut block = [0u8; BLOCK_LEN];
     paint_test_input(&mut block);
+    let mut golden = Golden::new("test_avx2_xof_many");
     for counter in [0u64, u64::from(u32::MAX) - 3, u64::MAX - 3] {
         for blocks in 0..=17usize {
             let mut got = std::vec![0u8; blocks * BLOCK_LEN];
             // Sound: `avx2_detected()` checked above.
             unsafe { crate::avx2::xof_many(&cv, &block, 37, counter, crate::ROOT | crate::KEYED_HASH, &mut got) };
-            for i in 0..blocks {
-                let want = official::compress_xof(&cv, &block, 37, counter.wrapping_add(i as u64), crate::ROOT | crate::KEYED_HASH);
-                assert_eq!(&got[i * BLOCK_LEN..(i + 1) * BLOCK_LEN], &want);
-            }
+            golden.add(&got);
         }
     }
+    golden.check(0x21c777655c0959c9);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -919,7 +876,7 @@ fn test_xof_clone_and_empty_fill() {
     let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
     hasher.update(b"foo");
     hasher.clone().finalize_xof().fill(&mut whole);
-    golden.add(&whole, || official::xof(crate::Mode::Plain, b"foo", 0, 400));
+    golden.add(&whole);
 
     let mut reader = hasher.finalize_xof();
     let mut head = [0; 100];
@@ -975,12 +932,12 @@ fn test_fill_computes_each_block_once() {
 fn test_xof_partial_block_cache_seeks_and_clones() {
     for platform in every_platform() {
         let key = [0x42u8; 32];
+        let mut golden = Golden::new("test_xof_partial_block_cache");
         for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("partial XOF block cache")] {
             let mut hasher = crate::Hasher::new(mode, None);
             hasher.set_platform_for_test(platform);
             assert_eq!(hasher.platform(), platform);
             hasher.update(b"the cached output belongs to its counter and mode");
-            let expected = official::xof(mode, b"the cached output belongs to its counter and mode", 0, 256);
             let mut reader = hasher.finalize_xof();
             crate::COUNTED.with(|c| c[crate::Counted::RootBlock as usize].set(0));
             let mut got = [0u8; 33];
@@ -988,12 +945,12 @@ fn test_xof_partial_block_cache_seeks_and_clones() {
                 reader.fill(&mut []);
                 reader.fill(core::slice::from_mut(byte));
             }
-            assert_eq!(got.as_slice(), &expected[..33]);
+            golden.add(&got);
             assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::RootBlock as usize].get()), 1, "one cached block: {platform:?}");
             let mut copy = reader.clone();
             let mut tail = [0u8; 31];
             copy.fill(&mut tail);
-            assert_eq!(tail.as_slice(), &expected[33..64]);
+            golden.add(&tail);
             assert_eq!(copy.position(), 64);
             assert_eq!(reader.position(), 33);
             assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::RootBlock as usize].get()), 1, "clone reuses its copied block");
@@ -1001,10 +958,11 @@ fn test_xof_partial_block_cache_seeks_and_clones() {
                 reader.set_position(position);
                 let mut bytes = [0u8; 17];
                 reader.fill(&mut bytes);
-                assert_eq!(bytes.as_slice(), &expected[position as usize..position as usize + bytes.len()]);
+                golden.add(&bytes);
                 assert_eq!(reader.position(), position + bytes.len() as u64);
             }
         }
+        golden.check(0x1aef7100e341c6c4);
     }
 }
 
@@ -1038,11 +996,7 @@ fn test_pair_hash_many_blocks_every_platform() {
                     }
                 }
                 let first = first.expect("a platform");
-                golden.add(&first, || {
-                    let mut o = std::vec![0u8; count * crate::OUT_LEN];
-                    official::hash_many(&inputs, IV, 7, increment, 0, CHUNK_START, CHUNK_END, &mut o);
-                    o
-                });
+                golden.add(&first);
             }
         }
     }
@@ -1338,7 +1292,7 @@ pub(crate) mod guard_pages {
                 for &platform in &variants[1..] {
                     assert_eq!(crate::chunk_root::chunk_root(platform, input, IV, 0), first, "platform={platform:?} len={len} at_end={at_end}");
                 }
-                golden.add(&first, || crate::test::official::hash(crate::Mode::Plain, input).to_vec());
+                golden.add(&first);
             }
         }
         golden.check(0x5372bd18346a3525);
@@ -1362,6 +1316,7 @@ pub(crate) mod guard_pages {
     fn test_a_padded_block_is_read_inside_its_bytes() {
         crate::initialize();
         let key = [0x33; 32];
+        let mut golden = crate::test::Golden::new("test_padded_block_inside_bytes");
         for at_end in [true, false] {
             for len in 0..=200 {
                 let mut g = filled(len, at_end);
@@ -1376,14 +1331,15 @@ pub(crate) mod guard_pages {
                     assert!(block[len..].iter().all(|&b| b == 0));
                 }
                 for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key)] {
-                    let want = crate::test::official::hash(mode, input);
-                    assert_eq!(*crate::convenience::hash_with(mode, input).as_bytes(), want, "one call, len={len} at_end={at_end}");
+                    let one = *crate::convenience::hash_with(mode, input).as_bytes();
+                    golden.add(&one);
                     let mut hasher = crate::convenience::Hasher::new(mode, None);
                     hasher.update(input);
-                    assert_eq!(*hasher.finalize().as_bytes(), want, "a Hasher, len={len} at_end={at_end}");
+                    assert_eq!(*hasher.finalize().as_bytes(), one, "a Hasher, len={len} at_end={at_end}");
                 }
             }
         }
+        golden.check(0xb914892f9d780b59);
     }
 
     /// SME2's entry for blocks that lie in one buffer
@@ -1414,6 +1370,7 @@ pub(crate) mod guard_pages {
         }
         let keyed: CVWords = [7, 6, 5, 4, 3, 2, 1, 0];
         let parents = crate::sme2::ffi::blake3_servil_sme2_packed64 as *const () as usize;
+        let mut golden = crate::test::Golden::new("test_sme2_run_of_blocks_guard");
         for (key, flags) in [(IV, PARENT), (&keyed, KEYED_HASH | CHUNK_START | CHUNK_END | ROOT)] {
             for count in 0..=49usize {
                 for (at_end, spare, skew) in [(true, 0, 0), (false, 0, 0), (true, 1, 0), (false, 1, 0), (false, 0, 1)] {
@@ -1426,13 +1383,10 @@ pub(crate) mod guard_pages {
                     // Sound: SME2 was found above, and NEON is wherever it is.
                     unsafe { crate::sme2::hash_block_run(run, key, flags, got) };
                     let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                    let table: Vec<&[u8; BLOCK_LEN]> = run.as_chunks::<BLOCK_LEN>().0.iter().collect();
-                    let mut want = vec![0u8; count * OUT_LEN];
-                    crate::test::official::hash_many::<BLOCK_LEN>(&table, key, 0, false, flags, 0, 0, &mut want);
                     let case = format!(
                         "{count} blocks, flags {flags:#x}, flush against the page after: {at_end}, spare places: {spare}, off the page's start: {skew}"
                     );
-                    assert!(got[..count * OUT_LEN] == want[..], "{case}");
+                    golden.add(&got[..count * OUT_LEN]);
                     assert!(got[count * OUT_LEN..].iter().all(|&byte| byte == 0xee), "a place past the run's values was written: {case}");
                     let left = count % crate::sme2::GROUP;
                     assert_eq!(ran.contains(&parents), count >= crate::sme2::GROUP, "the parent kernel: {case}");
@@ -1440,6 +1394,7 @@ pub(crate) mod guard_pages {
                 }
             }
         }
+        golden.check(0xa0eddad2296edf8a);
     }
 
     /// SME2's `hash_many` given a table of one-block inputs, each a borrow
@@ -1467,6 +1422,7 @@ pub(crate) mod guard_pages {
         let mut bytes = vec![0u8; 173 * BLOCK_LEN];
         crate::test::paint_test_input(&mut bytes);
         let blocks: Vec<Box<[u8; BLOCK_LEN]>> = bytes.as_chunks::<BLOCK_LEN>().0.iter().map(|block| Box::new(*block)).collect();
+        let mut golden = crate::test::Golden::new("test_sme2_table_of_blocks");
         for (key, flags) in [(IV, PARENT), (&keyed, KEYED_HASH | CHUNK_START | CHUNK_END | ROOT)] {
             for count in (0..=49usize).chain([127, 128, 129, 140, 141, 143, 144, 145, 156, 157, 160, 161, 173]) {
                 let table: Vec<&[u8; BLOCK_LEN]> = blocks[..count].iter().map(|block| &**block).collect();
@@ -1476,10 +1432,8 @@ pub(crate) mod guard_pages {
                 sme2.hash_many(&table, key, 0, IncrementCounter::No, flags, 0, 0, &mut got);
                 let copied = crate::RAN.with(|r| r.get()) & crate::Ran::Gathered as u32 != 0;
                 let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                let mut want = vec![0u8; count * OUT_LEN];
-                crate::test::official::hash_many::<BLOCK_LEN>(&table, key, 0, false, flags, 0, 0, &mut want);
                 let case = format!("a table of {count} blocks under flags {flags:#x}");
-                assert!(got[..count * OUT_LEN] == want[..], "{case}");
+                golden.add(&got[..count * OUT_LEN]);
                 assert!(got[count * OUT_LEN..].iter().all(|&byte| byte == 0xee), "the place past the table's values was written: {case}");
                 let left = count % GROUP;
                 assert_eq!(copied, count >= GROUP, "the copy: {case}");
@@ -1487,6 +1441,7 @@ pub(crate) mod guard_pages {
                 assert_eq!(ran.iter().any(|&entry| entry != parents), left > 0 && (count < GROUP || left < 13), "a NEON kernel: {case}");
             }
         }
+        golden.check(0xcdeb217593382b98);
     }
 
     /// Every platform's `hash_many` with each input in its own pages,
@@ -1513,11 +1468,7 @@ pub(crate) mod guard_pages {
                 for &platform in &platforms[1..] {
                     assert!(run(platform) == first, "{platform:?}, {count} inputs of {N} bytes");
                 }
-                golden.add(&first, || {
-                    let mut theirs = vec![0u8; count * OUT_LEN];
-                    crate::test::official::hash_many::<N>(&inputs, IV, 0, matches!(increment, IncrementCounter::Yes), 0, CHUNK_START, CHUNK_END, &mut theirs);
-                    theirs
-                });
+                golden.add(&first);
             }
             golden.check(want);
         }
@@ -1577,8 +1528,7 @@ pub(crate) mod guard_pages {
         for len in lens {
             for at_end in [true, false] {
                 let mut g = filled(len, at_end);
-                let data = g.bytes().to_vec();
-                golden.add(crate::convenience::hash(g.bytes()).as_bytes(), || crate::test::official::hash(crate::Mode::Plain, &data).to_vec());
+                golden.add(crate::convenience::hash(g.bytes()).as_bytes());
             }
         }
         golden.check(0x477cad8a62ac89d1);
@@ -1643,7 +1593,7 @@ pub(crate) mod guard_pages {
                         .map(|(r, &l)| crate::throughput::Blocks::from_bytes_zero_padded(r, l).expect("page-end region of zero-padded whole blocks"))
                         .collect();
                     let want: Vec<[u8; 32]> = items.iter().map(|m| *crate::convenience::hash(m).as_bytes()).collect();
-                    golden.add(want.as_flattened(), || items.iter().flat_map(|m| crate::test::official::hash(Mode::Plain, m)).collect());
+                    golden.add(want.as_flattened());
                     let mut out_page = digests(count, !at_end);
                     let got = out_page.digests();
                     crate::throughput::hash_each(Mode::Plain, &in_blocks, got);
@@ -1721,9 +1671,8 @@ pub(crate) mod guard_pages {
                     let want = *crate::convenience::hash_with(mode, flush.bytes()).as_bytes();
                     let mut xof = Guarded::new(100, !at_end);
                     crate::convenience::hash_xof(mode, flush.bytes()).fill(xof.bytes());
-                    golden.add(&[&want[..], xof.bytes()].concat(), || {
-                        [crate::test::official::hash(mode, &message).to_vec(), crate::test::official::xof(mode, &message, 0, 100)].concat()
-                    });
+                    golden.add(&want);
+                    golden.add(xof.bytes());
                     if let Mode::DeriveKey(_) = mode {
                         let material = Mode::DeriveKeyWith(&context_key);
                         assert_eq!(*crate::convenience::hash_with(material, flush.bytes()).as_bytes(), want, "hash_with, its context hashed once, {what}");
@@ -2031,15 +1980,7 @@ mod dispatch {
     fn test_blocks_in_one_buffer_reach_the_parent_kernel_uncopied() {
         use crate::{BLOCK_LEN, IV, IncrementCounter, Mode, OUT_LEN, PARENT};
         let Some(sme2) = crate::platform::Platform::sme2() else { return };
-        // The parents of `blocks`, by official BLAKE3's portable kernel.
-        let parents = |blocks: &[u8]| {
-            let table: Vec<&[u8; BLOCK_LEN]> = blocks.as_chunks::<BLOCK_LEN>().0.iter().collect();
-            let mut out = vec![0u8; table.len() * OUT_LEN];
-            crate::test::official::hash_many::<BLOCK_LEN>(&table, IV, 0, false, PARENT, 0, 0, &mut out);
-            out
-        };
-        // Whether the call copied blocks for the parent kernel, which it
-        // must have run.
+        let golden = core::cell::RefCell::new(crate::test::Golden::new("test_sme2_blocks_in_one_buffer"));
         let gathered = |expected_kernel: usize, call: &dyn Fn()| {
             crate::initialize();
             RAN.with(|r| r.set(0));
@@ -2060,27 +2001,24 @@ mod dispatch {
             let copied = gathered(packed64, &|| {
                 let mut out = vec![[0u8; OUT_LEN]; count];
                 crate::throughput::hash_many(Mode::Plain, &batch, &mut out);
-                for (digest, message) in out.iter().zip(bytes.chunks(BLOCK_LEN)) {
-                    assert_eq!(*digest, crate::test::official::hash(Mode::Plain, message));
-                }
+                golden.borrow_mut().add(out.as_flattened());
             });
             assert!(!copied, "a batch of {count} one-block messages");
         }
         let copied = gathered(packed64, &|| {
             let mut out = [0u8; 32 * OUT_LEN];
             crate::compress_parents_parallel(&bytes[..32 * BLOCK_LEN], IV, 0, sme2, &mut out);
-            assert!(out[..] == parents(&bytes[..32 * BLOCK_LEN])[..]);
+            golden.borrow_mut().add(&out);
         });
         assert!(!copied, "a tree's 32 parents");
-        // Two hashers, each with a message of its own.
         let mut inputs = [vec![0u8; 100 + crate::STAGE_LEN], vec![0xa5u8; 100 + crate::STAGE_LEN]];
         crate::test::paint_test_input(&mut inputs[0]);
         let copied = gathered(packed64, &|| {
             let mut pair = [crate::Hasher::new(Mode::Plain, None), crate::Hasher::new(Mode::Plain, None)];
             crate::throughput::update_each(&mut pair, &[(0, &inputs[0][..100]), (1, &inputs[1][..100])]);
             crate::throughput::update_each(&mut pair, &[(0, &inputs[0][100..]), (1, &inputs[1][100..])]);
-            for (hasher, input) in pair.iter().zip(&inputs) {
-                assert_eq!(hasher.finalize(), crate::test::official::hash(Mode::Plain, input));
+            for hasher in &pair {
+                golden.borrow_mut().add(hasher.finalize().as_bytes());
             }
         });
         assert!(!copied, "the sixteen parents over two hashers' stages");
@@ -2088,9 +2026,10 @@ mod dispatch {
         let copied = gathered(parents_512, &|| {
             let mut out = [0u8; 16 * OUT_LEN];
             sme2.hash_many(&table, IV, 0, IncrementCounter::No, PARENT, 0, 0, &mut out);
-            assert!(out[..] == parents(&bytes[..16 * BLOCK_LEN])[..]);
+            golden.borrow_mut().add(&out);
         });
         assert!(copied, "a table of sixteen borrows, one after another in memory");
+        golden.into_inner().check(0x319a7d8b68e2b9c1);
     }
 
     fn names(list: &[&str]) -> BTreeSet<String> {

@@ -1176,6 +1176,7 @@ mod test {
         crate::initialize();
         let mut input = vec![0u8; 2 * STAGE_LEN];
         crate::test::paint_test_input(&mut input);
+        let mut golden = crate::test::Golden::new("incremental_callback_panic");
         let panics = |_: &TreeHasher, _: u32, _: u64, _: &[u8]| -> [Cv; 2] { panic!("this callback panics") };
         for whole in [true, false] {
             let mut hasher = Hasher::new(Mode::Plain, None);
@@ -1192,8 +1193,9 @@ mod test {
             assert_eq!(message.downcast_ref::<&str>(), Some(&"this callback panics"), "whole: {whole}");
             let mut hasher = Hasher::new(Mode::Plain, None);
             hasher.update_with(&input, STAGE_LEN, &|tree, level, index, bytes| tree.subtree_halves(level, index, bytes));
-            assert_eq!(*hasher.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input), "whole: {whole}");
+            golden.add(hasher.finalize().as_bytes());
         }
+        golden.check(0xbefca33ec3c3123d);
     }
 
     /// Groups shorter than the pool's threshold go to the core as the
@@ -1227,6 +1229,7 @@ mod test {
         let flat_here = matches!(platform, Platform::SME2);
         #[cfg(not(target_arch = "aarch64"))]
         let flat_here = false;
+        let mut golden = crate::test::Golden::new("incremental_below_pool_threshold");
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("below the pool's threshold")] {
             let (mut serial, mut pooled) = (Hasher::new(mode, None), Hasher::new(mode, None));
             let (mut fed, mut seen) = (0, [0u64; 2]);
@@ -1259,8 +1262,9 @@ mod test {
                 tree.subtree_halves(level, index, bytes)
             });
             assert_eq!(calls.get(), 1, "one subtree of 64 KiB, above a threshold of 16 KiB");
-            assert_eq!(*pooled.finalize().as_bytes(), crate::test::official::hash(mode, &input));
+            golden.add(pooled.finalize().as_bytes());
         }
+        golden.check(0xeaaef0d63811925e);
     }
 
     /// The threshold is held against the slice that goes to the core, not
@@ -1287,8 +1291,9 @@ mod test {
             tree.subtree_halves(level, index, bytes)
         });
         assert_eq!(asked.borrow().as_slice(), &[(4, 0, STAGE_LEN)], "a group of the threshold's length, completed by one byte");
+        let mut golden = crate::test::Golden::new("incremental_staged_group_threshold");
         hasher.update(&input[STAGE_LEN..]);
-        assert_eq!(*hasher.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, input));
+        golden.add(hasher.finalize().as_bytes());
         // One byte under the threshold, and the message's second group:
         // its first cuts no row on either path.
         let rows = || crate::COUNTED.with(|c| c[crate::Counted::Row as usize].replace(0));
@@ -1304,7 +1309,8 @@ mod test {
         let rows_here = (4..=hasher::ROW).contains(&Platform::detect().simd_degree());
         assert_eq!(want > 0, rows_here, "the comparison is of something wherever the kernels cut rows");
         assert_eq!(pooled.finalize(), serial.finalize());
-        assert_eq!(*pooled.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input[..2 * STAGE_LEN]));
+        golden.add(pooled.finalize().as_bytes());
+        golden.check(0x671794479be4446c);
     }
 
     #[test]
@@ -1322,7 +1328,9 @@ mod test {
             tree.subtree_halves(level, index, input)
         });
         assert_eq!(calls.get(), 1);
-        assert_eq!(hasher.finalize().as_bytes(), blake3::keyed_hash(&key, input).as_bytes());
+        let mut golden = crate::test::Golden::new("incremental_pool_halves_nonzero");
+        golden.add(hasher.finalize().as_bytes());
+        golden.check(0x765911554012776e);
     }
 
     fn painted() -> std::vec::Vec<u8> {
@@ -1369,6 +1377,7 @@ mod test {
         let input = painted();
         let key = [0x42u8; 32];
         let other_key = [0x73u8; 32];
+        let mut golden = crate::test::Golden::new("incremental_clone_from_prefix");
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("in-place prefix checkpoint")] {
             for len in [0usize, 64, 1024, 1025, 2048, STAGE_LEN - 1, STAGE_LEN, 2 * STAGE_LEN + 17] {
                 let mut source = Hasher::new(mode, None);
@@ -1384,9 +1393,9 @@ mod test {
                 copy.update(&input[..2 * STAGE_LEN]);
                 copy.stage.fill_from_for_test(0, 0xaa);
                 copy.clone_from(&source);
-                let expected = crate::test::official::hash(mode, &input[..len]);
+                let copy_first = *copy.clone().finalize().as_bytes();
+                golden.add(&copy_first);
                 assert_eq!(copy.count(), source.count());
-                assert_eq!(*copy.clone().finalize().as_bytes(), expected);
                 assert_eq!(copy.stage.as_bytes(), source.stage.as_bytes());
                 // Sound: every byte in `live..STAGE_LEN` was painted `0xaa` on `copy`,
                 // and `source.stage.len()..live` was zero-padded for nonempty stages.
@@ -1398,13 +1407,14 @@ mod test {
                     );
                 }
                 copy.update(&input[len..len + 129]);
-                assert_eq!(*copy.clone().finalize().as_bytes(), crate::test::official::hash(mode, &input[..len + 129]));
-                assert_eq!(*source.finalize().as_bytes(), expected, "checkpoint source is untouched");
+                golden.add(copy.clone().finalize().as_bytes());
+                assert_eq!(*source.finalize().as_bytes(), copy_first, "checkpoint source is untouched");
                 let mut out = [0u8; 129];
                 copy.finalize_xof().fill(&mut out);
-                assert_eq!(out.as_slice(), crate::test::official::xof(mode, &input[..len + 129], 0, out.len()));
+                golden.add(out.as_slice());
             }
         }
+        golden.check(0x525fcb12ef166959);
     }
 
     /// A whole group from a 16 KiB boundary goes to the core unstaged;
@@ -1434,6 +1444,7 @@ mod test {
         crate::initialize();
         let input = painted();
         let key = [0x5a; 32];
+        let mut golden = crate::test::Golden::new("incremental_finalize_and_extend");
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("finalize, then more")] {
             for first in [0usize, 1, 17, 63, 64, 65, 1000, 1024, 1025, STAGE_LEN - 1, STAGE_LEN, STAGE_LEN + 1, 2 * STAGE_LEN - 300] {
                 for more in [0usize, 1, 64, 1500, STAGE_LEN] {
@@ -1444,21 +1455,22 @@ mod test {
                             h.update(part);
                         }
                         let state = (h.stage.len(), h.core.count());
-                        let want = crate::test::official::hash(mode, &input[..first]);
-                        assert_eq!(*h.finalize().as_bytes(), want, "{what}");
+                        let got_first = *h.finalize().as_bytes();
+                        golden.add(&got_first);
                         let mut out = [0u8; 100];
                         h.finalize_xof().fill(&mut out);
-                        assert_eq!(out.as_slice(), crate::test::official::xof(mode, &input[..first], 0, out.len()), "{what}");
-                        assert_eq!(*h.finalize().as_bytes(), want, "asked again, {what}");
+                        golden.add(out.as_slice());
+                        assert_eq!(*h.finalize().as_bytes(), got_first, "asked again, {what}");
                         assert_eq!((h.stage.len(), h.core.count()), state, "untouched, {what}");
                         h.update(&input[first..first + more]);
-                        assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(mode, &input[..first + more]), "extended, {what}");
+                        golden.add(h.finalize().as_bytes());
                         h.finalize_xof().fill(&mut out);
-                        assert_eq!(out.as_slice(), crate::test::official::xof(mode, &input[..first + more], 0, out.len()), "extended, {what}");
+                        golden.add(out.as_slice());
                     }
                 }
             }
         }
+        golden.check(0x5b37f5f6dc1bc08d);
     }
 
     /// A message of a block or less is hashed from the stage's first block
@@ -1472,25 +1484,32 @@ mod test {
         crate::initialize();
         let input = painted();
         let key = [0x77; 32];
+        let mut golden = crate::test::Golden::new("incremental_block_or_less_padded");
         for mode in [Mode::Plain, Mode::Keyed(&key)] {
             for long in [0usize, 30, 64, 100, 5000, STAGE_LEN, STAGE_LEN + 300] {
                 for short in [0usize, 1, 10, 31, 63, 64] {
                     let what = std::format!("long={long} short={short}");
                     let message = &input[1000..1000 + short];
-                    let want = crate::test::official::hash(mode, message);
+                    let mut first_short = None;
                     // Reset by finalize_each, then the short message, whole and in two parts.
                     for split in [0, short / 2] {
                         let mut hashers = std::vec![Hasher::new(mode, None)];
                         hashers[0].update(&input[..long]);
                         let mut out = [[0u8; OUT_LEN]];
                         crate::each::finalize_each(&mut hashers, &[0], &mut out);
-                        assert_eq!(out[0], crate::test::official::hash(mode, &input[..long]), "{what}");
+                        golden.add(&out[0]);
                         hashers[0].update(&message[..split]);
                         hashers[0].update(&message[split..]);
-                        assert_eq!(*hashers[0].finalize().as_bytes(), want, "after a reset, {what} split={split}");
+                        let got = *hashers[0].finalize().as_bytes();
+                        let want = *first_short.get_or_insert_with(|| {
+                            golden.add(&got);
+                            got
+                        });
+                        assert_eq!(got, want, "after a reset, {what} split={split}");
                         crate::each::finalize_each(&mut hashers, &[0], &mut out);
                         assert_eq!(out[0], want, "finished with others after a reset, {what} split={split}");
                     }
+                    let want = first_short.unwrap();
                     // clone_from over a Hasher that held the longer message.
                     let mut source = Hasher::new(mode, None);
                     source.update(message);
@@ -1507,6 +1526,7 @@ mod test {
                 }
             }
         }
+        golden.check(0x0e423f07c4ee4a79);
     }
 
     /// The assembly entry points `f` runs on this thread.
@@ -1628,12 +1648,10 @@ mod test {
         let count = |what: crate::Counted| crate::COUNTED.with(|c| c[what as usize].replace(0));
         let key = [0x51u8; 32];
         let rows_here = (4..=hasher::ROW).contains(&Platform::detect().simd_degree());
+        let mut golden = crate::test::Golden::new("incremental_later_groups_rows_and_tail");
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("rows and tails")] {
             let mut h = Hasher::new(mode, None);
             let (mut fed, mut rows) = (0, 0);
-            // Pieces: a group; a group and a part; the rest of that group;
-            // two groups and a part from the third boundary (the fourth
-            // group, then the fifth: two subtrees); the rest of a group.
             for (n, new_rows) in [(STAGE_LEN, 0), (STAGE_LEN + 100, 1), (STAGE_LEN - 100, 1), (2 * STAGE_LEN + 7, 2), (STAGE_LEN - 7, 1)] {
                 count(crate::Counted::Row);
                 h.update(&input[fed..fed + n]);
@@ -1641,27 +1659,25 @@ mod test {
                 rows += new_rows;
                 assert_eq!(count(crate::Counted::Row), if rows_here { new_rows } else { 0 }, "{fed} bytes in: the update's subtrees after the first");
                 count(crate::Counted::TailApart);
-                assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(mode, &input[..fed]), "{fed} bytes");
+                let d = *h.finalize().as_bytes();
+                golden.add(&d);
                 let apart = u64::from(h.stage.len() > 0);
                 assert_eq!(count(crate::Counted::TailApart), apart, "{fed} bytes: {} staged", h.stage.len());
                 let mut xof = [0u8; 100];
                 h.finalize_xof().fill(&mut xof);
-                assert_eq!(xof[..32], *h.finalize().as_bytes());
+                assert_eq!(xof[..32], d);
             }
             let _ = rows;
         }
-        // A short piece staged into a stage that held another message:
-        // the first block is the piece and zeros (`stage`), whatever was
-        // there, on the path that copies (gather_part), which a first
-        // update of a block or less on x86-64 does not take.
         let mut h = Hasher::new(Mode::Plain, None);
         h.update(&input[..3000]);
         h.reset();
         h.gather_part(&input[..5], None, false);
         assert_eq!((h.stage.len(), h.core.count()), (5, 0));
-        assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input[..5]));
+        golden.add(h.finalize().as_bytes());
         h.gather_part(&input[5..70], None, false);
-        assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input[..70]));
+        golden.add(h.finalize().as_bytes());
+        golden.check(0x452699652d336ecc);
     }
 
     /// After a turn of many hashers left a message's first chunk in the
@@ -1676,30 +1692,25 @@ mod test {
         let mut hashers = [Hasher::new(mode, None), Hasher::new(mode, None)];
         crate::throughput::update_each(&mut hashers, &[(0, &input[..700]), (1, &input[..64])]);
         crate::throughput::update_each(&mut hashers, &[(0, &input[700..2500]), (1, &input[64..65])]);
+        let mut golden = crate::test::Golden::new("incremental_finalize_after_core_chunk");
         crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].set(0));
-        for (h, len) in hashers.iter().zip([2500, 65]) {
-            assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(mode, &input[..len]), "{len} bytes");
+        for h in &hashers {
+            golden.add(h.finalize().as_bytes());
         }
         if !cfg!(any(target_arch = "aarch64", target_arch = "riscv64")) {
             assert!(hashers[0].core.chunk_state.count() > 0 && hashers[0].stage.len() > 0, "a chunk in the core, bytes in the stage");
             assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].get()), 0);
         }
-        // The same state made by hand, on every target: part of a chunk
-        // in the core, or whole chunks short of a group, and bytes staged.
         for in_core in [700, 3 * CHUNK_LEN, STAGE_LEN + CHUNK_LEN] {
             let mut h = Hasher::new(Mode::Plain, None);
             h.core.update(&input[..in_core]);
             h.stage(&input[in_core..in_core + 900]);
-            // The count with bytes in the core's chunk state. On AArch64
-            // an update from offset zero leaves none there (it stages its
-            // ragged end and sends the core whole groups), so no test of
-            // such updates tells a count that subtracts them. This state,
-            // made by hand, does.
             assert_eq!(h.count(), (in_core + 900) as u64, "{in_core} bytes in the core: the count");
             crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].set(0));
-            assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(Mode::Plain, &input[..in_core + 900]), "{in_core} bytes in the core");
+            golden.add(h.finalize().as_bytes());
             assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::TailApart as usize].get()), 0, "{in_core} bytes in the core: the copy");
         }
+        golden.check(0xa40667644c843be1);
     }
 
     /// An update of 16 KiB or more from a boundary gives the core its
@@ -2004,6 +2015,7 @@ mod test {
         // 1. Causal invariant: exact multiple-of-16 KiB total after a short
         //    prefix must incur 0 stage copies during the body update (and a
         //    trailing tail incurs at most 1 copy for the tail alone).
+        let mut golden = crate::test::Golden::new("incremental_framed_prefix");
         for &(prefix_len, total_len, expected_copies) in &[
             (2usize, 16 * 1024, 0u64),
             (14, 32 * 1024, 0),
@@ -2019,11 +2031,9 @@ mod test {
             h.update(&data[prefix_len..total_len]);
             let copies = crate::COUNTED.with(|c| c[crate::Counted::Staged as usize].get());
             assert_eq!(copies, expected_copies, "prefix={prefix_len} total={total_len}: unexpected stage copies");
-            assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(Mode::Keyed(&key), &data[..total_len]));
+            golden.add(h.finalize().as_bytes());
         }
 
-        // 2. Exhaustive matrix across prefixes, power-of-2 & ragged lengths,
-        //    modes, XOF, non-consuming finalize + follow-up update, and clone.
         for &mode in &modes {
             for &prefix_len in &[1usize, 2, 14, 63, 64, 65, 255, 512, 1023] {
                 for &total_len in &[
@@ -2041,40 +2051,27 @@ mod test {
                     let mut h = Hasher::new(mode, None);
                     h.update(&data[..prefix_len]);
                     h.update(&data[prefix_len..total_len]);
-                    assert_eq!(*h.finalize().as_bytes(), crate::test::official::hash(mode, &data[..total_len]), "prefix={prefix_len} total={total_len}");
-                    // Non-consuming finalize + clone + continued update.
+                    golden.add(h.finalize().as_bytes());
                     let mut c = h.clone();
                     let extra_end = total_len + 19_003;
                     c.update(&data[total_len..extra_end]);
-                    assert_eq!(
-                        *c.finalize().as_bytes(),
-                        crate::test::official::hash(mode, &data[..extra_end]),
-                        "continued prefix={prefix_len} total={total_len}"
-                    );
+                    golden.add(c.finalize().as_bytes());
                 }
             }
         }
 
-        // 3. Large 1 MiB and 2 MiB+ framed messages + XOF seek check (exercises
-        //    SME2 FLAT_MAX_CHUNKS = 1024 single-call flat walk and 2nd flat call).
         for &(prefix_len, total_len) in &[(2usize, 1024 * 1024), (2, 1024 * 1024 + 2), (14, 1024 * 1024 + 64 * 1024 + 7), (2, 2 * 1024 * 1024 + 2)] {
             let mut h = Hasher::new(Mode::Keyed(&key), None);
             h.update(&data[..prefix_len]);
             h.update(&data[prefix_len..total_len]);
-            assert_eq!(
-                *h.finalize().as_bytes(),
-                crate::test::official::hash(Mode::Keyed(&key), &data[..total_len]),
-                "large prefix={prefix_len} total={total_len}"
-            );
+            golden.add(h.finalize().as_bytes());
             let mut xof = [0u8; 192];
             let mut reader = h.finalize_xof();
             reader.set_position(73);
             reader.fill(&mut xof);
-            let expected_xof = crate::test::official::xof(Mode::Keyed(&key), &data[..total_len], 73, xof.len());
-            assert_eq!(xof.as_slice(), expected_xof.as_slice(), "large xof prefix={prefix_len} total={total_len}");
+            golden.add(xof.as_slice());
         }
 
-        // 4. Guard-page bounds check: body ends right against an unreadable page.
         for &(prefix_len, total_len) in &[(2usize, 16 * 1024), (2, 32 * 1024), (2, 64 * 1024), (2, 64 * 1024 + 2), (14, 128 * 1024)] {
             let body_len = total_len - prefix_len;
             let mut guarded_body = Guarded::new(body_len, true);
@@ -2082,25 +2079,22 @@ mod test {
             let mut h = Hasher::new(Mode::Keyed(&key), None);
             h.update(&data[..prefix_len]);
             h.update(guarded_body.as_bytes());
-            assert_eq!(
-                *h.finalize().as_bytes(),
-                crate::test::official::hash(Mode::Keyed(&key), &data[..total_len]),
-                "guarded prefix={prefix_len} total={total_len}"
-            );
+            golden.add(h.finalize().as_bytes());
         }
+        golden.check(0xbee118601c373583);
 
         // 5. Explicit NEON fallback on AArch64 (including when SME2 is present).
         #[cfg(target_arch = "aarch64")]
-        for &(prefix_len, total_len) in &[(2usize, 16 * 1024), (2, 64 * 1024), (2, 64 * 1024 + 2), (14, 128 * 1024 + 5)] {
-            let mut h = Hasher::new(Mode::Keyed(&key), None);
-            h.set_platform_for_test(Platform::NEON);
-            h.update(&data[..prefix_len]);
-            h.update(&data[prefix_len..total_len]);
-            assert_eq!(
-                *h.finalize().as_bytes(),
-                crate::test::official::hash(Mode::Keyed(&key), &data[..total_len]),
-                "neon prefix={prefix_len} total={total_len}"
-            );
+        {
+            let mut golden_neon = crate::test::Golden::new("incremental_framed_prefix_neon");
+            for &(prefix_len, total_len) in &[(2usize, 16 * 1024), (2, 64 * 1024), (2, 64 * 1024 + 2), (14, 128 * 1024 + 5)] {
+                let mut h = Hasher::new(Mode::Keyed(&key), None);
+                h.set_platform_for_test(Platform::NEON);
+                h.update(&data[..prefix_len]);
+                h.update(&data[prefix_len..total_len]);
+                golden_neon.add(h.finalize().as_bytes());
+            }
+            golden_neon.check(0xb6aa846704f8e893);
         }
     }
 }

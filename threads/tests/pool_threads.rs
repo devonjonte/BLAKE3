@@ -52,7 +52,7 @@ fn one_thread_starts_no_workers() {
     let mut out = vec![[0u8; 32]; items.len()];
     blake3_servil::throughput::hash_each_multithreaded(blake3_servil::Mode::Plain, &refs, &mut out);
     let mut g = golden::Golden::new("hash_each_on_a_pool_of_one");
-    g.add(out.as_flattened(), || items.iter().flat_map(|x| *blake3::hash(x).as_bytes()).collect());
+    g.add(out.as_flattened());
     g.check(0x36d8838896a1a882);
     // A Hasher's multithreaded update on a pool of one: each whole subtree
     // of MIN_SPLIT_LEN or more goes to lanes::subtree_children, which has no
@@ -63,11 +63,11 @@ fn one_thread_starts_no_workers() {
     let mut g = golden::Golden::new("hasher_on_a_pool_of_one");
     let mut h = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain, None);
     blake3_servil::throughput::update_multithreaded(&mut h, &big[..1 << 20]);
-    g.add(h.finalize().as_bytes(), || blake3::hash(&big[..1 << 20]).as_bytes().to_vec());
+    g.add(h.finalize().as_bytes());
     let mut h = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain, None);
     blake3_servil::throughput::update_multithreaded(&mut h, &big[..1]);
     blake3_servil::throughput::update_multithreaded(&mut h, &big[1..]);
-    g.add(h.finalize().as_bytes(), || blake3::hash(&big).as_bytes().to_vec());
+    g.add(h.finalize().as_bytes());
     g.check(0x43fd488273159b1a);
     // No other thread: no workers, no SME2 thread.
     #[cfg(target_os = "linux")]

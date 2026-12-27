@@ -415,11 +415,9 @@ mod tests {
     #[test]
     fn incremental_roots_batch_all_modes_and_selected_indices() {
         crate::initialize();
+        let mut golden = crate::test::Golden::new("ffi_output_aarch64_incremental_roots");
         for count in [0usize, 1, 7, 8, 15, 16, 17, 31, 32, 65, 240] {
             let mut hashers = Vec::new();
-            let mut expected = Vec::new();
-            let mut empty = Vec::new();
-            let mut next = Vec::new();
             for i in 0..count {
                 let len = [0usize, 1, 31, 63, 64, 65, 127, 255, 511, 1023, 1024][i % 11];
                 let data: Vec<u8> = (0..len).map(|j| (i * 37 + j * 17) as u8).collect();
@@ -441,31 +439,25 @@ mod tests {
                         crate::each::update_each(&mut hashers, &[(i, part)]);
                     }
                 }
-                expected.push(crate::test::official::hash(mode, &data));
-                empty.push(crate::test::official::hash(mode, b""));
-                next.push(crate::test::official::hash(mode, b"next"));
             }
             let which: Vec<usize> = (0..count).rev().collect();
             let mut out = vec![[0u8; 32]; count];
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             crate::each::finalize_each(&mut hashers, &which, &mut out);
-            let wanted: Vec<_> = which.iter().map(|&i| expected[i]).collect();
-            assert_eq!(out, wanted);
+            golden.add(out.as_flattened());
             let keyed_short = (0..count).filter(|&i| i % 3 != 0 && [0usize, 1, 31, 63, 64, 65, 127, 255, 511, 1023, 1024][i % 11] <= BLOCK_LEN).count();
             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
             assert_eq!(ran.contains(&(entry8() as usize)), keyed_short >= 8, "NEON output8 for {keyed_short} short keyed hashers");
             assert!(hashers.iter().all(|h| h.count() == 0), "selected hashers reset");
             crate::each::finalize_each(&mut hashers, &which, &mut out);
-            let wanted: Vec<_> = which.iter().map(|&i| empty[i]).collect();
-            assert_eq!(out, wanted, "reset preserves every key and mode");
+            golden.add(out.as_flattened());
             for h in &mut hashers {
                 h.update(b"next");
             }
             let selected: Vec<_> = (0..count).step_by(2).collect();
             let mut out = vec![[0u8; 32]; selected.len()];
             crate::each::finalize_each(&mut hashers, &selected, &mut out);
-            let wanted: Vec<_> = selected.iter().map(|&i| next[i]).collect();
-            assert_eq!(out, wanted);
+            golden.add(out.as_flattened());
             for (i, h) in hashers.iter().enumerate() {
                 assert_eq!(h.count(), if i % 2 == 0 { 0 } else { 4 }, "only selected states reset");
             }
@@ -481,18 +473,20 @@ mod tests {
             let mut out = vec![[0u8; 32]; n];
             crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
             crate::each::finalize_each(&mut hashers, &which, &mut out);
-            for (i, got) in out.iter().enumerate() {
-                assert_eq!(*got, crate::test::official::hash(crate::Mode::Keyed(&[i as u8; 32]), &data[i]));
+            for got in &out {
+                golden.add(got);
             }
             let ran = crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(entry8() as usize)));
             assert_eq!(ran, n >= 8, "boundary n={n}");
         }
+        golden.check(0x3ba9f8965cf3ce85);
     }
 
     #[test]
     fn a_turn_then_an_update_finishes_outside_the_group() {
         crate::initialize();
         let key = [0x19; 32];
+        let mut golden = crate::test::Golden::new("ffi_output_aarch64_turn_then_update");
         for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key)] {
             for (in_turn, updated) in [(100usize, 10usize), (10, 30), (64, 64), (0, 40)] {
                 let data: Vec<Vec<u8>> = (0..32).map(|i| (0..in_turn + updated).map(|j| (i * 29 + j * 7) as u8).collect()).collect();
@@ -504,32 +498,33 @@ mod tests {
                 let which: Vec<usize> = (0..32).collect();
                 let mut out = vec![[0u8; 32]; 32];
                 crate::each::finalize_each(&mut hashers, &which, &mut out);
-                for (d, got) in data.iter().zip(&out) {
-                    assert_eq!(*got, crate::test::official::hash(mode, d), "in_turn={in_turn} updated={updated}");
+                for got in &out {
+                    golden.add(got);
                 }
             }
         }
+        golden.check(0x9dea2b8fc3078d19);
     }
 
     #[test]
     fn staged_long_roots_keep_the_existing_path() {
         crate::initialize();
         let mut hashers = Vec::new();
-        let mut expected = Vec::new();
         for i in 0..32 {
             let data = vec![i as u8; if i == 3 || i == 20 { 4097 } else { 129 }];
             let mut h = Hasher::new(crate::Mode::Plain, None);
             for piece in data.chunks(23) {
                 h.update(piece);
             }
-            expected.push(crate::test::official::hash(crate::Mode::Plain, &data));
             hashers.push(h);
         }
         let which: Vec<usize> = (0..32).collect();
         let mut out = vec![[0u8; 32]; 32];
         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
         crate::each::finalize_each(&mut hashers, &which, &mut out);
-        assert_eq!(out, expected);
+        let mut golden = crate::test::Golden::new("ffi_output_aarch64_staged_long_roots");
+        golden.add(out.as_flattened());
+        golden.check(0x450df6f2c062c52f);
         assert!(!crate::RAN_ENTRIES.with(|r| r.borrow().contains(&(entry() as usize))));
     }
 
@@ -542,6 +537,7 @@ mod tests {
     fn small_stack_handles_three_and_four_keyed_stages() {
         crate::initialize();
         let half = crate::STAGE_LEN / 2;
+        let mut golden = crate::test::Golden::new("ffi_output_aarch64_small_stack");
         for n in [3usize, 4] {
             let keys: Vec<[u8; 32]> = (0..n).map(|i| [i as u8 + 1; 32]).collect();
             let payload = vec![0x3Cu8; crate::STAGE_LEN];
@@ -553,7 +549,6 @@ mod tests {
                     h
                 })
                 .collect();
-            let expected: Vec<[u8; OUT_LEN]> = keys.iter().map(|k| crate::test::official::hash(crate::Mode::Keyed(k), &payload)).collect();
             let second_half = payload[half..].to_vec();
             let handle = std::thread::Builder::new()
                 .stack_size(24 * 1024)
@@ -568,12 +563,12 @@ mod tests {
                     let which: Vec<usize> = (0..n).collect();
                     let mut out = vec![[0u8; OUT_LEN]; n];
                     crate::each::finalize_each(&mut hashers, &which, &mut out);
-                    for i in 0..n {
-                        assert_eq!(out[i], expected[i]);
-                    }
+                    out
                 })
                 .expect("spawn 24 KiB stack thread");
-            handle.join().expect("24 KiB stack thread completed without overflow");
+            let out = handle.join().expect("24 KiB stack thread completed without overflow");
+            golden.add(out.as_flattened());
         }
+        golden.check(0x58d23e9eb34c391a);
     }
 }

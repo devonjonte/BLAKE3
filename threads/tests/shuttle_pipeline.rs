@@ -1096,8 +1096,8 @@ fn an_aborted_override_representative_does_not_race_slot_reuse() {
     let p1 = [0x11u8; 64];
     let p2 = [0x22u8; 64];
     let k3 = [0x33u8; 64];
-    let want_p2 = *blake3::hash(&p2).as_bytes();
-    let want_k3 = *blake3::keyed_hash(&key_other, &k3).as_bytes();
+    let want_p2 = *blake3_servil::Hash::from_hex("266126acd7c86d08d92cdeabecc22ceb00cb64ec28b0698c6a450f5c79322fb3").unwrap().as_bytes();
+    let want_k3 = *blake3_servil::Hash::from_hex("f97521c3df1979e1b357466d6167c62b36fc2774571999aef3b0e303ab8c7701").unwrap().as_bytes();
     let saw_pending_abort = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let saw_flag = std::sync::Arc::clone(&saw_pending_abort);
     check(move || {

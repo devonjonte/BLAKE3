@@ -12,7 +12,7 @@ fn fast_path_initialize_publishes_platform_to_preexisting_worker() {
     // Empty `finalize_each` must return cleanly even before `initialize()`.
     blake3_servil_core::throughput::finalize_each(&mut [], &[], &mut []);
 
-    let expected = blake3::hash(b"fast-path-publication");
+    let expected = blake3_servil_core::Hash::from_hex("d87dcd315bacdc43adb7b58593307983c09285723089bb019adfb3683b3708fa").unwrap();
     let worker_ready = Arc::new(AtomicBool::new(false));
     let init_done = Arc::new(AtomicBool::new(false));
 

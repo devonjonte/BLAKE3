@@ -1,82 +1,67 @@
-# How BLAKE3-Servil protects your results
+# How we check BLAKE3-Servil
 
-BLAKE3-Servil computes official BLAKE3 hashes and stays within your buffers.
-When a call breaks a checkable rule (such as bad shape, unaligned or short
-buffers, or out-of-range tree coordinates), the call panics before returning a
-wrong hash (and startup self-test failure or early drop of an active `Pipeline`
-loan aborts the process); properties the library cannot inspect, such as
-supplying `Cv`s produced under a mismatched key to `TreeHasher`, remain the
-caller's responsibility as documented on `TreeHasher`.
+BLAKE3-Servil computes standard BLAKE3 hashes, and it computes them fast. Much of the speed comes from hand-written assembly, where one wrong rotation, or one byte read past the end of a buffer, can hide behind a great many passing tests.
 
-The [quality manual](docs/quality-manual.md) holds BLAKE3-Servil's full
-verification contracts and reproduction commands. Organization-wide
-engineering, testing, supply-chain, compiler-lint, and audit policies live in
-the [Servil Software Factory Manual](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md)
-(named and linked below rather than duplicated here).
+So we check the machine code itself. We assemble the kernels and use the Z3 solver to compare the resulting instructions with a specification of BLAKE3 written in Lean. The proofs check that the hash is right, that every read and write stays inside the caller's buffers, and that no branch or memory address depends on secret input. Then we plant bugs in the kernels and make sure the proofs reject each one. We rely on a check once we have seen it catch a real mistake.
 
-## What we check
-
-| Layer | How we check it | What remains outside it |
-|---|---|---|
-| Assembly kernels | [The Z3 proof suites](tools/verify/README.md) compare assembled machine instructions directly against a Lean specification of BLAKE3 (`c2sp/BLAKE3/`). They check outputs, memory bounds, alignment, calling conventions, and whether branches or memory addresses depend on secrets. Coverage spans x86-64 (core, induction, and packed suites), AArch64 (NEON hybrid, SME2, and packed suites, including counter tweaks, chains, and Merkle paths), RISC-V (scalar and RVV 1.0 `Zve32x`/`Zvkb`), and Arm Cortex-M (Thumb-2 scalar and Helium MVE). Instruction models are cross-checked against native CPUs or QEMU (and Arm's Isla specification for AArch64). On Tier 1 Windows x86-64 COFF builds, `build.rs` emits Microsoft x64 `.pdata`/`.xdata` SEH unwind tables for every stack-adjusting assembly frame (verified via `llvm-readobj --unwind` and live Windows `RtlLookupFunctionEntry` / `RtlVirtualUnwind` on dedicated Windows 11 hardware). | Each harness specifies which group counts, step counts, and pointer contracts it proves. The assembly proofs alone do not cover other shapes, erasure of scratch space, the surrounding Rust (checked separately in Lean 4 below), or defects in the toolchain, hardware, or emulator. |
-| Rust API source proofs (Lean 4) | [Eight suites](tools/verify/api/README.md) check 328 statements about the core hash and XOF, tree and batch operations, dispatch, thread coordination helpers and streaming I/O (x86-64 Aeneas suites retired per #748; x86-64 assembly kernels remain Z3-verified). On Arm64 macOS, [Entry.derive](tools/verify/api/Entry.lean) follows both phases of key derivation. Constructing a receiver once, reusing a context key and calling `hash_with` afresh agree with C2SP at every length. On AArch64 Darwin [TreeHasher::hash](tools/verify/api/HashAll.lean) gives the C2SP digest for every length under [per-path assumptions](tools/verify/api/README.md#whole-messages-on-aarch64). Through 1,024 bytes, on [Arm64](tools/verify/api/README.md#checking-the-arm64-macos-chunk-call), Lean checks the caller's final block, true length and the same 16 programs used to check the assembly kernels. At 1,025–2,048 bytes Rust combines two ordered child values; above that it calls the serial tree walk. The [per-lane proof](tools/verify/api/Tweak.lean) checks the Rust caller and scalar remainder assuming the vector worker supplies a correct prefix. CI extracts `dev` and `release` Rust and replays each export with `leanchecker` and `leanchecker-paranoid`. The [AArch64 dispatcher proof](tools/verify/api/Dispatch.lean) checks group bounds and prefix coverage under callback contracts. [Hasher::update_reader](tools/verify/api/stdio/WrappersAndIo.lean) retains the bytes delivered before an I/O error. [OutputReader::seek](tools/verify/api/stdio/SeekRead.lean) and `read` follow the C2SP stream through any finite sequence, including failed seeks and EOF. The weekly run also checks 163 planted Rust faults. | The self-test worker, kernel shims and pointer correspondence. The hash proofs assume [target-specific services](tools/verify/api/README.md#reusing-a-derive-key-context) including native scalar and batch workers. The all-length Arm proofs assume successful turn acquisition and any requested prefetch. Through 1,024 bytes per input, [the startup proof](tools/verify/api/README.md#from-initialization-to-a-short-hash-on-arm64-macos) follows first initialization, reuse and serial hashing under the ordinary scalar chunk law and uncontended startup replies. Implicit turn cleanup and concurrent memory effects remain outside the model. The concrete packed worker and callbacks, the 19-lane SME2 pre-pass, the toolchain and its models, code generation, raw `CvStack` storage, worker scheduling and remaining `Pending` adapters. The [I/O proofs](tools/verify/api/stdio/Contract.lean) assume the core hasher and XOF contracts, successful allocations and messages within BLAKE3's length limit. Input streams have finite traces, fixed error positions and an untouched buffer tail. Seeking assumes the core setter and an [opaque error-constructor binding](tools/verify/api/seek_error.py), not native memory or OS behavior. |
-| Rust types and invariants | Stateful types hold invariants behind private fields, checked constructors, and RAII guards (`Domain`, `Stage`, `CvStack`, `Block`, `Batch`, `TreeHasher`/`Cv`/`LastCv`, `Loan`), and internal callers go through the same checked APIs as external callers. Cheap, critical invariant checks stay active in release builds; `Pipeline` keeps its worker-facing `PipeSlot` alive for the process, frees per-pipeline storage once the `Pipeline` and last surviving `Room` drop (`Lent` observes the retained slot), and aborts if an active loan guard drops early. | Keeping loaned memory valid until its hash finishes in the `unsafe` lending call. |
-| Thread schedules and memory order | [Shuttle](https://github.com/awslabs/shuttle) runs the thread pool's wake-up code and the `Pipeline` across thousands of schedules, and planted concurrency bugs (`tools/pipeline_model_controls.py`) each fail the `Pipeline` model. For Apple Arm64 weak ordering, `tools/check-waker-order.py` compiles wait-handshake probes (`WakerSlot`, `Park`, and `sme2_serve`'s announcement/fence paired with a synthetic Acquire load) and verifies their binary CFG fences against `RCpc` loads, rejecting unfenced controls. | Schedules Shuttle has not tried, and weak-memory paths outside those compiled probes. |
-| Memory bounds | Guard-page tests and custom guard-page allocators (`tests/guard_alloc.rs`, `threads/tests/guard_alloc.rs`) place unreadable guard pages beside input and output buffers on Linux, macOS, and Windows (`VirtualAlloc` + `PAGE_NOACCESS`), so reading or writing one byte too far crashes at once. | Paths no test runs. |
-| `unsafe` Rust, `debug_assert!`, and lints | Follows [Manual Chapter 4: Compiler Checks and Lints](https://github.com/servil-software-factory/.github/blob/main/manual/04-compiler-checks-and-lints.md). Every `unsafe` block across all three shipped crates (`version`, `core`, `threads`) and build scripts carries a `// Sound:` comment, and every shipped `debug_assert!` carries a `// Debug-only:` comment explaining why it cannot run in release builds; both are checked mechanically by `tools/unsafe_reasons.py` (0 undocumented blocks or `debug_assert!`s). | Whether each stated reason holds: people and audits check that. |
-| Causal Testing & fault controls | Follows [Manual Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md) ([`cargo-causal`](https://github.com/servil-software-factory/cargo-causal) red→green split checks plus cross-family semantic fault planting). Every BLAKE3 path is checked against official test vectors, the official `blake3` crate, lifecycle work-count checks (`src/lifecycle_counts.rs`), and handcrafted planted-fault controls (`pipeline_model_controls.py`, `verify/mutants.py`, `dependency_policy.py controls`). | Bugs outside tested shapes and planted fault classes. |
-| Supply chain | Shipped library crates (`blake3-servil-core`, `blake3-servil`) have **zero third-party runtime or build dependencies** on every supported platform (constant-time equality lives in `src/ct.rs`, `libc` is dev-only, and `core::arch::global_asm!` assembles all kernels inside `rustc` with no C compiler). Follows [Manual Chapter 3: Supply-Chain Defenses](https://github.com/servil-software-factory/.github/blob/main/manual/03-supply-chain.md) (`git-bolt` 256-bit BLAKE3 commit/tag integrity, pinned CI/containers/tools, `--locked` builds, and `tools/dependency_policy.py` enforcing `cargo-deny` and `cargo-vet` with planted-fault controls). | Bugs or compromise in the Rust compiler, OS C library, or remaining dev/test dependencies. |
-| Startup (`initialize()`) | Runs a unified six-case chained pass (~5.5 KiB total input) exercising the active scalar/SIMD execution units (including SME2 on Apple Silicon) against official BLAKE3 reference answers (plus x86-64 `LZCNT`/`BMI1` compiled-feature checks) and aborts on a mismatch. | Tampered binaries, later hardware faults, and individual unrolled static assembly variants (covered by Z3 proofs and unit tests). |
-| Pre-release Simplicity & Security Audits | Every change to shipped code receives an independent cross-family AI review in a sandbox before landing. Before every stable release, BLAKE3-Servil runs two distinct organization-wide audit passes: (1) multi-family [Simplicity, Consistency, and Elegance Audits](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md#simplicity-audits-hunt-for-deletions-separately-from-bugs) ([prompt template](https://github.com/servil-software-factory/.github/blob/main/manual/simplicity-audit-prompt.md)) to hunt for deletions and simplifications separately from bug-hunting, and (2) [Manual Chapter 5: Pre-Registered & Published Pre-Release Audits](https://github.com/servil-software-factory/.github/blob/main/manual/05-preregistered-audits.md) for security and correctness, with prompts and target commits committed and archived before running and unedited transcripts published verbatim (see [Past audits](#past-audits)). *(After our stateful-type redesign, 12 blinded before/after audits dropped findings 82.7%, `168 → 29`, with `0` memory-safety findings.)* | Shared AI blind spots: across fourteen audits of an earlier release candidate, only one model caught a wrong hash it held (six of nine caught it when asked to write the type's contract). No independent human security audit has been done. |
-
-We also test the proof tools themselves by planting bugs in kernels (such as a
-wrong rotation or an out-of-bounds write) and checking that the tools reject
-them.
-
-## Past audits
-
-These links resolve directly against the repository and GitHub search so they
-stay current as new releases ship:
-
-- **Published pre-registered security & correctness audit bundles** (manifests, verbatim prompts, raw unedited transcripts, and remediation reports): [`audits/`](audits/)
-- **Pre-registered security & correctness audits and remediations (live query):** [`in:title "pre-registered"`](https://github.com/servil-software-factory/BLAKE3/issues?q=in%3Atitle+%22pre-registered%22) (and [all historical security, safety, and supply-chain audits (`in:title audit`)](https://github.com/servil-software-factory/BLAKE3/issues?q=in%3Atitle+audit))
-- **Simplicity, consistency, and elegance audits (live query):** [`in:title simplicity`](https://github.com/servil-software-factory/BLAKE3/issues?q=in%3Atitle+simplicity)
-
-## Verify a release
-
-Stable releases follow [Manual Chapter 3 §5: Byte-Reproducible Releases and Post-Publish Verification](https://github.com/servil-software-factory/.github/blob/main/manual/03-supply-chain.md#5-byte-reproducible-releases-and-post-publish-verification),
-[Manual Chapter 3 §4: `git-bolt` Integrity](https://github.com/servil-software-factory/.github/blob/main/manual/03-supply-chain.md#4-mandatory-256-bit-blake3-commit-tag-and-workflow-pin-integrity-git-bolt--jj-bolt),
-and complete both [Simplicity Audits](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md#simplicity-audits-hunt-for-deletions-separately-from-bugs)
-and [Chapter 5 Pre-Registered Security & Correctness Audits](https://github.com/servil-software-factory/.github/blob/main/manual/05-preregistered-audits.md)
-before promotion:
-
-- **Reproducible crates:** rebuild `blake3-servil-core` and `blake3-servil` byte-for-byte from any digest-bound release tag with `sh tools/crates-release.sh` and compare published crates.io / GitHub Release artifacts against a clean rebuild with `python3 tools/release_artifacts.py <TAG> --published --rebuilt`. GitHub Actions independently verifies cross-architecture (`x86_64` and `aarch64`) build parity and publishes dual `.sha256` and `.b3` sidecar digests.
-- **CLI binaries:** the `b3sum` CLI lives in [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum) and ships reproducible Tier 1 release binaries per [Manual Chapter 1](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md#reproducible-release-binaries-across-tier-1-platforms-including-windows-x86-64).
-- **Boundary:** release tags are immutable and digest-bound (`git bolt check`), and artifacts ship with `.sha256` and `.b3` sidecars rather than GPG/Sigstore signatures; check the digests from a channel you rely on before depending on a release artifact.
+The Rust around the kernels is tested against fixed golden test vectors, not an oracle implementation. At startup the library hashes known inputs, and it aborts if an answer is wrong. Hand it a buffer that is too short, and it panics before it returns a wrong hash.
 
 ## Run the tests
 
-Building the shipped library crates requires only Rust (no C compiler).
-Running the full test suite also uses [cargo-nextest](https://nexte.st)
-and a C compiler (for the official `blake3` test oracle):
+Building and testing the library takes only Rust and [cargo-nextest](https://nexte.st).
 
 ```sh
 cargo nextest run --release --lib --tests
 cargo nextest run --release --manifest-path threads/Cargo.toml --lib --tests
 ```
 
-## Run the Rust-to-C2SP Lean 4 API proofs
+To replay the Lean 4 Rust API proofs locally, run `python3 tools/verify/api/run.py` (see [`tools/verify/api/README.md`](tools/verify/api/README.md)). The [quality manual](docs/quality-manual.md) has the commands for the assembly proofs and the planted bugs, along with the exact cases each proof covers.
 
-The CI runner pins Rust nightly, Charon, Aeneas, and Lean versions in
-[`tools/verify/api/run.py`](tools/verify/api/run.py) under `~/.cache/blake3-servil-api-verify`
-(with Rust installed by `rustup`). On Linux (`x86_64`, `aarch64`) or Apple Silicon
-macOS, install `rustup`, Python 3.11+, `curl`, `tar`, `zstd` and GNU `timeout`:
+## What we check, and where each check stops
+
+| Layer | How we check it | Where it stops |
+|---|---|---|
+| Assembly kernels | [Z3 proofs](tools/verify/README.md) compare assembled instructions with the Lean specification. | The input shapes each proof states, the toolchain, and the hardware. |
+| Rust interfaces | Private fields and checked constructors reject bad input, [Lean 4 API proofs](tools/verify/api/README.md) check Rust entry points against the C2SP specification, and guard pages crash any test that strays one byte out of bounds. | Callers keep borrowed buffers valid during `unsafe` zero-copy lending calls, and combine only subtree chaining values computed under the same key. |
+| Threads | [Shuttle](https://github.com/awslabs/shuttle) runs the thread pool and pipeline through thousands of schedules, and must catch the concurrency bugs we plant. | Schedules it has not tried. |
+| `unsafe` Rust | Every block carries a `// Sound:` comment giving its reason, enforced by `tools/unsafe_reasons.py`. | The script finds a missing reason; reviews and audits judge a weak one. |
+| Behavior | Tests check results against fixed golden test vectors (not an oracle implementation), and each bug fix brings a test that catches the bug on the old code. | The shapes the tests cover. |
+| Supply chain | The shipped libraries have no third-party runtime or build dependencies. Even constant-time comparison is our own, in [`src/ct.rs`](src/ct.rs). | The Rust compiler, the system C library, and development tools. |
+| Correctness & security audits | Every change gets an independent AI review from a different model family; before each release, multiple independent model families run [simplicity](https://github.com/servil-software-factory/.github/blob/main/manual/simplicity-audit-prompt.md) and [pre-registered security audits](https://github.com/servil-software-factory/.github/blob/main/manual/05-preregistered-audits.md) with prompts and raw transcripts published. | What the models notice with those prompts; audits work alongside tests and proofs. |
+
+Linux x86-64, Windows x86-64, macOS AArch64, and Linux AArch64 are proved, and tuned on dedicated hardware. So are the bare-metal targets that share their kernels. 64-bit RISC-V and Arm Cortex-M meet the same standard of correctness, tested in CI and emulation, with best-effort speed.
+
+## Audits you can read
+
+Every change to shipped code goes through an independent AI review from a different model family before it lands. Before each stable release, AI models from at least two independent families audit the full crate for security and correctness. Models trained by different companies have different blind spots, and one will often stop at a line another passed over. We publish the prompts before the audit begins and the raw transcripts after it ends, unedited, so you can compare what we asked with what we were told.
+
+The question matters as much as the model. Across fourteen audits of one release candidate, a single model caught a wrong hash. Asked to write down the contract of the type involved, six of nine caught it.
+
+A separate [simplicity audit](https://github.com/servil-software-factory/.github/blob/main/manual/simplicity-audit-prompt.md) looks only for things to delete.
+
+- [Published audits: plans, prompts, transcripts, and reports](https://github.com/servil-software-factory/BLAKE3/tree/next/audits)
+- [Pre-registered audits and their fixes](https://github.com/servil-software-factory/BLAKE3/issues?q=in%3Atitle+%22pre-registered%22)
+- [All audit issues](https://github.com/servil-software-factory/BLAKE3/issues?q=in%3Atitle+audit)
+- [Simplicity audits](https://github.com/servil-software-factory/BLAKE3/issues?q=in%3Atitle+simplicity)
+
+## Verify a release
+
+From a clean checkout of the release tag, build the crates, then compare them with the published ones:
 
 ```sh
-python3 tools/verify/api/run.py             # all default suites, dev + release
-python3 tools/verify/api/run.py --controls  # also run all planted semantic fault controls
-python3 tools/verify/api/run.py --arm-chunk  # as in CI: also check Arm64 release kernels (requires Z3)
+sh tools/crates-release.sh
+python3 tools/release_artifacts.py <TAG> --published --rebuilt
 ```
 
-The [quality manual](docs/quality-manual.md) gives commands for the Z3 assembly
-proofs and their fault controls.
+A match shows that the published crates are, byte for byte, what the tagged source produces. Releases ship with SHA-256 and BLAKE3 digests in place of publisher signatures, so get the digests from a channel you verify. The command-line tool has its own home and its own releases at [`b3sum`](https://github.com/servil-software-factory/b3sum).
+
+## How we work
+
+The Servil manual explains the methods behind this page:
+
+1. [Philosophy](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md)
+2. [Causal testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)
+3. [Supply chain](https://github.com/servil-software-factory/.github/blob/main/manual/03-supply-chain.md)
+4. [Compiler checks and lints](https://github.com/servil-software-factory/.github/blob/main/manual/04-compiler-checks-and-lints.md)
+5. [Pre-registered audits](https://github.com/servil-software-factory/.github/blob/main/manual/05-preregistered-audits.md)
+6. [Formal verification](https://github.com/servil-software-factory/.github/blob/main/manual/06-formal-verification.md)

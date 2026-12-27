@@ -118,18 +118,12 @@ class ApiRunnerTests(unittest.TestCase):
                 self.assertEqual(sentinel.read_text(), "old result")
 
     def test_reported_totals_match_the_manifests(self):
-        quality = (REPO / "QUALITY.md").read_text()
         manual = (API / "README.md").read_text()
-        claims = controls = 0
         for driver in API.glob("*check.py"):
             count = len(import_module(driver.stem).CLAIMS)
             faults = len(import_module(driver.stem.removesuffix("check") + "controls").CASES)
-            claims += count
-            controls += faults
             self.assertRegex(manual, rf"\({count} statements(?: each)?, {faults} fault controls\):\n"
                                      rf"python3 -I -B tools/verify/api/{re.escape(driver.name)} ")
-        self.assertIn(f"{claims} statements", quality)
-        self.assertIn(f"{controls} planted Rust faults", quality)
         audit = import_module("certificate")
         paths = [sum(map(len, getattr(audit, name).values())) for name in (
             "PROOF_PATHS", "CODE_PATHS", "ARM_PATHS", "ARM_CODE_PATHS")]

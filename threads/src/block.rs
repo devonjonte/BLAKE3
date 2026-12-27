@@ -331,6 +331,7 @@ mod test {
     #[test]
     fn test_messages_mut_refills_all_sizes_and_preserves_padding() {
         crate::initialize();
+        let mut golden = crate::test::Golden::new("threads_block_messages_mut");
         for len in [0usize, 1, 32, 63, 64, 100] {
             let mut batch = OwnedBatch::new(len, 5);
             let iter = batch.messages_mut();
@@ -345,10 +346,11 @@ mod test {
             }
             let mut out = [[0u8; 32]; 5];
             hash_many(Mode::Plain, &batch, &mut out);
-            for (i, d) in out.iter().enumerate() {
-                assert_eq!(*d, *blake3::hash(&vec![0x30 + i as u8; len]).as_bytes());
+            for d in &out {
+                golden.add(d);
             }
         }
+        golden.check(0xfddfaa4205ed6480);
     }
 
     #[test]

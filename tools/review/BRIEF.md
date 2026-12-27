@@ -34,8 +34,8 @@ You are an independent reviewer. Work alone; do not look for or read other revie
   review" at the end says how to reach the build host.
   - A test of your own: a small crate under `audit-scratch/` that depends on the crates by path (from
     `audit-scratch/NAME/`, `../..` is the core crate `blake3-servil-core` and `../../threads` the thread
-    library `blake3-servil`), or a test file copied there and changed. Official BLAKE3 is a dev-dependency of
-    the crates (`blake3`), for a reference hash.
+    library `blake3-servil`), or a test file copied there and changed. Fixed golden test vectors live in
+    `test_vectors/test_vectors.json` and `tests/common/golden.rs`.
   - To plant a fault, copy the checkout and change the copy; leave the checkout as it is.
   - Code under `cfg(target_arch = ...)` for a machine you cannot build for neither compiles nor runs for
     you. Where a finding rests on such code, say so, and name the test on that machine that would decide it.

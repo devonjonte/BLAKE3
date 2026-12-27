@@ -12,6 +12,9 @@
 //! public operation of the types walked here, and `tools/api.py --check`
 //! (tools/check-builds.sh) refuses an operation that is in neither: a
 //! new method or trait implementation joins the walk, or says why not.
+#[path = "common/golden.rs"]
+mod golden;
+
 use blake3_servil_core::{Mode, convenience::Hasher, initialize, throughput::*};
 
 struct SplitMix64(u64);
@@ -67,16 +70,6 @@ impl Model {
         };
         if self.on_this_core { h.on_this_core() } else { h }
     }
-    fn official(&self) -> blake3::Hasher {
-        let mut h = match self.mode {
-            Mode::Plain => blake3::Hasher::new(),
-            Mode::Keyed(k) => blake3::Hasher::new_keyed(k),
-            Mode::DeriveKey(s) => blake3::Hasher::new_derive_key(s),
-            _ => unreachable!(),
-        };
-        h.update(&self.bytes);
-        h
-    }
 }
 #[derive(Clone, Copy)]
 enum Step {
@@ -96,19 +89,20 @@ enum Step {
 use Step::*;
 const STEPS: [Step; 12] = [Update, With, Clone, CloneFrom, Turn, TurnSome, TurnOne, TurnNone, Finish, Debug, Xof, New];
 
-struct Walk {
+struct Walk<'g> {
     h: Vec<Hasher>,
     m: Vec<Model>,
+    g: &'g mut golden::Golden,
 }
-impl Walk {
-    fn new(n: usize, hint: bool) -> Self {
+impl<'g> Walk<'g> {
+    fn new(n: usize, hint: bool, g: &'g mut golden::Golden) -> Self {
         let m: Vec<_> = (0..n).map(|i| Model { mode: mode(i), bytes: vec![], on_this_core: i % 3 == 0 }).collect();
         let h = m.iter().enumerate().map(|(i, model)| model.fresh(hint.then_some(1024), i % 2 == 0)).collect();
-        Self { h, m }
+        Self { h, m, g }
     }
-    fn check(&self) {
-        for (i, (h, m)) in self.h.iter().zip(&self.m).enumerate().rev() {
-            assert_eq!(h.finalize().as_bytes(), m.official().finalize().as_bytes(), "hasher {i}");
+    fn check(&mut self) {
+        for h in self.h.iter().rev() {
+            self.g.add(h.finalize().as_bytes());
         }
     }
     fn step(&mut self, op: Step, i: usize, bytes: &[u8]) {
@@ -164,7 +158,7 @@ impl Walk {
                 let mut out = vec![[0; 32]; which.len()];
                 finalize_each(&mut self.h, &which, &mut out);
                 for (digest, k) in out.iter().zip(which) {
-                    assert_eq!(digest, self.m[k].official().finalize().as_bytes());
+                    self.g.add(digest);
                     self.m[k].bytes.clear();
                 }
             }
@@ -179,10 +173,9 @@ impl Walk {
                 assert_eq!(format!("{:?}", self.h[i]), format!("{:?}", expected));
             }
             Xof => {
-                let (mut a, mut b) = ([0; 137], [0; 137]);
+                let mut a = [0; 137];
                 self.h[i].finalize_xof().fill(&mut a);
-                self.m[i].official().finalize_xof().fill(&mut b);
-                assert_eq!(a, b);
+                self.g.add(&a);
             }
             New => {
                 self.m[i] = Model { mode: mode(bytes.len()), bytes: vec![], on_this_core: i % 3 == 0 };
@@ -198,10 +191,11 @@ impl Walk {
 #[test]
 fn short_histories_preserve_every_message() {
     initialize();
+    let mut g = golden::Golden::new("lifecycle_short_histories");
     // Four operations to depth five: 1,365 prefixes (1,024 leaves) for each of eight starting lengths.
     for offset in 0..8 {
         for path in 0..1024 {
-            let mut w = Walk::new(5, offset % 2 == 0);
+            let mut w = Walk::new(5, offset % 2 == 0, &mut g);
             w.check();
             for d in 0..5 {
                 let digit = path >> (2 * d) & 3;
@@ -210,52 +204,39 @@ fn short_histories_preserve_every_message() {
             }
         }
     }
+    g.check(0x3c649c3ab8530f0c);
 }
-/// Every step after every other, after every pair and after every three:
-/// the 16 steps to depth four (65,536 sequences), on three hashers (two
-/// plain and one keyed at the start; a step makes new ones in the other
-/// modes), the first step on hasher 0, the second on 1, and so on, with
-/// lengths on both sides of the 16 KiB group. A step that leaves a value
-/// which a later one cannot take shows here, whichever they are. These
-/// are the sequences of this file's steps, not of every argument each
-/// operation takes.
-///
-/// In four tests, by the first step (`part` of four): as one test the
-/// walk took 55 of the suite's 60 seconds on CI's emulated CPU (QEMU as
-/// a Cortex-A72, a debug build) with 16 steps, and ran past them with
-/// 17.
-fn four_operations_in_a_row(part: usize) {
+
+fn four_operations_in_a_row(part: usize, name: &'static str, want: u64) {
     initialize();
     const DEPTH: usize = 4;
+    let mut g = golden::Golden::new(name);
     for path in (0..STEPS.len().pow(DEPTH as u32)).filter(|path| path % STEPS.len() % 4 == part) {
-        // The lengths' order and the hints go by the sum of the path's
-        // steps, not by the path: the count of steps is a multiple of
-        // four, so by the path every sequence that begins with one step
-        // would begin with one length and one choice of hints.
         let sum: usize = (0..DEPTH).map(|d| path / STEPS.len().pow(d as u32) % STEPS.len()).sum();
-        let mut w = Walk::new(3, sum / 4 % 2 == 0);
+        let mut w = Walk::new(3, sum / 4 % 2 == 0, &mut g);
         for d in 0..DEPTH {
             let op = STEPS[path / STEPS.len().pow(d as u32) % STEPS.len()];
             let len = [16385, 1025, 16384, 1][(sum + d) % 4];
             w.step(op, d % 3, &vec![(path + d) as u8; len]);
         }
     }
+    g.check(want);
 }
 #[test]
 fn every_four_operations_in_a_row_preserve_every_message_1_of_4() {
-    four_operations_in_a_row(0);
+    four_operations_in_a_row(0, "lifecycle_four_ops_1", 0x5b2a950fc1b3b456);
 }
 #[test]
 fn every_four_operations_in_a_row_preserve_every_message_2_of_4() {
-    four_operations_in_a_row(1);
+    four_operations_in_a_row(1, "lifecycle_four_ops_2", 0x11f2efc9e68d88a5);
 }
 #[test]
 fn every_four_operations_in_a_row_preserve_every_message_3_of_4() {
-    four_operations_in_a_row(2);
+    four_operations_in_a_row(2, "lifecycle_four_ops_3", 0xb378f83e900096a4);
 }
 #[test]
 fn every_four_operations_in_a_row_preserve_every_message_4_of_4() {
-    four_operations_in_a_row(3);
+    four_operations_in_a_row(3, "lifecycle_four_ops_4", 0x47727f49f1f78024);
 }
 #[test]
 fn long_histories_preserve_every_message() {
@@ -263,7 +244,8 @@ fn long_histories_preserve_every_message() {
     const SEED: u64 = 0x104f_4d32;
     eprintln!("seed {SEED:#x}");
     let mut rng = SplitMix64(SEED);
-    let mut w = Walk::new(17, false);
+    let mut g = golden::Golden::new("lifecycle_long_histories");
+    let mut w = Walk::new(17, false, &mut g);
     w.check();
     let data: Vec<_> = (0..300_000).map(|_| rng.next_u8()).collect();
     for step in 0..2500 {
@@ -271,20 +253,24 @@ fn long_histories_preserve_every_message() {
         let off = rng.range(0, data.len() - len + 1);
         w.step(STEPS[rng.range(0, STEPS.len())], rng.range(0, 17), &data[off..off + len]);
     }
+    g.check(0x330cfab8e193cdf6);
 }
 #[test]
 fn a_repeated_finish_is_refused_before_any_message_changes() {
     initialize();
-    let mut w = Walk::new(5, false);
+    let mut g = golden::Golden::new("lifecycle_repeated_finish");
+    let mut w = Walk::new(5, false, &mut g);
     w.step(Turn, 0, b"message");
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| finalize_each(&mut w.h, &[1, 0, 1], &mut [[0; 32]; 3]))).is_err());
     w.check();
     w.step(Finish, 0, &[]);
+    g.check(0x89dd1a00b9f372cd);
 }
 #[test]
 fn a_plain_neighbor_hashes_its_own_bytes() {
     initialize();
-    let mut w = Walk::new(2, false);
+    let mut g = golden::Golden::new("lifecycle_plain_neighbor");
+    let mut w = Walk::new(2, false, &mut g);
     for _ in 0..5 {
         let pieces = [(0, &[3u8; 4096][..]), (1, &[5u8; 4096][..])];
         update_each(&mut w.h, &pieces);
@@ -293,26 +279,25 @@ fn a_plain_neighbor_hashes_its_own_bytes() {
         }
         w.check();
     }
+    g.check(0x8a7d09d228b8007f);
 }
-/// One hasher alone in its slice, every pair of steps. (The walks above
-/// hold three hashers and more, and an auditor's fault, an `update_each`
-/// that dropped the pieces of a slice of one hasher, passed them all.)
 #[test]
 fn a_hasher_alone_in_its_slice_keeps_its_message() {
     initialize();
     let data: Vec<u8> = (0..40_000u32).map(|i| (i % 251) as u8).collect();
-    // `clone_from` wants a second hasher to copy from.
     let steps: Vec<Step> = STEPS.into_iter().filter(|step| !matches!(step, CloneFrom)).collect();
+    let mut g = golden::Golden::new("lifecycle_hasher_alone");
     for (a, &first) in steps.iter().enumerate() {
         for (b, &second) in steps.iter().enumerate() {
             for hint in [false, true] {
-                let mut w = Walk::new(1, hint);
+                let mut w = Walk::new(1, hint, &mut g);
                 w.step(first, 0, &data[..EDGES[(a + b) % 8]]);
                 w.step(second, 0, &data[7..7 + EDGES[(a + 3 * b + 5) % 8]]);
                 w.step(Finish, 0, &[]);
             }
         }
     }
+    g.check(0xa8d629200073f8cb);
 }
 #[test]
 fn reader_copies_fill_and_position_independently_to_the_end() {
@@ -320,26 +305,23 @@ fn reader_copies_fill_and_position_independently_to_the_end() {
     let mut h = Hasher::new(mode(2), None);
     h.update(b"reader");
     let mut a = h.finalize_xof();
-    let mut b = Model { mode: mode(2), bytes: b"reader".to_vec(), on_this_core: false }.official().finalize_xof();
+    let mut g = golden::Golden::new("lifecycle_reader_copies");
     for pos in [0, 1, 63, 64, 65, 1 << 42, u64::MAX - 94, u64::MAX] {
         a.set_position(pos);
-        b.set_position(pos);
-        assert_eq!(a.position(), b.position());
+        assert_eq!(a.position(), pos);
         let n = 95.min(u64::MAX - pos) as usize;
-        let (mut x, mut y) = ([0; 95], [0; 95]);
+        let mut x = [0; 95];
         a.fill(&mut x[..n]);
-        b.fill(&mut y[..n]);
-        assert_eq!(x, y);
-        assert_eq!(a.position(), b.position());
-        let (mut c, mut d) = (a.clone(), b.clone());
+        g.add(&x);
+        assert_eq!(a.position(), pos + n as u64);
+        let mut c = a.clone();
         let to = pos / 2 + 7;
         c.set_position(to);
-        d.set_position(to);
-        assert_eq!(c.position(), d.position());
+        assert_eq!(c.position(), to);
         c.fill(&mut x[..9]);
-        d.fill(&mut y[..9]);
-        assert_eq!(x[..9], y[..9]);
+        g.add(&x[..9]);
         assert_eq!(a.position(), pos + n as u64);
         assert_eq!(format!("{a:?}"), format!("OutputReader {{ position: {} }}", a.position()));
     }
+    g.check(0x99738a74bb1ef6ba);
 }
