@@ -547,7 +547,7 @@ theorem hash_xof_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
         Blake3.output (outputToNode r.inner) outLen =
           Blake3.blake3 (modeKey mode) (modeFlags mode) (bytes input.val) outLen := by
   obtain ⟨h0, hh0, hk0, hf0, hab0⟩ := hc.hasher_new_exact mode none
-  obtain ⟨h1, back, hh1, hbk, hbf, hba⟩ := hc.hasher_update_exact h0 input
+  obtain ⟨h1, back, hh1, hbk, hbf, _, _, hba⟩ := hc.hasher_update_exact h0 input
   obtain ⟨r, hr, hpos, hcache, hxof⟩ := hc.hasher_finalize_xof_exact (back h1)
   refine ⟨r, ?_, hpos, hcache, ?_⟩
   · unfold convenience.hash_xof incremental.Hasher.new incremental.Hasher.update
@@ -556,5 +556,32 @@ theorem hash_xof_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
     exact hr
   · intro outLen
     rw [hxof outLen, hbk, hbf, hba, hab0, List.nil_append, hk0, hf0]
+
+/-- **Theorem (`TreeVerify.tree_hasher_hasher_exact`):** `TreeHasher::hasher`
+    constructs an `incremental::Hasher` directly from `th.domain` (no `DeriveKey`
+    re-derivation), propagating `th.on_this_core` via `th.platform()` and the
+    caller's `length_hint` verbatim. -/
+theorem tree_hasher_hasher_exact [rt : TreeRuntime] (hc : TreeContract rt)
+    (th : throughput.TreeHasher) (hint : Option U64) :
+    ∃ h : incremental.Hasher,
+      throughput.TreeHasher.hasher th hint = ok h ∧
+      h.key = th.domain.key ∧
+      h.flags = th.domain.flags ∧
+      h.platform = (if th.on_this_core then .ownCore else .detected) ∧
+      h.length_hint = hint ∧
+      h.absorbed = [] := by
+  obtain ⟨h, hh, hk, hf, hp, hhint, hab⟩ :=
+    hc.hasher_new_with_domain_exact th.domain (if th.on_this_core then .ownCore else .detected) hint
+  refine ⟨h, ?_, hk, hf, hp, hhint, hab⟩
+  unfold throughput.TreeHasher.hasher incremental.Hasher.new_with_domain
+  rw [tree_hasher_platform_dispatch hc th, bind_ok]
+  exact hh
+
+/-- **Theorem (`TreeVerify.tree_hasher_compressor_exact`):** `TreeHasher::compressor`
+    preserves `th.domain` and `th.on_this_core` verbatim. -/
+theorem tree_hasher_compressor_exact [TreeRuntime] (th : throughput.TreeHasher) :
+    throughput.TreeHasher.compressor th =
+      ok { domain := th.domain, on_this_core := th.on_this_core } := by
+  rfl
 
 end TreeVerify

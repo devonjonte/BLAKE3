@@ -485,4 +485,42 @@ theorem update_split_c2sp [rt : IncRuntime] (hc : IncContract rt)
   refine ⟨h1, h2, d, hu1, hu2, hfin, ?_⟩
   rw [hd, hdom2, hdom1, hb2, hb1]
 
+/-- **Theorem (`IncVerify.on_this_core_exact`):** `Hasher::on_this_core` pins
+    `chunk_state.platform` to `Platform::own_core` (`1`) while preserving `domain`,
+    `state`, well-formedness (`HasherWF`), and all accumulated bytes verbatim. -/
+theorem on_this_core_exact [rt : IncRuntime] (hc : IncContract rt)
+    (h : incremental.Hasher) (hwf : HasherWF h) :
+    ∃ h' : incremental.Hasher,
+      incremental.Hasher.on_this_core h = ok h' ∧
+      HasherWF h' ∧ h'.core.domain = h.core.domain ∧
+      h'.core.chunk_state.platform = 1 ∧
+      h'.state = h.state ∧ hasherBytes h' = hasherBytes h := by
+  refine ⟨{ h with core := { h.core with chunk_state := { h.core.chunk_state with platform := 1 } } },
+          ?_, ⟨⟨hwf.core_wf.key_eq, hwf.core_wf.flags_eq, hwf.core_wf.buf_le,
+                hwf.core_wf.data_len, hwf.core_wf.total_lt⟩, hwf.stage_le, hwf.total_lt⟩,
+          rfl, rfl, rfl, rfl⟩
+  simp only [incremental.Hasher.on_this_core, platform.Platform.own_core,
+             hc.platform_own_core_exact, hasher.ChunkState.set_platform,
+             hc.chunk_set_platform_exact, bind_ok]
+
+/-- **Theorem (`IncVerify.on_this_core_finalize_c2sp`):** Observational transparency
+    of `Hasher::on_this_core`: pinning a `Hasher` to the calling core, updating it
+    with `a`, and calling `finalize` yields the exact C2SP `Blake3.blake3` digest
+    of `hasherBytes h ++ a`. -/
+theorem on_this_core_finalize_c2sp [rt : IncRuntime] (hc : IncContract rt)
+    (h : incremental.Hasher) (a : S U8) (hwf : HasherWF h) (hnp : h.state ≠ 512#u16)
+    (hroom : (hasherBytes h).length + a.val.length < 2 ^ 64) :
+    ∃ h0 h1 d,
+      incremental.Hasher.on_this_core h = ok h0 ∧
+      h0.core.chunk_state.platform = 1 ∧
+      incremental.Hasher.update h0 a = ok (h1, fun x => x) ∧
+      incremental.Hasher.finalize h1 = ok d ∧
+      d.val.map byte = c2spHash h.core.domain.key h.core.domain.flags (hasherBytes h ++ a.val) := by
+  obtain ⟨h0, hotc, hwf0, hdom0, hplat0, hst0, hb0⟩ := on_this_core_exact hc h hwf
+  obtain ⟨h1, hu1, hwf1, hdom1, _, hst1, hb1⟩ := update_c2sp hc h0 a hwf0 (by rw [hst0]; exact hnp)
+    (by rw [hb0]; exact hroom)
+  obtain ⟨d, hfin, hd⟩ := finalize_c2sp hc h1 hwf1 (by rw [hst1, hst0]; exact hnp)
+  refine ⟨h0, h1, d, hotc, hplat0, hu1, hfin, ?_⟩
+  rw [hd, hdom1, hdom0, hb1, hb0]
+
 end IncVerify

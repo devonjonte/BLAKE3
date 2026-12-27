@@ -25,8 +25,12 @@ import Started
 #print axioms OneBlock.derive
 #print axioms OneBlock.xof
 #print axioms OneBlock.complete
+#print axioms OneBlock.xof_trunc16
+#print axioms OneBlock.complete_trunc16
 #print axioms OneBlock.compress_at
 #print axioms OneBlock.too_long
+#print axioms OneBlock.compress_at_trunc16
+#print axioms OneBlock.trunc16_too_long
 #print axioms OneBlock.selected
 #print axioms OneBlock.scalar
 #print axioms OneBlock.rejected

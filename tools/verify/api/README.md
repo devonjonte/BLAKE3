@@ -662,19 +662,19 @@ cached CPU-feature word) is still assumed. The batch kernels behind
 
 ## Public `Hasher` and `HasherCore` streaming lifecycle checks
 
-[inc_check.py](inc_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 12 unmodified roots across `src/incremental.rs`, checking **27** additional source statements per profile:
+[inc_check.py](inc_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 15 unmodified roots across `src/incremental.rs`, checking **29** additional source statements per profile:
 
 * **Construction, key extraction, and 16 KiB SIMD group-push ([inc/GroupPush.lean](inc/GroupPush.lean)).** Proves `Hasher::{new_with_domain, is_plain, fresh_key, take_held}` and `HasherCore::{count, merge_cv_stack, push_cv, push_group}`: exact fresh core construction, `READY_NONE` / length-hint state encoding, empty stage, key extraction, and aligned 16 KiB group push.
-* **Reset, 5-branch `root_output`, `#465` poison fail-stop, `finalize`, `finalize_xof`, and `update` ([inc/Lifecycle.lean](inc/Lifecycle.lean)).** Proves `HasherCore::reset` and `Hasher::reset` (including poison recovery to an unpoisoned empty `Hasher` yielding the exact C2SP empty-message digest), `#465` poison refusal, and end-to-end `update` / `finalize` / `finalize_xof`.
-* **Planted semantic fault controls ([inc_controls.py](inc_controls.py)).** Twelve planted Rust faults across `src/incremental.rs`, each translating cleanly and failing in its exact target Lean module (`GroupPush` or `Lifecycle`).
+* **Reset, `on_this_core`, 5-branch `root_output`, `#465` poison fail-stop, `finalize`, `finalize_xof`, and `update` ([inc/Lifecycle.lean](inc/Lifecycle.lean)).** Proves `Hasher::on_this_core` (core pinning and observational transparency on C2SP `finalize`), `HasherCore::reset` and `Hasher::reset` (including poison recovery to an unpoisoned empty `Hasher` yielding the exact C2SP empty-message digest), `#465` poison refusal, and end-to-end `update` / `finalize` / `finalize_xof`.
+* **Planted semantic fault controls ([inc_controls.py](inc_controls.py)).** Thirteen planted Rust faults across `src/incremental.rs`, each translating cleanly and failing in its exact target Lean module (`GroupPush` or `Lifecycle`).
 
 ## Public `TreeHasher`, `last_max`, `left_len`, and `convenience::hash_xof` checks
 
-[tree_check.py](tree_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 15 unmodified roots across `src/throughput.rs` and `src/convenience.rs`, checking **29** additional source statements per profile:
+[tree_check.py](tree_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 17 unmodified roots across `src/throughput.rs` and `src/convenience.rs`, checking **31** additional source statements per profile:
 
 * **Merkle split & right-edge byte budget ([tree/LeftAndLast.lean](tree/LeftAndLast.lean)).** Proves `throughput::left_len` exact equality with `1024 * Blake3.leftCount ((len + 1023) / 1024)`, C2SP Section 4.3.2 full-and-big bounds, and `throughput::last_max` right-edge limits.
-* **Public `TreeHasher` dispatch & `convenience::hash_xof` ([tree/RootAndApi.lean](tree/RootAndApi.lean)).** Proves `TreeHasher::{new, on_this_core, platform, turn, hash, subtree_cv, subtree_cv_under, subtree_halves, last_cv, root_hash}` and `convenience::hash_xof` exact C2SP equivalence and root truncation refusal.
-* **Planted semantic fault controls ([tree_controls.py](tree_controls.py)).** Fourteen planted Rust faults across `src/throughput.rs` and `src/convenience.rs`, each translating cleanly and failing in its exact target Lean module (`LeftAndLast` or `RootAndApi`).
+* **Public `TreeHasher` dispatch & `convenience::hash_xof` ([tree/RootAndApi.lean](tree/RootAndApi.lean)).** Proves `TreeHasher::{new, on_this_core, platform, turn, hash, hasher, compressor, subtree_cv, subtree_cv_under, subtree_halves, last_cv, root_hash}` and `convenience::hash_xof` exact C2SP equivalence and root truncation refusal.
+* **Planted semantic fault controls ([tree_controls.py](tree_controls.py)).** Sixteen planted Rust faults across `src/throughput.rs` and `src/convenience.rs`, each translating cleanly and failing in its exact target Lean module (`LeftAndLast` or `RootAndApi`).
 
 ## Batch, `Prepared`/`Part` slot layout (`#458`), `many::assert_slots` OOB guard (`#419`), and SME2 batch-sizing checks
 
@@ -790,7 +790,7 @@ export AEB=/absolute/path/to/aeneas-release/backends/lean
 export LEANBIN=/absolute/path/to/lean-4.36.0/bin
 export PATH="$AEB/../..:$LEANBIN:$PATH"
 mkdir -p "$HOME/tmp"
-# AArch64 (130 statements, 68 fault controls):
+# AArch64 (134 statements, 69 fault controls):
 python3 -I -B tools/verify/api/check.py "$HOME/tmp/check-aarch64"
 python3 -I -B tools/verify/api/controls.py "$HOME/tmp/controls-aarch64"
 # x86-64 Linux & Intel macOS, controls on the Linux extraction (108 statements each, 40 fault controls):
@@ -810,10 +810,10 @@ python3 -I -B tools/verify/api/extra_controls.py "$HOME/tmp/controls-extra"
 # Multi-threaded blake3-servil (threads/) lane-splitting, wire rings, park/wake, OutputReader, and fold_multi_cvs Merkle piece fold (26 statements, 12 fault controls):
 python3 -I -B tools/verify/api/threads_check.py "$HOME/tmp/check-threads"
 python3 -I -B tools/verify/api/threads_controls.py "$HOME/tmp/controls-threads"
-# Public Hasher / HasherCore streaming lifecycle (27 statements, 12 fault controls):
+# Public Hasher / HasherCore streaming lifecycle (29 statements, 13 fault controls):
 python3 -I -B tools/verify/api/inc_check.py "$HOME/tmp/check-inc"
 python3 -I -B tools/verify/api/inc_controls.py "$HOME/tmp/controls-inc"
-# Public TreeHasher, last_max, left_len, and convenience::hash_xof (29 statements, 14 fault controls):
+# Public TreeHasher, last_max, left_len, and convenience::hash_xof (31 statements, 16 fault controls):
 python3 -I -B tools/verify/api/tree_check.py "$HOME/tmp/check-tree"
 python3 -I -B tools/verify/api/tree_controls.py "$HOME/tmp/controls-tree"
 # Zero-axiom Batch/Part/Prepared slot layout (#458), many::assert_slots (#419), and SME2 batch-sizing proofs (27 statements, 13 fault controls):

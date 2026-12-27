@@ -6,7 +6,7 @@ ENTRY = ['throughput::context_key', 'convenience::hash', 'convenience::hash_with
 ROOTS = ['throughput::TreeHasher::new', 'throughput::TreeHasher::on_this_core',
          'throughput::TreeHasher::compressor',
          'throughput::Compressor::new', 'throughput::Compressor::on_this_core',
-         'throughput::Compressor::compress_at', 'Hash::as_bytes',
+         'throughput::Compressor::compress_at', 'throughput::Compressor::compress_at_trunc16', 'Hash::as_bytes',
          'throughput::Compressor::compress_many_at',
          'throughput::Compressor::compress_many_at_trunc16']
 EXTERNS = {'self_test.ensure_slow.' + n: n for n in ('getpid', 'usleep')}
@@ -46,14 +46,16 @@ CLAIMS = {'OneBlock.'+n: ['Ready','C1','OneBlock.Short'] for n in ('keyed','plai
 CLAIMS.update({
     'OneBlock.derive': ['Ready','C1','OneBlock.Short','context_key'],
     'OneBlock.xof': ['Ready','C1','OneBlock.Short','DomainOf'], 'OneBlock.complete': ['Ready','C1','OneBlock.Short','DomainOf'],
+    'OneBlock.xof_trunc16': ['Ready','C1','OneBlock.Short','DomainOf'], 'OneBlock.complete_trunc16': ['Ready','C1','OneBlock.Short','DomainOf'],
     'OneBlock.compress_at': ['Ready','C1','OneBlock.Short'], 'OneBlock.too_long': ['Ready'],
+    'OneBlock.compress_at_trunc16': ['Ready','C1','OneBlock.Short'], 'OneBlock.trunc16_too_long': ['Ready'],
     'OneBlock.selected': ['Ready'], 'OneBlock.scalar': ['C1','OneBlock.Short'], 'OneBlock.rejected': [],
     'OneBlock.packed': [], 'OneBlock.Encode.invalid_width': [], 'OneBlock.instance_exists': [],
 })
 
 # Requiring the entry definitions keeps the raw context and serial worker
 # in the export, even if a root is inadvertently dropped from the extraction.
-ENTRY_DEFS = ['Entry.domainOf', 'Entry.prepare', 'Entry.output', 'OneBlock.call'] + [
+ENTRY_DEFS = ['Entry.domainOf', 'Entry.prepare', 'Entry.output', 'OneBlock.call', 'OneBlock.call_trunc16'] + [
     'actual_api.' + n for n in ('throughput.context_key', 'throughput.TreeHasher.hash',
         'convenience.hash_with', 'convenience.hash', 'Mode.key', 'Mode.key_and_flags',
         'domain.Domain.from_mode', 'hash_serial', 'hash_serial_cold', 'hash_serial_from',

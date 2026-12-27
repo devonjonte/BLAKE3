@@ -31,6 +31,7 @@ NS = 'inc_api'
 
 START_FROM = (
     'crate::incremental::Hasher::new_with_domain',
+    'crate::incremental::Hasher::on_this_core',
     'crate::incremental::HasherState::from_hint',
     'crate::incremental::HasherState::READY_NONE',
     'crate::incremental::Hasher::is_plain',
@@ -129,10 +130,13 @@ CLAIMS = (
     'IncVerify.finalize_xof_c2sp',
     'IncVerify.update_c2sp',
     'IncVerify.update_split_c2sp',
+    'IncVerify.on_this_core_exact',
+    'IncVerify.on_this_core_finalize_c2sp',
 )
 
 DEFINITIONS = (
     'inc_api.incremental.Hasher.new_with_domain',
+    'inc_api.incremental.Hasher.on_this_core',
     'inc_api.incremental.Hasher.is_plain',
     'inc_api.incremental.Hasher.fresh_key',
     'inc_api.incremental.Hasher.take_held',

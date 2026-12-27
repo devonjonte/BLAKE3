@@ -29,6 +29,13 @@ noncomputable def call (m : Mode) (own : Bool) (x : S U8) (t : U64) : Result (Li
   let z ← Hash.as_bytes y
   ok (z.val.map byte)
 
+/-- Constructor through `compress_at_trunc16` returning the 16-byte truncated digest. -/
+noncomputable def call_trunc16 (m : Mode) (own : Bool) (x : S U8) (t : U64) : Result (List UInt8) := do
+  let s ← Compressor.new m
+  let s ← if own then Compressor.impl.on_this_core s else ok s
+  let y ← s.compress_at_trunc16 x t
+  ok (y.val.map byte)
+
 inductive DomainOf (r : Runtime) : Mode → KeyWords → UInt32 → Prop where
   | plain : DomainOf r .Plain Blake3.IV 0
   | keyed (k : Key) : DomainOf r (.Keyed k) (Blake3.wordsLE (bytes k.val) 0 8) Blake3.KEYED_HASH

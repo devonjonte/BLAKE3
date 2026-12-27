@@ -134,6 +134,14 @@ CASES = (
         'Lifecycle',
         'release',
     ),
+    (
+        'on_this_core_uses_detect',
+        'src/incremental.rs',
+        '        self.core.chunk_state.set_platform(Platform::own_core());',
+        '        self.core.chunk_state.set_platform(Platform::detect());',
+        'Lifecycle',
+        'dev',
+    ),
 )
 
 

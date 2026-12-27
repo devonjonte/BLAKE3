@@ -37,6 +37,8 @@ START_FROM = (
     'crate::throughput::TreeHasher::turn',
     'crate::throughput::TreeHasher::turn_if',
     'crate::throughput::TreeHasher::hash',
+    'crate::throughput::TreeHasher::hasher',
+    'crate::throughput::TreeHasher::compressor',
     'crate::throughput::TreeHasher::subtree_cv',
     'crate::throughput::TreeHasher::subtree_cv_under',
     'crate::throughput::TreeHasher::subtree_halves',
@@ -95,6 +97,8 @@ CLAIMS = (
     'TreeVerify.root_hash_c2sp',
     'TreeVerify.root_hash_refuses_truncation',
     'TreeVerify.hash_xof_c2sp',
+    'TreeVerify.tree_hasher_hasher_exact',
+    'TreeVerify.tree_hasher_compressor_exact',
 )
 
 DEFINITIONS = (
@@ -105,6 +109,8 @@ DEFINITIONS = (
     'tree_api.throughput.TreeHasher.turn_if',
     'tree_api.throughput.TreeHasher.turn',
     'tree_api.throughput.TreeHasher.hash',
+    'tree_api.throughput.TreeHasher.hasher',
+    'tree_api.throughput.TreeHasher.compressor',
     'tree_api.throughput.TreeHasher.hash_long',
     'tree_api.throughput.TreeHasher.bare_root_hash',
     'tree_api.throughput.TreeHasher.subtree_cv_on_platform',
@@ -153,6 +159,20 @@ open Aeneas Aeneas.Std Result tree_api TreeVerify
         ∀ outLen : Nat,
           Blake3.output (outputToNode r.inner) outLen =
             Blake3.blake3 (modeKey mode) (modeFlags mode) (bytes input.val) outLen)
+#check (tree_hasher_hasher_exact :
+    ∀ [rt : TreeRuntime], TreeContract rt →
+      ∀ (th : throughput.TreeHasher) (hint : Option U64),
+        ∃ h : incremental.Hasher,
+          throughput.TreeHasher.hasher th hint = ok h ∧
+          h.key = th.domain.key ∧
+          h.flags = th.domain.flags ∧
+          h.platform = (if th.on_this_core then .ownCore else .detected) ∧
+          h.length_hint = hint ∧
+          h.absorbed = [])
+#check (tree_hasher_compressor_exact :
+    ∀ [TreeRuntime] (th : throughput.TreeHasher),
+      throughput.TreeHasher.compressor th =
+        ok { domain := th.domain, on_this_core := th.on_this_core })
 """
 
 

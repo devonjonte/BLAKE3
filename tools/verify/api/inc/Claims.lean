@@ -27,3 +27,5 @@ import Lifecycle
 #print axioms IncVerify.finalize_xof_c2sp
 #print axioms IncVerify.update_c2sp
 #print axioms IncVerify.update_split_c2sp
+#print axioms IncVerify.on_this_core_exact
+#print axioms IncVerify.on_this_core_finalize_c2sp

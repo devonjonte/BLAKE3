@@ -5,18 +5,20 @@ open Aeneas Aeneas.Std
 
 namespace tree_api
 
-/-- Abstract value carrier for `blake3_servil_core::incremental::Hasher`. -/
-structure incremental.Hasher where
-  key : Std.Array U32 8#usize
-  flags : U8
-  absorbed : List U8
-
 /-- Abstract platform selector (`Platform::detect`, `Platform::own_core`, or SME2-granted). -/
 inductive platform.Platform where
   | detected
   | ownCore
   | sme2
   deriving DecidableEq
+
+/-- Abstract value carrier for `blake3_servil_core::incremental::Hasher`. -/
+structure incremental.Hasher where
+  key : Std.Array U32 8#usize
+  flags : U8
+  platform : platform.Platform
+  length_hint : Option U64
+  absorbed : List U8
 
 /-- Abstract value carrier for `blake3_servil_core::platform::Sme2Turn`. -/
 structure platform.Sme2Turn where

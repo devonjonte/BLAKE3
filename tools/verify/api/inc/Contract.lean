@@ -149,12 +149,15 @@ structure IncContract (rt : IncRuntime) : Prop where
   chunk_cv_fresh : ∀ ch, ch.counter.val = 0 → ch.buf = [] → rt.chunk_cv ch = ok ch.key
   chunk_counter_exact : ∀ ch, rt.chunk_counter ch = ok ch.counter
   chunk_platform_exact : ∀ ch, rt.chunk_platform ch = ok ch.platform
+  chunk_set_platform_exact : ∀ ch p, rt.chunk_set_platform ch p = ok { ch with platform := p }
   chunk_count_exact : ∀ ch, ch.buf.length ≤ 1024 →
     ∃ n : Usize, rt.chunk_count ch = ok n ∧ n.val = ch.buf.length
   chunk_advance_exact : ∀ ch n, ch.counter.val + n.val < 2 ^ 64 →
     ∃ ch', rt.chunk_advance ch n = ok ch' ∧
       ch'.key = ch.key ∧ ch'.flags = ch.flags ∧ ch'.platform = ch.platform ∧
       ch'.buf = ch.buf ∧ ch'.counter.val = ch.counter.val + n.val
+  platform_detect_exact : rt.platform_detect = ok 0
+  platform_own_core_exact : rt.platform_own_core = ok 1
   stage_new_exact : rt.stage_new = ok ⟨[]⟩
   stage_clear_exact : ∀ st, rt.stage_clear st = ok ⟨[]⟩
   stage_len_exact : ∀ st, st.buf.length ≤ 16384 →
@@ -220,6 +223,7 @@ def exampleRuntime : IncRuntime where
   chunk_cv ch := ok ch.key
   chunk_counter ch := ok ch.counter
   chunk_platform ch := ok ch.platform
+  chunk_set_platform ch p := ok { ch with platform := p }
   chunk_count ch :=
     if h : ch.buf.length ≤ Usize.max then
       ok (UScalar.ofNatCore ch.buf.length (by
@@ -232,6 +236,8 @@ def exampleRuntime : IncRuntime where
       let ctr' := UScalar.ofNatCore (ch.counter.val + n.val) (by rw [UScalarTy.U64_numBits_eq]; exact h)
       ok { ch with counter := ctr' }
     else fail .panic
+  platform_detect := ok 0
+  platform_own_core := ok 1
   stage_new := ok ⟨[]⟩
   stage_clear _ := ok ⟨[]⟩
   stage_len st :=
@@ -294,7 +300,7 @@ theorem runtime_consistent : ∃ rt : IncRuntime, IncContract rt := by
   refine ⟨exampleRuntime,
     ⟨fun _ => rfl, rfl, fun _ => rfl, fun _ _ => rfl, ?_,
      fun _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ => rfl, fun _ => rfl,
-     ?_, ?_, rfl, fun _ => rfl, ?_, fun _ => rfl, ?_, fun _ _ _ _ => rfl, fun _ => rfl,
+     fun _ _ => rfl, ?_, ?_, rfl, rfl, rfl, fun _ => rfl, ?_, fun _ => rfl, ?_, fun _ _ _ _ => rfl, fun _ => rfl,
      ?_, fun _ => ⟨none, rfl⟩, fun _ _ _ => rfl,
      ?_, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ _ _ => rfl,
      ?_, ?_, ?_, ?_, fun _ => rfl⟩⟩

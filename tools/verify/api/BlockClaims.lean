@@ -30,6 +30,30 @@ theorem xof (startup : Ready host) (native : C1 host) (short : Short host) (mode
   obtain ⟨bound,eq⟩ := window k f (bytes x.val) t.val (by simpa using h) ht
   exact ⟨bound,by rw [complete startup native short mode,ite_eq_left h,eq]⟩
 
+theorem complete_trunc16 (startup : Ready host) (native : C1 host) (short : Short host) (mode : DomainOf host m k f)
+    (own : Bool) (x : S U8) (t : U64) :
+    call_trunc16 m own x t = if x.val.length ≤ 64 then ok ((root32 k f (bytes x.val) t.val.toUInt64).take 16)
+      else fail .panic := by
+  obtain ⟨d,init,keys,flags⟩ := setup_compressor mode
+  have useCore : (if own then throughput.Compressor.impl.on_this_core ⟨d,false⟩ else ok ⟨d,false⟩) = ok ⟨d,own⟩ := by
+    cases own <;> rfl
+  simp only [call_trunc16,init,bind_ok,useCore]
+  split
+  · rename_i h
+    obtain ⟨y,run,post⟩ := compress_at_trunc16 startup native short ⟨d,own⟩ x t h
+    simp only [run,bind_ok,post,keys,flags]
+  · rename_i h
+    rw [trunc16_too_long startup _ _ _ (by omega),bind_fail]
+
+/-- For counters below 2^58, `Compressor::compress_at_trunc16` equals the first 16 bytes
+    of C2SP `Blake3.blake3` XOF output at byte offset `64 * t`. -/
+theorem xof_trunc16 (startup : Ready host) (native : C1 host) (short : Short host) (mode : DomainOf host m k f)
+    (own : Bool) (x : S U8) (t : U64) (h : x.val.length ≤ 64) (ht : t.val < 2^58) :
+    64*t.val+32 < 2^64 ∧ call_trunc16 m own x t =
+      ok (((Blake3.blake3 k f (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val)).take 16) := by
+  obtain ⟨bound,eq⟩ := window k f (bytes x.val) t.val (by simpa using h) ht
+  exact ⟨bound,by rw [complete_trunc16 startup native short mode,ite_eq_left h,eq]⟩
+
 /-- The documented XOF equivalence, with no premise on a context-key service. -/
 theorem keyed (startup : Ready host) (native : C1 host) (short : Short host) (key : Key) (own : Bool)
     (x : S U8) (t : U64) (h : x.val.length ≤ 64) (ht : t.val < 2^58) :

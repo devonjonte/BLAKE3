@@ -36,8 +36,11 @@ class IncRuntime where
   chunk_cv : hasher.ChunkState → Result (Std.Array U32 8#usize)
   chunk_counter : hasher.ChunkState → Result U64
   chunk_platform : hasher.ChunkState → Result platform.Platform
+  chunk_set_platform : hasher.ChunkState → platform.Platform → Result hasher.ChunkState
   chunk_advance : hasher.ChunkState → U64 → Result hasher.ChunkState
   chunk_count : hasher.ChunkState → Result Usize
+  platform_detect : Result platform.Platform
+  platform_own_core : Result platform.Platform
   output_root_hash : hasher.Output → Result inc_api.Hash
   hint_buffer_cap : incremental.HintCode → Result (Option Usize)
   stage_new : Result incremental.stage.Stage
@@ -119,8 +122,11 @@ def hasher.ChunkState.new [rt : IncRuntime] := rt.chunk_new
 def hasher.ChunkState.cv [rt : IncRuntime] := rt.chunk_cv
 def hasher.ChunkState.chunk_counter [rt : IncRuntime] := rt.chunk_counter
 def hasher.ChunkState.platform [rt : IncRuntime] := rt.chunk_platform
+def hasher.ChunkState.set_platform [rt : IncRuntime] := rt.chunk_set_platform
 def hasher.ChunkState.advance_chunks [rt : IncRuntime] := rt.chunk_advance
 def hasher.ChunkState.count [rt : IncRuntime] := rt.chunk_count
+def platform.Platform.detect [rt : IncRuntime] := rt.platform_detect
+def platform.Platform.own_core [rt : IncRuntime] := rt.platform_own_core
 def hasher.Output.root_hash [rt : IncRuntime] := rt.output_root_hash
 
 def incremental.HintCode.buffer_cap [rt : IncRuntime] := rt.hint_buffer_cap

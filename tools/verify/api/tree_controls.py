@@ -134,6 +134,22 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
         'RootAndApi',
         'dev',
     ),
+    (
+        'tree_hasher_hasher_ignore_on_this_core',
+        'src/throughput.rs',
+        '        crate::convenience::Hasher::new_with_domain(self.domain, self.platform(), length_hint)',
+        '        crate::convenience::Hasher::new_with_domain(self.domain, crate::platform::Platform::detect(), length_hint)',
+        'RootAndApi',
+        'release',
+    ),
+    (
+        'tree_hasher_compressor_drop_on_this_core',
+        'src/throughput.rs',
+        '        Compressor { domain: self.domain, on_this_core: self.on_this_core }',
+        '        Compressor { domain: self.domain, on_this_core: false }',
+        'RootAndApi',
+        'dev',
+    ),
 )
 
 

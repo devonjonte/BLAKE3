@@ -401,11 +401,21 @@ structure TreeContract (rt : TreeRuntime) : Prop where
       cvWords h.key = modeKey m ∧
       u8ToWord h.flags = modeFlags m ∧
       h.absorbed = []
+  hasher_new_with_domain_exact : ∀ (d : domain.Domain) (p : platform.Platform) (hint : Option U64),
+    ∃ h : incremental.Hasher,
+      rt.hasher_new_with_domain d p hint = ok h ∧
+      h.key = d.key ∧
+      h.flags = d.flags ∧
+      h.platform = p ∧
+      h.length_hint = hint ∧
+      h.absorbed = []
   hasher_update_exact : ∀ (h : incremental.Hasher) (inp : Slice U8),
     ∃ (h' : incremental.Hasher) (back : incremental.Hasher → incremental.Hasher),
       rt.hasher_update h inp = ok (h', back) ∧
       (back h').key = h.key ∧
       (back h').flags = h.flags ∧
+      (back h').platform = h.platform ∧
+      (back h').length_hint = h.length_hint ∧
       (back h').absorbed = h.absorbed ++ inp.val
   hasher_finalize_xof_exact : ∀ h : incremental.Hasher,
     ∃ r : OutputReader,
@@ -483,7 +493,8 @@ def exampleRuntime : TreeRuntime where
   hash_serial_on inp key flags _ :=
     let out := Blake3.blake3 (cvWords key) (u8ToWord flags) (bytes inp.val) 32
     ok (digestOf out (blake3_size_32 _ _ _))
-  hasher_new m _ := ok { key := cvFromWords (modeKey m), flags := modeFlagsU8 m, absorbed := [] }
+  hasher_new m hint := ok { key := cvFromWords (modeKey m), flags := modeFlagsU8 m, platform := .detected, length_hint := hint, absorbed := [] }
+  hasher_new_with_domain d p hint := ok { key := d.key, flags := d.flags, platform := p, length_hint := hint, absorbed := [] }
   hasher_update h inp := ok ({ h with absorbed := h.absorbed ++ inp.val }, fun h' => h')
   hasher_finalize_xof h :=
     let n := c2spSubtreeNode (cvWords h.key) (u8ToWord h.flags) 0 (bytes h.absorbed)
@@ -500,7 +511,7 @@ private theorem u8ToWord_lt_256 (x : U8) : (u8ToWord x).toNat < 256 := by
 
 /-- **Theorem (`TreeVerify.runtime_consistent`):** `TreeContract` is constructively satisfiable. -/
 theorem runtime_consistent : ∃ rt : TreeRuntime, TreeContract rt := by
-  refine ⟨exampleRuntime, ⟨?_, rfl, rfl, fun _ _ => rfl, fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩
+  refine ⟨exampleRuntime, ⟨?_, rfl, rfl, fun _ _ => rfl, fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩
   · intro m; exact ⟨_, rfl, cvWords_fromWords _, u8ToWord_modeFlagsU8 m⟩
   · intro key flags left right
     exact ⟨_, rfl, bytes_digestOf _ _⟩
@@ -520,7 +531,8 @@ theorem runtime_consistent : ∃ rt : TreeRuntime, TreeContract rt := by
     · simp only [Std.Array.from_val, cvBytesOf, bytes_map_u8of, wordsLE_bytesLE]
   · intro inp key flags p; exact ⟨_, rfl, bytes_digestOf _ _⟩
   · intro m hint; exact ⟨_, rfl, cvWords_fromWords _, u8ToWord_modeFlagsU8 m, rfl⟩
-  · intro h inp; exact ⟨_, _, rfl, rfl, rfl, rfl⟩
+  · intro d p hint; exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · intro h inp; exact ⟨_, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · intro h
     refine ⟨_, rfl, rfl, rfl, ?_⟩
     intro outLen

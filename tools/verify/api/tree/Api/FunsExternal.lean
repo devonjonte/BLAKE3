@@ -36,6 +36,7 @@ class TreeRuntime where
   hash_serial_on :
     Slice U8 → Std.Array U32 8#usize → U8 → platform.Platform → Result Hash
   hasher_new : Mode → Option U64 → Result incremental.Hasher
+  hasher_new_with_domain : domain.Domain → platform.Platform → Option U64 → Result incremental.Hasher
   hasher_update :
     incremental.Hasher → Slice U8 →
       Result (incremental.Hasher × (incremental.Hasher → incremental.Hasher))
@@ -91,6 +92,7 @@ def neon_hybrid.hash_chunk_slice_unrolled [rt : TreeRuntime] := rt.hash_chunk_sl
 def neon_hybrid.hash_two_chunks_unrolled [rt : TreeRuntime] := rt.hash_two_chunks_unrolled
 def hash_serial_on [rt : TreeRuntime] := rt.hash_serial_on
 def incremental.Hasher.new [rt : TreeRuntime] := rt.hasher_new
+def incremental.Hasher.new_with_domain [rt : TreeRuntime] := rt.hasher_new_with_domain
 def incremental.Hasher.update [rt : TreeRuntime] := rt.hasher_update
 def incremental.Hasher.finalize_xof [rt : TreeRuntime] := rt.hasher_finalize_xof
 

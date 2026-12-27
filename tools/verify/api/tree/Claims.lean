@@ -34,3 +34,5 @@ open TreeVerify
 #print axioms TreeVerify.root_hash_c2sp
 #print axioms TreeVerify.root_hash_refuses_truncation
 #print axioms TreeVerify.hash_xof_c2sp
+#print axioms TreeVerify.tree_hasher_hasher_exact
+#print axioms TreeVerify.tree_hasher_compressor_exact
