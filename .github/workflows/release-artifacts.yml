@@ -134,6 +134,9 @@ jobs:
       run: sh tools/ci-rust.sh stable
     - name: Package library crates (library-only release)
       if: needs.verify-tag.outputs.has_b3sum != 'true'
+      # verify-tag already strictly checked the version commit, parent, and git-bolt stamp.
+      env:
+        RELEASE_ANY_COMMIT: "1"
       run: sh tools/crates-release.sh --no-verify
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
