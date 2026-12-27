@@ -30,7 +30,7 @@
 //! that case's fold; unusual alignments and lengths catch alignment/padding
 //! faults.
 //!
-//! `initialize()` runs it once per process through `std::sync::Once` and
+//! `initialize()` runs it once per process through a lock-free atomic barrier and
 //! allocates nothing: its case buffers (~6 KiB total, excluding the `Hasher`
 //! and kernel call frames; tested inside a 128 KiB thread stack) live on the
 //! calling thread's stack while it runs.
@@ -714,8 +714,8 @@ mod test {
     }
 
     /// Contending threads calling `initialize()` while the winner has finished
-    /// kernel checks and is held just before `platform.record()` park in
-    /// `std::sync::Once` until publication completes, then all wake and observe
+    /// kernel checks and is held just before `platform.record()` wait on the
+    /// lock-free atomic barrier until publication completes, then all wake and observe
     /// `is_initialized() == true`. Also proves `platform.record()` cannot move
     /// ahead of kernel verification and that nonzero high family/width bits in
     /// `DETECTED` never masquerade as initialized when the low byte is zero.

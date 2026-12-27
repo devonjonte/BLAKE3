@@ -16,15 +16,49 @@ use crate::{Hash, Mode};
 ///
 /// # Trait implementations
 ///
+/// - `AsMut` borrows the inner `blake3_servil_core::OutputReader` mutably
+///   without copying (`#[repr(transparent)]`).
+/// - `AsRef` borrows the inner `blake3_servil_core::OutputReader` without
+///   copying (`#[repr(transparent)]`).
 /// - `Clone` reads the same output from the same position, with an
 ///   independent cursor.
 /// - `Debug` reports the position without disclosing the output or key.
+/// - `From` converts zero-cost between `OutputReader` and
+///   `blake3_servil_core::OutputReader`.
 /// - `Read` advances by the bytes returned, stopping at position `u64::MAX`.
 /// - `Seek` moves within the same output, clamping past its end and refusing
 ///   negative positions and seeks relative to the end.
 #[derive(Clone)]
 #[repr(transparent)]
 pub struct OutputReader(blake3_servil_core::OutputReader);
+
+impl From<blake3_servil_core::OutputReader> for OutputReader {
+    #[inline(always)]
+    fn from(inner: blake3_servil_core::OutputReader) -> Self {
+        Self(inner)
+    }
+}
+
+impl From<OutputReader> for blake3_servil_core::OutputReader {
+    #[inline(always)]
+    fn from(reader: OutputReader) -> Self {
+        reader.0
+    }
+}
+
+impl AsRef<blake3_servil_core::OutputReader> for OutputReader {
+    #[inline(always)]
+    fn as_ref(&self) -> &blake3_servil_core::OutputReader {
+        &self.0
+    }
+}
+
+impl AsMut<blake3_servil_core::OutputReader> for OutputReader {
+    #[inline(always)]
+    fn as_mut(&mut self) -> &mut blake3_servil_core::OutputReader {
+        &mut self.0
+    }
+}
 
 impl OutputReader {
     #[inline]
@@ -101,17 +135,52 @@ impl std::io::Seek for OutputReader {
 ///
 /// # Trait implementations
 ///
+/// - `AsMut` borrows the inner `blake3_servil_core::convenience::Hasher`
+///   mutably without copying (`#[repr(transparent)]`).
+/// - `AsRef` borrows the inner `blake3_servil_core::convenience::Hasher`
+///   without copying (`#[repr(transparent)]`).
 /// - `Clone` copies the hashing state (26 KiB: the key, the tree so far and
 ///   up to the last 16 KiB of the message's bytes), so both hashers go on
 ///   with the same message, each alone; nothing wipes either copy when it
 ///   is dropped.
 /// - `Debug` shows the mode flags and platform, keeping the key and message
 ///   private.
+/// - `From` converts zero-cost between `Hasher` and
+///   `blake3_servil_core::convenience::Hasher` (for example, wrapping
+///   `TreeHasher::hasher` or interoperating with `#![no_std]` libraries).
 /// - `Write` feeds every written byte in order; flushing leaves the message
 ///   unchanged.
 #[derive(Clone)]
 #[repr(transparent)]
 pub struct Hasher(blake3_servil_core::convenience::Hasher);
+
+impl From<blake3_servil_core::convenience::Hasher> for Hasher {
+    #[inline(always)]
+    fn from(inner: blake3_servil_core::convenience::Hasher) -> Self {
+        Self(inner)
+    }
+}
+
+impl From<Hasher> for blake3_servil_core::convenience::Hasher {
+    #[inline(always)]
+    fn from(hasher: Hasher) -> Self {
+        hasher.0
+    }
+}
+
+impl AsRef<blake3_servil_core::convenience::Hasher> for Hasher {
+    #[inline(always)]
+    fn as_ref(&self) -> &blake3_servil_core::convenience::Hasher {
+        &self.0
+    }
+}
+
+impl AsMut<blake3_servil_core::convenience::Hasher> for Hasher {
+    #[inline(always)]
+    fn as_mut(&mut self) -> &mut blake3_servil_core::convenience::Hasher {
+        &mut self.0
+    }
+}
 
 impl Hasher {
     /// Start hashing a message in `mode`, on the calling thread.
@@ -206,5 +275,36 @@ impl std::io::Write for Hasher {
     #[inline]
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+
+    #[test]
+    fn core_wrapper_interop_roundtrip_and_tree_hasher() {
+        crate::initialize();
+        let tree = crate::throughput::TreeHasher::new(Mode::DeriveKey("wrapper-interop"));
+        let mut h: Hasher = tree.hasher(None).into();
+        h.write_all(b"hello ").unwrap();
+        h.update_reader(Cursor::new(b"world")).unwrap();
+        let core_ref: &blake3_servil_core::convenience::Hasher = h.as_ref();
+        assert_eq!(core_ref.finalize(), tree.hash(b"hello world"));
+        h.as_mut().update(b"!");
+        let core_owned: blake3_servil_core::convenience::Hasher = h.into();
+        let want = tree.hash(b"hello world!");
+        assert_eq!(core_owned.finalize(), want);
+
+        let mut reader: OutputReader = core_owned.finalize_xof().into();
+        let mut buf = [0u8; 32];
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(buf, *want.as_bytes());
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        assert_eq!(reader.as_ref().position(), 0);
+        reader.as_mut().set_position(16);
+        let core_reader: blake3_servil_core::OutputReader = reader.into();
+        assert_eq!(core_reader.position(), 16);
     }
 }

@@ -323,6 +323,28 @@ def walk(mid, path, depth):
         walk(it["id"], path + "::" + name, depth)
 
 
+def check_page(page_path, page, listed):
+    """Verify the markdown API overview has one clean preamble, one `## Crate root`,
+    and exact parity with rustdoc's generated listing."""
+    import difflib
+
+    matches = list(re.finditer(r"(?m)^## Crate root\n\n", page))
+    if len(matches) != 1:
+        raise ValueError(f'{page_path}: expected one "## Crate root" heading, found {len(matches)}')
+    preamble = page[: matches[0].start()]
+    shown = page[matches[0].end() :]
+    if re.search(r"(?m)^(### |```rust$)", preamble):
+        raise ValueError(
+            f'{page_path}: found generated API heading or rust code block before "## Crate root" '
+            "(stale duplicated API listing in preamble)"
+        )
+    if shown != listed:
+        diff = "".join(difflib.unified_diff(shown.splitlines(True), listed.splitlines(True), str(page_path), "the crate"))
+        raise ValueError(
+            f"{diff}{page_path}: its list differs from the crate's; write the list again (python3 tools/api.py DOC.json)"
+        )
+
+
 def main():
     global ix, covered, checking, operations
     doc = json.loads(Path(sys.argv[1]).read_text())
@@ -340,15 +362,7 @@ def main():
     check_walk(test, operations, (Path(__file__).resolve().parents[1] / test).read_text())
     if len(sys.argv) == 3:
         return
-    import difflib
-
-    page = open(sys.argv[3]).read()
-    start = "## Crate root\n\n"
-    assert start in page, f'{sys.argv[3]}: no line "## Crate root" to start its list'
-    shown = page[page.index(start) + len(start):]
-    if shown != listed:
-        sys.stdout.writelines(difflib.unified_diff(shown.splitlines(True), listed.splitlines(True), sys.argv[3], "the crate"))
-        sys.exit(f"{sys.argv[3]}: its list differs from the crate's; write the list again (python3 tools/api.py DOC.json)")
+    check_page(sys.argv[3], Path(sys.argv[3]).read_text(), listed)
 
 
 if __name__ == "__main__":

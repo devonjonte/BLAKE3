@@ -155,8 +155,9 @@
 //!   [`OutputReader`].
 //!   [`Hasher::update_reader`](convenience::Hasher::update_reader) uses an 8 KiB
 //!   stack buffer for the first read (even on immediate EOF), and promotes to a
-//!   1 MiB heap buffer once 8,192 bytes or more are read before EOF, freed when
-//!   it returns.
+//!   heap buffer once 8,192 bytes or more are read before EOF (up to 64 KiB
+//!   unhinted / 256 KiB hinted on non-AArch64, and up to 1 MiB on AArch64 for
+//!   SME2), freed when it returns.
 //! - **Grouped incremental calls** use bounded stack tables and tree buffers.
 //!   [`throughput::update_each`] allocates and frees nothing beyond the
 //!   one-time per-thread SME2 flat-walk scratch noted above if a fresh thread
@@ -245,8 +246,8 @@
 //! already-full or already-closed pipes, and disarming `alarm(0)` before
 //! aborting — taking over and clearing any pre-existing process real-time alarm
 //! even when the write to fd 2 is skipped) and calls `std::process::abort` when
-//! control returns. Other threads that call
-//! `initialize` meanwhile wait for it (parked via `std::sync::Once`).
+//! control returns. Other threads that call `initialize` meanwhile wait on a
+//! lock-free atomic barrier until verification completes.
 //!
 //! # Build requirements
 //!

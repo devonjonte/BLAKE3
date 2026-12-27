@@ -201,7 +201,7 @@
 //! This crate is strictly `#![no_std]` with zero `alloc` usage and zero Cargo
 //! features (no `std` or `alloc` feature flags). `std::io` adapters
 //! (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`),
-//! heap-allocated batch helpers (`Batch::new`, `Packed<N>`), and
+//! heap-allocated batch helpers (`OwnedBatch::new`, `Packed<N>`), and
 //! multithreading live in `blake3-servil`.
 //!
 //! It runs on 64-bit little-endian x86-64 (Linux GNU/musl, macOS, Windows,

@@ -4,18 +4,18 @@
 //!
 //! - **Inputs are [`Block`]s**: 64 bytes each on a 64-byte boundary, so
 //!   every message starts a cache line and no block straddles two; the
-//!   type holds it. A message is blocks and a length (`&[Block], len`),
-//!   the bytes past its end ignored. A batch is a [`Batch`]: messages of
-//!   one length, each in its own whole blocks, every byte past each one
-//!   zero, which the batch kernels read in place, side by side; a `Batch`
-//!   lets the program write only its messages' bytes, so those zeros
-//!   cannot go wrong. Bytes already in place become blocks with no copy
-//!   through [`Block::from_bytes`], and a batch through
+//!   type holds it. A single block-aligned message is a [`Blocks`], whose
+//!   final block is zero-padded past its length (checked at construction).
+//!   A batch is a [`Batch`]: messages of one length, each in its own whole
+//!   blocks, every byte past each one zero, which the batch kernels read in
+//!   place, side by side; a `Batch` lets the program write only its messages'
+//!   bytes, so those zeros cannot go wrong. Bytes already in place become
+//!   blocks with no copy through [`Block::from_bytes`], and a batch through
 //!   [`Batch::from_blocks`] where its messages fill their blocks.
-//!   [`update_each`] and [`TreeHasher::hash`] take byte slices of any
-//!   length and alignment directly (without the caller copying them
-//!   into aligned [`Block`]s); `update_each` copies short pieces into a
-//!   [`Hasher`](crate::convenience::Hasher), and `TreeHasher::hash`
+//!   [`update_each`], [`TreeHasher::hash`], and [`TreeHasher::hash_slices`]
+//!   take byte slices of any length and alignment directly (without the caller
+//!   copying them into aligned [`Block`]s); `update_each` copies short pieces
+//!   into a [`Hasher`](crate::convenience::Hasher), and `TreeHasher::hash`
 //!   hashes caller-owned `&[u8]` slices on the hot path.
 //! - **Digests go where the program says**: into its slices and places.
 //! - **Every call takes a [`Mode`]**: `Mode::Plain` for the plain hash.
@@ -28,9 +28,9 @@ pub use crate::each::{finalize_each, hash_each, update_each};
 
 use crate::{BLOCK_LEN, CHUNK_LEN, ContextKey, DERIVE_KEY_CONTEXT, Hash, IV, KEY_LEN, KEYED_HASH, Mode, OUT_LEN};
 
-/// The hash in `mode` of the message of `len` bytes that starts `input`:
-/// a batch of one. The message starts a block, so on a cache line; the
-/// bytes past its end, in its last block and any after, are ignored.
+/// The hash in `mode` of a block-aligned, zero-padded [`Blocks`] message:
+/// a batch of one. The message starts on a cache line and carries zero
+/// padding past `input.len()` in its final block (enforced by [`Blocks`]).
 /// Tuned for call after call: for a hash now and then amid other work,
 /// [`convenience::hash`](crate::convenience::hash) is the faster call.
 ///
@@ -60,7 +60,7 @@ pub fn hash_blocks(mode: Mode, input: Blocks<'_>) -> Hash {
 /// `out[i]` becomes the hash of message `i`, one digest a message. This
 /// is the shape of a Merkle tree's layer: leaves of one size, or nodes of
 /// two 32-byte children, which the layer below writes straight into the
-/// next layer's batch (`Batch::digests_mut`).
+/// next layer's batch (`OwnedBatch::digests_mut` in `blake3-servil`).
 ///
 /// Such a tree is one of your own design, not BLAKE3's own tree: each
 /// node here is the hash of a whole 64-byte message, where BLAKE3's
@@ -889,7 +889,7 @@ impl TreeHasher {
     ///
     /// On systems where this build selects SME2 (such as Apple M4 and
     /// later, or 64-bit Arm Linux CPUs with 512-bit SME2), calls hashing
-    /// 16 KiB or more (or SME2-sized batches, e.g. 11 or more nonempty
+    /// 16 KiB or more (or SME2-sized batches, e.g. 16 or more nonempty
     /// one-block messages in `hash_many`) take a process-local, best-effort
     /// turn on SME2; this option routes this `TreeHasher`'s calls to the
     /// core's own NEON kernels instead. That helps in two situations:

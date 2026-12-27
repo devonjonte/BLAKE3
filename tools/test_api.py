@@ -3,7 +3,7 @@
 import unittest
 
 import api
-from api import check_traits, check_walk
+from api import check_page, check_traits, check_walk
 
 
 class Contracts(unittest.TestCase):
@@ -64,6 +64,22 @@ class Contracts(unittest.TestCase):
             self.assertNotIn("PreparedSealed", rendered)
         finally:
             api.ix, api.checking, api.out, api.seen, api.covered, api.operations = old
+
+    def test_check_page_rejects_duplicated_api_preamble_and_drift(self):
+        listed = "```rust\nconst OUT_LEN: usize\n```\n"
+        good = "# Overview\n\n## Using the API\n\nShort intro.\n\n## Crate root\n\n" + listed
+        check_page("docs/core-api.md", good, listed)
+
+        with self.assertRaisesRegex(ValueError, "stale duplicated API listing"):
+            check_page("docs/core-api.md", "### `struct Hash`\n\n## Crate root\n\n" + listed, listed)
+        with self.assertRaisesRegex(ValueError, "stale duplicated API listing"):
+            check_page("docs/core-api.md", "```rust\nconst OUT_LEN: usize\n```\n\n## Crate root\n\n" + listed, listed)
+        with self.assertRaisesRegex(ValueError, "expected one"):
+            check_page("docs/core-api.md", "# Overview\n\n### Crate root\n\n" + listed, listed)
+        with self.assertRaisesRegex(ValueError, "expected one"):
+            check_page("docs/core-api.md", good + "\n## Crate root\n\n" + listed, listed)
+        with self.assertRaisesRegex(ValueError, "differs from the crate's"):
+            check_page("docs/core-api.md", good + "extra\n", listed)
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 //! The calls' input: [`Block`]s, 64 bytes each on a 64-byte boundary, and
 //! [`Batch`], the batch calls' block-aligned input, which holds messages of one
 //! length in them with every byte past each message zero (BLAKE3 #146,
-//! BLAKE3 #205). Heap-allocated owning batches (`Batch::new`, `Packed<N>`) live
+//! BLAKE3 #205). Heap-allocated owning batches (`OwnedBatch::new`, `Packed<N>`) live
 //! in `blake3-servil`; `blake3-servil-core` stays strictly `#![no_std]` with
 //! zero `alloc`.
 
