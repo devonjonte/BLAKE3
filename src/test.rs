@@ -2385,7 +2385,7 @@ mod prefetch_counts {
         // machine a Hasher::new would take SME2, and the test once returned
         // there, leaving the family's mutants uncaught on SME2 (the VM's
         // whole run, BLAKE3 #219, November 4).
-        let neon = || crate::Hasher::from_core(crate::incremental::HasherCore::new_from(crate::Domain::plain(), Platform::NEON));
+        let neon = || crate::Hasher::new_with_domain(crate::Domain::plain(), Platform::NEON, None);
         let input = painted(crate::PREFETCH_BELOW + CHUNK_LEN);
         for len in (CHUNK_LEN - 7..=crate::PREFETCH_BELOW + 7).step_by(97).chain([
             CHUNK_LEN,

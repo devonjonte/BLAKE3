@@ -1,8 +1,8 @@
 import Lifecycle
 
 #print axioms IncVerify.runtime_consistent
-#print axioms IncVerify.from_core_state_exact
-#print axioms IncVerify.from_core_exact
+#print axioms IncVerify.new_with_domain_exact
+#print axioms IncVerify.new_with_domain_none_ready
 #print axioms IncVerify.is_plain_exact
 #print axioms IncVerify.fresh_key_ok
 #print axioms IncVerify.fresh_key_nonfresh_refused

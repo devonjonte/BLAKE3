@@ -24,7 +24,7 @@ impl HintCode {
             Some(n) => {
                 // Page-rounded `(n + 1)` in 4 KiB pages, saturated to `SATURATED_1MIB` (1 MiB).
                 let pages = (n / 4096).saturating_add(1);
-                if pages >= u64::from(Self::SATURATED_1MIB.0) { Self::SATURATED_1MIB } else { Self(u8::try_from(pages).expect("bounded by SATURATED_1MIB")) }
+                if pages >= u64::from(Self::SATURATED_1MIB.0) { Self::SATURATED_1MIB } else { Self(pages as u8) }
             }
         }
     }
@@ -473,27 +473,6 @@ fn kernels_on<'a>(domain: &'a Domain, chunk_state: &ChunkState, platform: Platfo
 }
 
 impl Hasher {
-    #[cfg(not(target_arch = "arm"))]
-    #[inline(always)]
-    pub(crate) fn from_core(core: HasherCore) -> Self {
-        Self::from_core_state(core, HasherState::READY_NONE)
-    }
-
-    #[cfg(not(target_arch = "arm"))]
-    #[inline(always)]
-    fn from_core_state(core: HasherCore, state: HasherState) -> Self {
-        // One literal, with nothing written after it: a Hasher made in a
-        // local and then written to (its first block zeroed) was copied
-        // to its caller, 16 KiB of it, once the core held the stack's rows
-        // (160 ns a 64-byte message where 41 had done). The empty stage's
-        // first block is never read (`first_block`). Whether the compiler
-        // builds a Hasher where it goes depends on its fields' layout too
-        // (one more byte in the stack cost 13 ns; the stack aligned to 64
-        // bytes, 68 ns), and no test of ours can see it: after any change
-        // to these types, time `new` on x86-64 and on AArch64.
-        Self { core, stage: stage::Stage::new(), state }
-    }
-
     /// Return the page-quantized heap buffer capacity for `length_hint >= 8 KiB`
     /// (`12 KiB..=1 MiB`), or `None` when unhinted or `< 8 KiB`.
     #[inline(always)]
@@ -884,9 +863,9 @@ impl Hasher {
     /// small-buffer reads/copies on large files) and on AArch64 to prefetch
     /// the right kernel on the first update.
     // Construct `Self` directly in one literal (`#[inline(always)]`) without
-    // passing a 10 KiB `HasherCore` temporary by value through `from_core_state`:
-    // an intermediate `HasherCore` argument allowed unrelated CGU shifts to
-    // break LLVM copy elision and emit a 10,080-byte `memcpy` on every
+    // passing a 10 KiB `HasherCore` temporary by value through an intermediate
+    // helper: an intermediate `HasherCore` argument allowed unrelated CGU shifts
+    // to break LLVM copy elision and emit a 10,080-byte `memcpy` on every
     // `Hasher::new` call (+39%..+119% on cold `IncrementalMessage | 64 B`).
     #[inline(always)]
     pub fn new(mode: Mode, length_hint: Option<u64>) -> Self {
@@ -899,9 +878,9 @@ impl Hasher {
     /// Construct a `Hasher` directly from a prepared [`Domain`] and explicit
     /// `platform` (used by [`crate::throughput::TreeHasher::hasher`]).
     #[inline(always)]
-    pub(crate) fn new_with_domain(domain: Domain, platform: Platform, length_hint: Option<u64>) -> Self {
-        let chunk_state = ChunkState::new(domain.key(), 0, domain.flags(), platform);
-        Self { core: HasherCore { domain, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }
+    pub(crate) fn new_with_domain(d: Domain, platform: Platform, length_hint: Option<u64>) -> Self {
+        let chunk_state = ChunkState::new(d.key(), 0, d.flags(), platform);
+        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }
     }
 
     /// Keep this `Hasher`'s updates and finalization on the calling core's own
@@ -1044,13 +1023,6 @@ impl Hasher {
 }
 
 impl HasherCore {
-    /// [`HasherCore`] on `platform` (used by self-tests and `Hasher::from_core`).
-    #[cfg(not(target_arch = "arm"))]
-    #[inline(always)]
-    pub(crate) fn new_from(domain: Domain, platform: Platform) -> Self {
-        Self { domain, chunk_state: ChunkState::new(domain.key(), 0, domain.flags(), platform), cv_stack: CvStack::new() }
-    }
-
     /// Back to the empty message, with the same domain and platform.
     pub(crate) fn reset(&mut self) -> &mut Self {
         self.chunk_state = ChunkState::new(self.domain.key(), 0, self.domain.flags(), self.chunk_state.platform());

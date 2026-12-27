@@ -663,7 +663,7 @@ cached CPU-feature word) is still assumed. The batch kernels behind
 
 [inc_check.py](inc_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 12 unmodified roots across `src/incremental.rs`, checking **27** additional source statements per profile:
 
-* **Construction, key extraction, and 16 KiB SIMD group-push ([inc/GroupPush.lean](inc/GroupPush.lean)).** Proves `Hasher::{from_core_state, from_core, is_plain, fresh_key, take_held}` and `HasherCore::{count, merge_cv_stack, push_cv, push_group}`: exact initial `READY_NONE` state and empty stage, key extraction, and aligned 16 KiB group push.
+* **Construction, key extraction, and 16 KiB SIMD group-push ([inc/GroupPush.lean](inc/GroupPush.lean)).** Proves `Hasher::{new_with_domain, is_plain, fresh_key, take_held}` and `HasherCore::{count, merge_cv_stack, push_cv, push_group}`: exact fresh core construction, `READY_NONE` / length-hint state encoding, empty stage, key extraction, and aligned 16 KiB group push.
 * **Reset, 5-branch `root_output`, `#465` poison fail-stop, `finalize`, `finalize_xof`, and `update` ([inc/Lifecycle.lean](inc/Lifecycle.lean)).** Proves `HasherCore::reset` and `Hasher::reset` (including poison recovery to an unpoisoned empty `Hasher` yielding the exact C2SP empty-message digest), `#465` poison refusal, and end-to-end `update` / `finalize` / `finalize_xof`.
 * **Planted semantic fault controls ([inc_controls.py](inc_controls.py)).** Twelve planted Rust faults across `src/incremental.rs`, each translating cleanly and failing in its exact target Lean module (`GroupPush` or `Lifecycle`).
 

@@ -68,18 +68,13 @@ theorem hint_code_from_hint_exact [HasherRuntime] (hint : Option U64) :
         have hnge : ¬ (core.num.U64.saturating_add q 1#u64 ≥
             core.convert.num.FromU64U8.from incremental.HintCode.SATURATED_1MIB) :=
           fun h => hge (by have := (UScalar.le_equiv ..).mp h; rw [hsat_from] at this; exact this)
-        have hfit8 : pages.val ≤ UScalar.max .U8 := by rw [UScalar.max, UScalarTy.U8_numBits_eq]; omega
         let c : U8 := UScalar.cast .U8 pages
         have hc_v : c.val = pages.val := by
           simp only [c, UScalar.cast_val_eq, UScalarTy.U8_numBits_eq]
           exact Nat.mod_eq_of_lt (by omega)
-        have htry : U8.Insts.CoreConvertTryFromU64TryFromIntError.try_from
-            (core.num.U64.saturating_add q 1#u64) = ok (.Ok c) := by
-          simp only [U8.Insts.CoreConvertTryFromU64TryFromIntError.try_from, core.num.tryFromUScalar,
-                     hfit8, ↓reduceIte, c, pages]
         refine ⟨c, ?_, ?_, by omega⟩
         · simp only [incremental.HintCode.from_hint, And.intro hk8_ok hk8_w, bind_ok, hnlt, ↓reduceIte,
-                     hq_ok, Std.lift, hnge, htry, core.result.Result.expect]
+                     hq_ok, Std.lift, hnge, c, pages]
         · simp only [Option.map_some, hintCodeSpec, hlt, ↓reduceIte]; omega
 
 private theorem uscalar_eq_of_bv {ty : UScalarTy} {a b : UScalar ty} (h : a.bv = b.bv) : a = b := by

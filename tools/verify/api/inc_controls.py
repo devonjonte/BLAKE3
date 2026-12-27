@@ -27,10 +27,10 @@ from control_result import require_rejection
 
 CASES = (
     (
-        'from_core_wrong_state',
+        'new_with_domain_wrong_state',
         'src/incremental.rs',
-        '        Self::from_core_state(core, HasherState::READY_NONE)',
-        '        Self::from_core_state(core, HasherState::POISONED)',
+        '        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }\n    }\n\n    /// Keep this `Hasher`\'s updates',
+        '        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::POISONED }\n    }\n\n    /// Keep this `Hasher`\'s updates',
         'GroupPush',
         'dev',
     ),

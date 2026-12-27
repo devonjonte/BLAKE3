@@ -547,7 +547,6 @@ fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, 
     };
     let parent_flags = flags | PARENT;
     let root_flags = parent_flags | ROOT;
-    let mut done = 0usize;
     let mut cvs_a = MaybeUninit::<[[u8; OUT_LEN]; 128]>::uninit();
     let mut cvs_b = MaybeUninit::<[[u8; OUT_LEN]; 64]>::uninit();
     let ptr_a: *mut [u8; OUT_LEN] = cvs_a.as_mut_ptr().cast();
@@ -613,98 +612,76 @@ fn hash_pow2_chunks_zen5(input: &[u8], chunks: usize, key: &CVWords, flags: u8, 
         unsafe { crate::avx512_32::hash32_raw(refs.as_ptr(), 16, key, 0, IncrementCounter::Yes, table, flags, CHUNK_START, CHUNK_END, dst.cast()) };
     }
 
+    #[inline(always)]
+    unsafe fn run_pow2<const CHUNKS: usize>(
+        in_ptr: *const u8,
+        table: u8,
+        key: &CVWords,
+        flags: u8,
+        parent_flags: u8,
+        root_flags: u8,
+        outputs: &mut [[u8; OUT_LEN]],
+        ptr_a: *mut [u8; OUT_LEN],
+        ptr_b: *mut [u8; OUT_LEN],
+    ) -> usize {
+        let len = CHUNKS * CHUNK_LEN;
+        let max_n = if 128 / CHUNKS < 32 { 128 / CHUNKS } else { 32 };
+        let min_n = 16 / CHUNKS;
+        let mut done = 0usize;
+        let mut n = max_n;
+        while n >= min_n {
+            let total_chunks = n * CHUNKS;
+            while outputs.len() - done >= n {
+                // Sound: caller verified `Platform::AVX512`, `CHUNKS in {2, 4, 8}`,
+                // and `input.len() >= outputs.len() * len`; every `ptr_a` / `ptr_b`
+                // read below is initialized by an earlier write in this iteration.
+                unsafe {
+                    if total_chunks == 16 {
+                        hash_p16_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
+                    } else {
+                        for g in 0..(total_chunks / 32) {
+                            hash_k32_group_raw(in_ptr.add(done * len + g * 32 * CHUNK_LEN), table, key, flags, ptr_a.add(g * 32));
+                        }
+                    }
+                    let mut cur_src = ptr_a;
+                    let mut cur_dst = ptr_b;
+                    let mut cur_cvs = total_chunks;
+                    while cur_cvs > n {
+                        let next_cvs = cur_cvs / 2;
+                        let is_root = next_cvs == n;
+                        let dst = if is_root { outputs[done..].as_mut_ptr() } else { cur_dst };
+                        let level_flags = if is_root { root_flags } else { parent_flags };
+                        match next_cvs {
+                            64 => {
+                                reduce_p32_raw(cur_src, dst, key, level_flags);
+                                reduce_p32_raw(cur_src.add(64), dst.add(32), key, level_flags);
+                            }
+                            32 => reduce_p32_raw(cur_src, dst, key, level_flags),
+                            16 => reduce_p16_raw(cur_src, dst, key, level_flags),
+                            2 | 4 | 8 => reduce_small_avx512(cur_src, next_cvs, key, level_flags, dst),
+                            _ => unreachable!(),
+                        }
+                        core::mem::swap(&mut cur_src, &mut cur_dst);
+                        cur_cvs = next_cvs;
+                    }
+                }
+                done += n;
+            }
+            n /= 2;
+        }
+        done
+    }
+
     let in_ptr = input.as_ptr();
-    // Sound: every `ptr_a` / `ptr_b` slice read below is initialized by a prior
-    // `hash_k32_group_raw` / `reduce_p32_raw` / `reduce_p16_raw` write; caller
-    // verified Platform::AVX512 and `input.len() == outputs.len() * len`.
+    // Sound: `Platform::AVX512` and `input.len() >= outputs.len() * len` checked above.
     unsafe {
         match chunks {
-            2 => {
-                while outputs.len() - done >= 32 {
-                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
-                    hash_k32_group_raw(in_ptr.add((done + 16) * len), table, key, flags, ptr_a.add(32));
-                    reduce_p32_raw(ptr_a, outputs[done..].as_mut_ptr(), key, root_flags);
-                    done += 32;
-                }
-                if outputs.len() - done >= 16 {
-                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
-                    reduce_p16_raw(ptr_a, outputs[done..].as_mut_ptr(), key, root_flags);
-                    done += 16;
-                }
-                if outputs.len() - done >= 8 {
-                    hash_p16_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
-                    reduce_small_avx512(ptr_a, 8, key, root_flags, outputs[done..].as_mut_ptr());
-                    done += 8;
-                }
-            }
-            4 => {
-                while outputs.len() - done >= 32 {
-                    for g in 0..4 {
-                        hash_k32_group_raw(in_ptr.add((done + g * 8) * len), table, key, flags, ptr_a.add(g * 32));
-                    }
-                    reduce_p32_raw(ptr_a, ptr_b, key, parent_flags);
-                    reduce_p32_raw(ptr_a.add(64), ptr_b.add(32), key, parent_flags);
-                    reduce_p32_raw(ptr_b, outputs[done..].as_mut_ptr(), key, root_flags);
-                    done += 32;
-                }
-                if outputs.len() - done >= 16 {
-                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
-                    hash_k32_group_raw(in_ptr.add((done + 8) * len), table, key, flags, ptr_a.add(32));
-                    reduce_p32_raw(ptr_a, ptr_b, key, parent_flags);
-                    reduce_p16_raw(ptr_b, outputs[done..].as_mut_ptr(), key, root_flags);
-                    done += 16;
-                }
-                if outputs.len() - done >= 8 {
-                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
-                    reduce_p16_raw(ptr_a, ptr_b, key, parent_flags);
-                    reduce_small_avx512(ptr_b, 8, key, root_flags, outputs[done..].as_mut_ptr());
-                    done += 8;
-                }
-                if outputs.len() - done >= 4 {
-                    hash_p16_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
-                    reduce_small_avx512(ptr_a, 8, key, parent_flags, ptr_b);
-                    reduce_small_avx512(ptr_b, 4, key, root_flags, outputs[done..].as_mut_ptr());
-                    done += 4;
-                }
-            }
-            8 => {
-                while outputs.len() - done >= 16 {
-                    for g in 0..4 {
-                        hash_k32_group_raw(in_ptr.add((done + g * 4) * len), table, key, flags, ptr_a.add(g * 32));
-                    }
-                    reduce_p32_raw(ptr_a, ptr_b, key, parent_flags);
-                    reduce_p32_raw(ptr_a.add(64), ptr_b.add(32), key, parent_flags);
-                    reduce_p32_raw(ptr_b, ptr_a, key, parent_flags);
-                    reduce_p16_raw(ptr_a, outputs[done..].as_mut_ptr(), key, root_flags);
-                    done += 16;
-                }
-                if outputs.len() - done >= 8 {
-                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
-                    hash_k32_group_raw(in_ptr.add((done + 4) * len), table, key, flags, ptr_a.add(32));
-                    reduce_p32_raw(ptr_a, ptr_b, key, parent_flags);
-                    reduce_p16_raw(ptr_b, ptr_a, key, parent_flags);
-                    reduce_small_avx512(ptr_a, 8, key, root_flags, outputs[done..].as_mut_ptr());
-                    done += 8;
-                }
-                if outputs.len() - done >= 4 {
-                    hash_k32_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
-                    reduce_p16_raw(ptr_a, ptr_b, key, parent_flags);
-                    reduce_small_avx512(ptr_b, 8, key, parent_flags, ptr_a);
-                    reduce_small_avx512(ptr_a, 4, key, root_flags, outputs[done..].as_mut_ptr());
-                    done += 4;
-                }
-                if outputs.len() - done >= 2 {
-                    hash_p16_group_raw(in_ptr.add(done * len), table, key, flags, ptr_a);
-                    reduce_small_avx512(ptr_a, 8, key, parent_flags, ptr_b);
-                    reduce_small_avx512(ptr_b, 4, key, parent_flags, ptr_a);
-                    reduce_small_avx512(ptr_a, 2, key, root_flags, outputs[done..].as_mut_ptr());
-                    done += 2;
-                }
-            }
+            2 => run_pow2::<2>(in_ptr, table, key, flags, parent_flags, root_flags, outputs, ptr_a, ptr_b),
+            4 => run_pow2::<4>(in_ptr, table, key, flags, parent_flags, root_flags, outputs, ptr_a, ptr_b),
+            8 => run_pow2::<8>(in_ptr, table, key, flags, parent_flags, root_flags, outputs, ptr_a, ptr_b),
             _ => unreachable!(),
         }
     }
-    done
 }
 
 /// Keep long-message tree work outside the short-message dispatcher's frame.

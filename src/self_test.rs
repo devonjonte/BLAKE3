@@ -31,9 +31,9 @@
 //! faults.
 //!
 //! `initialize()` runs it once per process through a lock-free atomic barrier and
-//! allocates nothing: its case buffers (~6 KiB total, excluding the `Hasher`
-//! and kernel call frames; tested inside a 128 KiB thread stack) live on the
-//! calling thread's stack while it runs.
+//! allocates nothing: its case buffers (~6 KiB total, excluding kernel call
+//! frames; tested inside a 128 KiB thread stack) live on the calling thread's
+//! stack while it runs.
 
 use crate::platform::Platform;
 
@@ -66,7 +66,7 @@ const KIB: usize = 1024;
 /// SSE4.1 / AVX2 / AVX-512), SME2 streaming matrix unit where `rdsvl` reports
 /// 64 bytes / 16 `u32` lanes (on SME2 hosts via the 17×64 B batch), tree
 /// parent folding, batch dispatch + tail, `Keyed`/`DeriveKey` domain
-/// separation, and `Hasher` + XOF seek/fill.
+/// separation, and `ChunkState` + `OutputReader` XOF seek/fill.
 pub(crate) const CASES: &[(Case, &str)] = &[
     (Hash { offset: 1, len: 65 }, "a block and a byte, unaligned: scalar path and IV"),
     (Hash { offset: 3, len: 4 * KIB + 65 }, "four chunks and a block, unaligned: active vector unit and tree fold"),
@@ -167,27 +167,17 @@ pub(crate) fn outputs(platform: Platform, case: Case, input: &[u8], previous: &[
 
 /// Extended output of `input` from position `skip`, into `out`.
 ///
-/// On 64-bit targets this exercises `Hasher` (staging + `CvStack`) as well as
-/// `OutputReader`. On Arm Cortex-M (`target_arch = "arm"`), the single-chunk
-/// self-test case runs through `ChunkState` directly so `initialize()` avoids
-/// allocating `Hasher`/`CvStack` on the stack and lets `--gc-sections` drop
+/// The single-chunk self-test case runs through `ChunkState` + `OutputReader`
+/// directly on every target so `initialize()` avoids placing `Hasher`/`CvStack`
+/// (~26 KiB) on the calling thread's stack and lets `--gc-sections` drop
 /// `Hasher` in one-shot / `TreeHasher` binaries.
 #[cold]
 #[inline(never)]
 fn xof(platform: Platform, input: &[u8], skip: u64, out: &mut [u8]) -> usize {
-    #[cfg(target_arch = "arm")]
-    let mut reader = {
-        assert!(input.len() <= crate::CHUNK_LEN, "self-test XOF case fits in one chunk");
-        let mut chunk = crate::ChunkState::new(crate::IV, 0, 0, platform);
-        chunk.update(input);
-        crate::OutputReader::new(chunk.output())
-    };
-    #[cfg(not(target_arch = "arm"))]
-    let mut reader = {
-        let mut hasher = crate::incremental::Hasher::from_core(crate::incremental::HasherCore::new_from(crate::Domain::plain(), platform));
-        hasher.update(input);
-        hasher.finalize_xof()
-    };
+    assert!(input.len() <= crate::CHUNK_LEN, "self-test XOF case fits in one chunk");
+    let mut chunk = crate::ChunkState::new(crate::IV, 0, 0, platform);
+    chunk.update(input);
+    let mut reader = crate::OutputReader::new(chunk.output());
     reader.set_position(skip);
     reader.fill(out);
     out.len()
@@ -1100,10 +1090,27 @@ mod stops {
         }
     }
 
-    /// Startup self-test must fit cleanly inside a 128 KiB thread stack in
-    /// optimized builds (`[profile.test]` and `--release`) on every platform (#509).
-    /// Unoptimized (`opt-level = 0`) builds reserve larger temporary frames for
-    /// `Hasher` (`finalize_xof`) and are outside the 128 KiB stack budget.
+    /// `self_test::xof` uses `ChunkState` directly across all targets and
+    /// matches official BLAKE3 XOF output up to a full 1 KiB chunk.
+    #[test]
+    fn test_self_test_xof_matches_official_on_full_chunk() {
+        let mut input = [0u8; crate::CHUNK_LEN];
+        fill(&mut input);
+        let platform = Platform::detect();
+        for &(len, skip, out_len) in &[(0usize, 0u64, 64usize), (100, 37, 300), (crate::CHUNK_LEN, 129, 256)] {
+            let mut got = [0u8; 300];
+            let written = xof(platform, &input[..len], skip, &mut got[..out_len]);
+            assert_eq!(written, out_len);
+            let mut expected = [0u8; 300];
+            let mut ref_xof = blake3::Hasher::new().update(&input[..len]).finalize_xof();
+            ref_xof.set_position(skip);
+            ref_xof.fill(&mut expected[..out_len]);
+            assert_eq!(&got[..out_len], &expected[..out_len], "xof mismatch at len={len} skip={skip}");
+        }
+    }
+
+    /// Startup self-test must fit cleanly inside a 128 KiB thread stack on
+    /// every platform (#509).
     #[test]
     fn test_self_test_fits_in_128kib_thread_stack() {
         let checked = std::thread::Builder::new()

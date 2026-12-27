@@ -2,7 +2,7 @@ import Contract
 
 /-! Construction, key extraction, and 16 KiB SIMD group-push proofs for
     `blake3_servil_core::incremental::{Hasher, HasherCore}`:
-    - `Hasher::{from_core_state, from_core, is_plain, fresh_key, take_held}`
+    - `Hasher::{new_with_domain, is_plain, fresh_key, take_held}`
     - `HasherCore::{count, merge_cv_stack, push_cv, push_group}` -/
 open Aeneas Aeneas.Std Result inc_api Checked
 namespace IncVerify
@@ -89,23 +89,31 @@ theorem check_input_room_overflow (count : U64) (incoming : Usize)
   simp only [incremental.check_input_room, Std.lift, And.intro hr_ok hr_w, hcmp, ↓reduceIte,
              hnd, han, bind_ok]
 
-/-- **Theorem (`IncVerify.from_core_state_exact`):** `Hasher::from_core_state`
-    initializes an empty stage with the supplied `core` and `state`. -/
-theorem from_core_state_exact [rt : IncRuntime] (hc : IncContract rt)
-    (core : incremental.HasherCore) (state : incremental.HasherState) :
-    incremental.Hasher.from_core_state core state = ok ⟨core, ⟨[]⟩, state⟩ := by
-  simp only [incremental.Hasher.from_core_state, incremental.stage.Stage.new, hc.stage_new_exact, bind_ok]
+/-- **Theorem (`IncVerify.new_with_domain_exact`):** `Hasher::new_with_domain`
+    initializes a fresh `ChunkState` for `(d.key, 0, d.flags, plat)`,
+    an empty `CvStack` and `Stage`, and `state = HasherState::from_hint(length_hint)`. -/
+theorem new_with_domain_exact [rt : IncRuntime] (hc : IncContract rt)
+    (d : domain.Domain) (plat : platform.Platform) (length_hint : Option U64)
+    (st : incremental.HasherState)
+    (hst : incremental.HasherState.from_hint length_hint = ok st) :
+    incremental.Hasher.new_with_domain d plat length_hint =
+      ok ⟨⟨d, ⟨d.key, 0#u64, d.flags, plat, []⟩, ⟨[], []⟩⟩, ⟨[]⟩, st⟩ := by
+  simp only [incremental.Hasher.new_with_domain, domain.Domain.impl.key, domain.Domain.impl.flags,
+             hasher.ChunkState.new, hc.chunk_new_exact,
+             hasher.CvStack.new, hc.cvstack_new_exact,
+             incremental.stage.Stage.new, hc.stage_new_exact, hst, bind_ok]
 
-/-- **Theorem (`IncVerify.from_core_exact`):** `Hasher::from_core` initializes
-    an empty stage and `READY_NONE` (`0#u16`) state. -/
-theorem from_core_exact [rt : IncRuntime] (hc : IncContract rt)
-    (core : incremental.HasherCore) :
-    incremental.Hasher.from_core core = ok ⟨core, ⟨[]⟩, 0#u16⟩ := by
-  simp only [incremental.Hasher.from_core, incremental.HasherState.READY_NONE,
-             incremental.HasherState.encode, incremental.HintCode.NONE,
-             incremental.Hasher.from_core_state, incremental.stage.Stage.new, hc.stage_new_exact,
-             Std.lift, bind_ok]
-  rfl
+/-- **Theorem (`IncVerify.new_with_domain_none_ready`):** `Hasher::new_with_domain`
+    with `length_hint = none` produces `READY_NONE` (`0#u16`) state and a fresh core. -/
+theorem new_with_domain_none_ready [rt : IncRuntime] (hc : IncContract rt)
+    (d : domain.Domain) (plat : platform.Platform) :
+    incremental.Hasher.new_with_domain d plat none =
+      ok ⟨⟨d, ⟨d.key, 0#u64, d.flags, plat, []⟩, ⟨[], []⟩⟩, ⟨[]⟩, 0#u16⟩ := by
+  have hst : incremental.HasherState.from_hint none = ok 0#u16 := by
+    simp only [incremental.HasherState.from_hint, incremental.HintCode.from_hint,
+               incremental.HasherState.encode, incremental.HintCode.NONE, Std.lift, bind_ok]
+    rfl
+  exact new_with_domain_exact hc d plat none 0#u16 hst
 
 /-- **Theorem (`IncVerify.is_plain_exact`):** `Hasher::is_plain` returns `true`
     iff `core.domain.flags = 0#u8`. -/
