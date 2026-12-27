@@ -355,7 +355,7 @@ def template_digests(raw: Path) -> dict:
     # Templates are reviewed, never imported. Ignore source locations.
     expected = {
         'TypesExternal_Template.lean': 'ecef6cc3764f244591c8d50170c4fb959d760a4590263ec88b6c262979b06a66',
-        'FunsExternal_Template.lean': '0eb1d81079ba16db0cf25d45603262d6028549a042922318ecf87608bd2ad6a4',
+        'FunsExternal_Template.lean': 'edafa6742d5eb036e038fc1bc144a9027d794894ff6e33d2c2d0546f14c0dfd3',
     }
     assert {p.name for p in raw.glob('*_Template.lean')} == expected.keys()
     for file, digest in expected.items():

@@ -896,6 +896,23 @@ impl Hasher {
         Self { core: HasherCore { domain, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }
     }
 
+    /// Construct a `Hasher` directly from a prepared [`Domain`] and explicit
+    /// `platform` (used by [`crate::throughput::TreeHasher::hasher`]).
+    #[inline(always)]
+    pub(crate) fn new_with_domain(domain: Domain, platform: Platform, length_hint: Option<u64>) -> Self {
+        let chunk_state = ChunkState::new(domain.key(), 0, domain.flags(), platform);
+        Self { core: HasherCore { domain, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }
+    }
+
+    /// Keep this `Hasher`'s updates and finalization on the calling core's own
+    /// SIMD kernels, avoiding shared SME2 matrix contention on Apple M4/M6 or
+    /// AArch64 SME2 hosts (matching [`crate::throughput::TreeHasher::on_this_core`]).
+    #[inline]
+    pub fn on_this_core(mut self) -> Self {
+        self.core.chunk_state.set_platform(Platform::own_core());
+        self
+    }
+
     /// The `Hasher` back in its initial state, its mode kept: what
     /// `finalize_each` leaves the hashers it finishes in.
     pub(crate) fn reset(&mut self) {

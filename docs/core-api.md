@@ -378,6 +378,7 @@ A message's hash, fed in pieces.
 
 ```rust
 fn new(mode: Mode<'_>, length_hint: Option<u64>) -> Self
+fn on_this_core(self) -> Self
 fn update(&mut self, input: &[u8]) -> &mut Self
 fn finalize(&self) -> Hash
 fn finalize_xof(&self) -> OutputReader
@@ -513,7 +514,9 @@ A `Mode` prepared for a program that builds or verifies a BLAKE3 tree itself (ve
 fn new(mode: Mode<'_>) -> Self
 fn on_this_core(self) -> Self
 fn hash(&self, input: &[u8]) -> Hash
+fn hash_slices(&self, slices: &[&[u8]]) -> Hash
 fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; 32]])
+fn hasher(&self, length_hint: Option<u64>) -> Hasher
 fn compressor(&self) -> Compressor
 fn hash_each(&self, items: &[Blocks<'_>], out: &mut [[u8; 32]])
 fn subtree_cv(&self, level: u32, index: u64, input: &[u8]) -> Cv
@@ -535,6 +538,7 @@ A prepared single-block (`<= 64 B`) 64-bit counter-tweak BLAKE3 compressor, sepa
 fn new(mode: Mode<'_>) -> Self
 fn on_this_core(self) -> Self
 fn compress_at(&self, input: &[u8], counter: u64) -> Hash
+fn compress_at_trunc16(&self, input: &[u8], counter: u64) -> [u8; 16]
 fn compress_many_at<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 32]])
 fn compress_many_at_trunc16<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 16]])
 fn compress_many_32_sequential(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 32]])

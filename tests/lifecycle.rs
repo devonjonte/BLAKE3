@@ -35,7 +35,7 @@ impl SplitMix64 {
 }
 
 // WALKED
-// Hasher::new Hasher::update Hasher::finalize Hasher::finalize_xof
+// Hasher::new Hasher::on_this_core Hasher::update Hasher::finalize Hasher::finalize_xof
 // Hasher::Clone Hasher::Debug
 // throughput::update_each throughput::finalize_each
 // OutputReader::fill OutputReader::position OutputReader::set_position OutputReader::Clone OutputReader::Debug
@@ -56,14 +56,16 @@ fn mode(i: usize) -> Mode<'static> {
 struct Model {
     mode: Mode<'static>,
     bytes: Vec<u8>,
+    on_this_core: bool,
 }
 impl Model {
     fn fresh(&self, hint: Option<u64>, prepared: bool) -> Hasher {
-        if let (Mode::DeriveKey(context), true) = (self.mode, prepared) {
+        let h = if let (Mode::DeriveKey(context), true) = (self.mode, prepared) {
             Hasher::new(Mode::DeriveKeyWith(&context_key(context)), hint)
         } else {
             Hasher::new(self.mode, hint)
-        }
+        };
+        if self.on_this_core { h.on_this_core() } else { h }
     }
     fn official(&self) -> blake3::Hasher {
         let mut h = match self.mode {
@@ -100,7 +102,7 @@ struct Walk {
 }
 impl Walk {
     fn new(n: usize, hint: bool) -> Self {
-        let m: Vec<_> = (0..n).map(|i| Model { mode: mode(i), bytes: vec![] }).collect();
+        let m: Vec<_> = (0..n).map(|i| Model { mode: mode(i), bytes: vec![], on_this_core: i % 3 == 0 }).collect();
         let h = m.iter().enumerate().map(|(i, model)| model.fresh(hint.then_some(1024), i % 2 == 0)).collect();
         Self { h, m }
     }
@@ -167,12 +169,14 @@ impl Walk {
                 }
             }
             Debug => {
-                // The key and message are not debugging output: a fresh hasher with the same flags prints identically.
+                // The key and message are not debugging output: a fresh hasher with the same flags and core policy prints identically.
                 let public_mode = match self.m[i].mode {
                     Mode::Keyed(_) => Mode::Keyed(&[0; 32]),
                     m => m,
                 };
-                assert_eq!(format!("{:?}", self.h[i]), format!("{:?}", Hasher::new(public_mode, None)));
+                let fresh = Hasher::new(public_mode, None);
+                let expected = if self.m[i].on_this_core { fresh.on_this_core() } else { fresh };
+                assert_eq!(format!("{:?}", self.h[i]), format!("{:?}", expected));
             }
             Xof => {
                 let (mut a, mut b) = ([0; 137], [0; 137]);
@@ -181,7 +185,7 @@ impl Walk {
                 assert_eq!(a, b);
             }
             New => {
-                self.m[i] = Model { mode: mode(bytes.len()), bytes: vec![] };
+                self.m[i] = Model { mode: mode(bytes.len()), bytes: vec![], on_this_core: i % 3 == 0 };
                 self.h[i] = self.m[i].fresh((i % 2 == 0).then_some(bytes.len() as u64), i % 3 == 0);
             }
         }
@@ -316,7 +320,7 @@ fn reader_copies_fill_and_position_independently_to_the_end() {
     let mut h = Hasher::new(mode(2), None);
     h.update(b"reader");
     let mut a = h.finalize_xof();
-    let mut b = Model { mode: mode(2), bytes: b"reader".to_vec() }.official().finalize_xof();
+    let mut b = Model { mode: mode(2), bytes: b"reader".to_vec(), on_this_core: false }.official().finalize_xof();
     for pos in [0, 1, 63, 64, 65, 1 << 42, u64::MAX - 94, u64::MAX] {
         a.set_position(pos);
         b.set_position(pos);

@@ -92,6 +92,12 @@ pub fn hash_blocks(mode: Mode, input: Blocks<'_>) -> Hash {
 /// no copy into [`Block`]s (and `blake3-servil` provides heap-allocated
 /// 128-byte-aligned `Packed<N>` storage):
 ///
+/// On Apple M4/M6 or AArch64 SME2 hosts, this free function uses the shared
+/// SME2 unit when a batch reaches SME2 threshold (`>= 16` lanes). Latency-sensitive
+/// callers interleaving small (`16..=32`-lane) batches with scalar work should
+/// prefer [`TreeHasher::new(mode).on_this_core().hash_many(...)`](TreeHasher::on_this_core)
+/// to avoid SME2 mode-switch overhead.
+///
 /// ```
 /// # blake3_servil_core::initialize();
 /// use blake3_servil_core::{Mode, convenience, throughput};
@@ -556,6 +562,11 @@ pub struct TreeHasher {
 /// [`Compressor::on_this_core`]) or derive one sharing the same prepared mode
 /// from a [`TreeHasher`] via [`TreeHasher::compressor`].
 ///
+/// On Apple M4/M6 or AArch64 SME2 hosts, latency-sensitive callers interleaving
+/// small (`16..=32`-lane) batches with scalar/NEON work (such as signature
+/// verification) should prefer [`.on_this_core()`](Self::on_this_core) to avoid
+/// SME2 mode-switch and clock-frequency dip overhead.
+///
 /// # Trait implementations
 ///
 /// - `Clone` prepares an independent compressor with the same key, mode, and
@@ -568,6 +579,9 @@ pub struct Compressor {
 
 impl Compressor {
     /// Prepare a single-block counter-tweak compressor in `mode`.
+    ///
+    /// Call [`initialize`](crate::initialize) once, before the first hash or
+    /// compression in a process (a call before initialization panics).
     #[inline]
     pub fn new(mode: Mode) -> Self {
         Self { domain: crate::Domain::from_mode(mode), on_this_core: false }
@@ -604,6 +618,18 @@ impl Compressor {
     pub fn compress_at(&self, input: &[u8], counter: u64) -> Hash {
         let bytes = crate::ffi_packed::compress_one_at::<OUT_LEN>(input, counter, self.domain.key(), self.domain.flags(), self.platform());
         Hash::from_bytes(bytes)
+    }
+
+    /// Compress one single-block (`0..=64` B) message at the given 64-bit
+    /// BLAKE3 counter in this `Compressor`'s mode, returning the first 16
+    /// bytes of the folded digest.
+    ///
+    /// Identical to `self.compress_at(input, counter).as_bytes()[..16]`,
+    /// completing symmetry with the batched `*_trunc16` methods. Panics if
+    /// `input.len() > BLOCK_LEN`.
+    #[inline]
+    pub fn compress_at_trunc16(&self, input: &[u8], counter: u64) -> [u8; 16] {
+        crate::ffi_packed::compress_one_at::<16>(input, counter, self.domain.key(), self.domain.flags(), self.platform())
     }
 
     /// Compress `inputs.len()` fixed-width (`N` in `{16, 32, 64}`) single-block
@@ -784,6 +810,9 @@ fn aarch64_parent_compress(key: &crate::CVWords, flags: u8, left: &crate::CVByte
 
 impl TreeHasher {
     /// The tree of messages hashed in `mode`.
+    ///
+    /// Call [`initialize`](crate::initialize) once, before the first hash in
+    /// a process (a hash before initialization panics).
     #[inline]
     pub fn new(mode: Mode) -> Self {
         Self { domain: crate::Domain::from_mode(mode), on_this_core: false }
@@ -955,13 +984,108 @@ impl TreeHasher {
         crate::hash_serial_on(input, self.domain.key(), self.domain.flags(), turn.platform())
     }
 
+    /// Hash the concatenation of `slices` in this `TreeHasher`'s prepared mode
+    /// without allocating or forcing a streaming `Hasher` frame on short
+    /// inputs.
+    ///
+    /// Designed for domain-framed callers (such as `prefix || body` or
+    /// `[0x00, ctx.len()] || ctx || msg`): inputs up to 64 bytes stage into a
+    /// single 64-byte stack block, inputs up to 1,024 bytes stage into a
+    /// single chunk, and longer inputs stream through [`Self::hasher`] with
+    /// an exact length hint while preserving [`Self::on_this_core`].
+    ///
+    /// ```
+    /// # blake3_servil_core::initialize();
+    /// use blake3_servil_core::{Mode, convenience, throughput::TreeHasher};
+    /// let tree = TreeHasher::new(Mode::Plain).on_this_core();
+    /// let ctx = b"example";
+    /// let msg = b"payload";
+    /// let got = tree.hash_slices(&[&[0x00, ctx.len() as u8], ctx, msg]);
+    /// let mut full = Vec::new();
+    /// full.extend_from_slice(&[0x00, ctx.len() as u8]);
+    /// full.extend_from_slice(ctx);
+    /// full.extend_from_slice(msg);
+    /// assert_eq!(got, convenience::hash(&full));
+    /// ```
+    #[inline]
+    pub fn hash_slices(&self, slices: &[&[u8]]) -> Hash {
+        let mut total = 0usize;
+        let mut overflow = false;
+        let mut i = 0usize;
+        while i < slices.len() {
+            match total.checked_add(slices[i].len()) {
+                Some(sum) => total = sum,
+                None => {
+                    overflow = true;
+                    break;
+                }
+            }
+            i += 1;
+        }
+        if !overflow && total <= crate::BLOCK_LEN {
+            let mut buf = [0u8; crate::BLOCK_LEN];
+            let mut off = 0usize;
+            let mut j = 0usize;
+            while j < slices.len() {
+                let s = slices[j];
+                let end = off + s.len();
+                buf[off..end].copy_from_slice(s);
+                off = end;
+                j += 1;
+            }
+            return self.hash(&buf[..total]);
+        }
+        if !overflow && total <= CHUNK_LEN {
+            return self.hash_slices_chunk(slices, total);
+        }
+        let hint = if overflow { None } else { Some(total as u64) };
+        self.hash_slices_long(slices, hint)
+    }
+
+    #[inline(never)]
+    fn hash_slices_chunk(&self, slices: &[&[u8]], total: usize) -> Hash {
+        let mut buf = [0u8; CHUNK_LEN];
+        let mut off = 0usize;
+        let mut j = 0usize;
+        while j < slices.len() {
+            let s = slices[j];
+            let end = off + s.len();
+            buf[off..end].copy_from_slice(s);
+            off = end;
+            j += 1;
+        }
+        self.hash(&buf[..total])
+    }
+
+    #[inline(never)]
+    fn hash_slices_long(&self, slices: &[&[u8]], length_hint: Option<u64>) -> Hash {
+        let mut h = self.hasher(length_hint);
+        let mut j = 0usize;
+        while j < slices.len() {
+            h.update(slices[j]);
+            j += 1;
+        }
+        h.finalize()
+    }
+
     /// The hashes of a batch's messages, as [`hash_many`] gives them, in
     /// this `TreeHasher`'s mode: `out[i]` becomes the hash of message `i`.
     ///
-    /// Requires one output a message.
+    /// Requires one output a message. On Apple M4/M6 or AArch64 SME2 hosts,
+    /// latency-sensitive callers interleaving small (`16..=32`-lane) batches
+    /// with scalar work should prefer [`Self::on_this_core`] to avoid SME2
+    /// mode-switch overhead.
     pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
         let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
         crate::many::hash_many_on(batch.bytes(), batch.message_len(), batch.slot(), self.domain.key(), self.domain.flags(), out, turn.platform());
+    }
+
+    /// Derive a streaming [`crate::convenience::Hasher`] sharing this
+    /// `TreeHasher`'s prepared mode (avoiding re-deriving a `DeriveKey`
+    /// context) and core-selection policy ([`Self::on_this_core`]).
+    #[inline(always)]
+    pub fn hasher(&self, length_hint: Option<u64>) -> crate::convenience::Hasher {
+        crate::convenience::Hasher::new_with_domain(self.domain, self.platform(), length_hint)
     }
 
     /// Derive a single-block counter-tweak [`Compressor`] sharing this
@@ -2132,6 +2256,82 @@ mod tree_test {
                     assert_eq!(out32[i], want32, "AVX2 OUT=32 N={stride} count={count} i={i}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn compress_at_trunc16_matches_compress_at() {
+        crate::initialize();
+        let key = [0x5Au8; KEY_LEN];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil trunc16 test")];
+        let buf: Vec<u8> = (0..=BLOCK_LEN).map(|i| (i * 37 + 11) as u8).collect();
+        for mode in modes {
+            for on_core in [false, true] {
+                let mut comp = Compressor::new(mode);
+                if on_core {
+                    comp = comp.on_this_core();
+                }
+                for len in [0, 1, 15, 16, 32, 48, 63, 64] {
+                    for ctr in [0u64, 1, 42, (1u64 << 57) | 7, u64::MAX] {
+                        let full = comp.compress_at(&buf[..len], ctr);
+                        let got = comp.compress_at_trunc16(&buf[..len], ctr);
+                        assert_eq!(got, full.as_bytes()[..16], "len={len} ctr={ctr} on_core={on_core}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hash_slices_matches_single_buffer_across_all_tiers() {
+        crate::initialize();
+        let key = [0xA3u8; KEY_LEN];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil hash_slices test")];
+        let payload: Vec<u8> = (0..66_000).map(|i| ((i * 251 + 17) & 0xff) as u8).collect();
+        for mode in modes {
+            for on_core in [false, true] {
+                let mut th = TreeHasher::new(mode);
+                if on_core {
+                    th = th.on_this_core();
+                }
+                assert_eq!(th.hash_slices(&[]), crate::convenience::hash_with(mode, &[]));
+                assert_eq!(th.hash_slices(&[&[], &[], &[]]), crate::convenience::hash_with(mode, &[]));
+                for total in [0usize, 1, 17, 63, 64, 65, 257, 1023, 1024, 1025, 2048, 16_384, 16_385, 65_536] {
+                    let full = &payload[..total];
+                    let expected = crate::convenience::hash_with(mode, full);
+                    // 2-slice split (prefix + body)
+                    let split = (total / 3).min(257);
+                    assert_eq!(th.hash_slices(&[&full[..split], &full[split..]]), expected, "2-slice total={total} on_core={on_core}");
+                    // 4-slice BLINCS-style framing (zeros || hdr || ctx || body)
+                    let a = total.min(8);
+                    let b = total.min(10);
+                    let c = total.min(35);
+                    assert_eq!(th.hash_slices(&[&full[..a], &full[a..b], &full[b..c], &full[c..]]), expected, "4-slice total={total} on_core={on_core}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tree_hasher_hasher_and_on_this_core_propagate_platform_and_match() {
+        crate::initialize();
+        let key = [0x7Cu8; KEY_LEN];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil hasher on_this_core test")];
+        let payload: Vec<u8> = (0..40_000).map(|i| ((i * 131 + 3) & 0xff) as u8).collect();
+        for mode in modes {
+            let th_oc = TreeHasher::new(mode).on_this_core();
+            let mut h1 = th_oc.hasher(Some(payload.len() as u64));
+            assert_eq!(h1.platform(), crate::platform::Platform::own_core());
+            h1.update(&payload[..17]);
+            h1.update(&payload[17..]);
+
+            let mut h2 = crate::convenience::Hasher::new(mode, Some(payload.len() as u64)).on_this_core();
+            assert_eq!(h2.platform(), crate::platform::Platform::own_core());
+            h2.update(&payload);
+
+            let expected = crate::convenience::hash_with(mode, &payload);
+            assert_eq!(h1.finalize(), expected);
+            assert_eq!(h2.finalize(), expected);
         }
     }
 }

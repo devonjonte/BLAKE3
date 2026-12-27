@@ -116,6 +116,8 @@ def blake3_servil_core.__private.blocks_per (message_len : Usize) : Result Usize
 
 def blake3_servil_core.incremental.Hasher.Insts.CoreCloneClone.clone
     (h : blake3_servil_core.incremental.Hasher) := ok h
+def blake3_servil_core.incremental.Hasher.on_this_core
+    (h : blake3_servil_core.incremental.Hasher) : Result blake3_servil_core.incremental.Hasher := ok h
 def blake3_servil_core.OutputReader.Insts.CoreCloneClone.clone
     (r : blake3_servil_core.OutputReader) := ok r
 
