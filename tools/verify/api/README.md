@@ -685,6 +685,14 @@ cached CPU-feature word) is still assumed. The batch kernels behind
 * **32-bit counter-wrap soundness guards & tweak flags ([batch/WrapGuards.lean](batch/WrapGuards.lean)).** Proves `ffi_packed::non_wrap_u32_len` returns the exact maximal non-carrying segment length; `ffi_tweak::tweak_root_flags` preserves input flags, sets `CHUNK_START | CHUNK_END | ROOT`, and sets bit 8 (`PACKED_TRUNC16_BIT`) iff `OUT == 16`; and `ffi_tweak::merkle_batch_no_u32_wrap` exactly implements its conservative acceptance predicate (`MerkleBatchNoWrap`), whose acceptance guarantees an invariant counter high word (`t_hi`) for every zipped lane and every specified Merkle node level `h < height`. The SIMD kernels themselves are outside these proofs.
 * **Planted semantic fault controls ([batch_controls.py](batch_controls.py)).** Nineteen planted Rust faults across `src/block.rs`, `src/many.rs`, `src/ffi_packed.rs`, and `src/ffi_tweak.rs`, each translating cleanly and failing in its exact target Lean module (`BlockSlots`, `ManySlots`, or `WrapGuards`).
 
+## Counter-range segmentation, AArch64 sequential ladder, and `Compressor::compress_counter_range`
+
+[range_check.py](range_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 6 unmodified roots across `src/ffi_tweak.rs` and `src/throughput.rs`, checking **8** additional source statements per profile:
+
+* **Non-wrap counter segmentation & AArch64 sequential ladder ([range/Ladder.lean](range/Ladder.lean)).** Proves `ffi_tweak::for_non_wrap_u32_segments` partitions any output slice into contiguous non-wrapping `u32` counter segments (each lane `i` receives `start_counter.wrapping_add(i)` with constant high 32-bit word within each segment) and `ffi_tweak::run_seq_aarch64_ladder` runs the hybrid, SME2 16-lane, and NEON 11-lane passes (including overlapping trailing passes) and returns `(done, seg_out)` with `done ≤ seg_out.len`, progress bounds `seg_out.len - done < 11` (and `< 4` whenever `overlap_tail = true` and `11 ≤ seg_out.len`), and every completed lane `j < done` filled with `f j`.
+* **Tiled & single-block counter-range dispatch ([range/CounterRange.lean](range/CounterRange.lean)).** Proves `ffi_tweak::compress_tiled_range`, `ffi_tweak::compress_counter_range_on` (exact per-lane output for every element across its `input.len()` dispatch — `0`, `16`, `32`, `64`, and the general scalar loop — plus refusal of `input.len() > 64` and refusal of `OUT ∉ {16, 32}`), `Compressor::compress_counter_range`, and `Compressor::compress_counter_range_trunc16` (including the `out.len() >= SME2_SIZED_BATCH` turn-sizing argument). **Proof boundary:** `CounterRange.lean` proves these theorems conditionally on `CounterRangeHost` (`compress_range0_on` and `compress_range16_on` are opaque extraction boundaries contracted via `hrange0`/`hrange16`, `compress_many_at_on` and `compress_one_at` are contracted via `ManySpec`/`hone`, and `turn_if` is contracted via `hturn`); `CounterRange.lean` does not compose `Ladder.lean`, and the underlying SIMD kernels remain outside these proofs.
+* **Planted semantic fault controls ([range_controls.py](range_controls.py)).** Thirteen planted Rust faults across `src/ffi_tweak.rs` and `src/throughput.rs` (including both overlap-offset and progress/remainder faults on `run_seq_aarch64_ladder`), each translating cleanly and failing in its exact target Lean module (`Ladder` or `CounterRange`).
+
 ## Owning batches, `std::io` adapters and streaming reads
 
 [stdio_check.py](stdio_check.py) checks **41 statements** and requires **36 definitions**
@@ -820,6 +828,9 @@ python3 -I -B tools/verify/api/tree_controls.py "$HOME/tmp/controls-tree"
 # Zero-axiom Batch/Part/Prepared slot layout (#458), many::assert_slots (#419), SME2 batch-sizing, and u32 counter-wrap soundness guards (32 statements, 19 fault controls):
 python3 -I -B tools/verify/api/batch_check.py "$HOME/tmp/check-batch"
 python3 -I -B tools/verify/api/batch_controls.py "$HOME/tmp/controls-batch"
+# Counter-range segmentation, AArch64 sequential ladder, and Compressor::compress_counter_range (8 statements, 13 fault controls):
+python3 -I -B tools/verify/api/range_check.py "$HOME/tmp/check-range"
+python3 -I -B tools/verify/api/range_controls.py "$HOME/tmp/controls-range"
 # OwnedBatch, Packed<N>, std::io, streaming copy and seek (41 statements, 23 fault controls):
 python3 -I -B tools/verify/api/stdio_check.py "$HOME/tmp/check-stdio"
 python3 -I -B tools/verify/api/stdio_controls.py "$HOME/tmp/controls-stdio"

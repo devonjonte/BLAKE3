@@ -539,6 +539,58 @@ class ApiRunnerTests(unittest.TestCase):
                 total += 1
         self.assertGreater(total, 150)
 
+    def test_range_drivers_fail_closed_on_optimized_python_existing_or_overlapping_dirs(self):
+        range_check = import_module("range_check")
+        # Reject repository root, parent, descendant, and alternate-case alias on case-insensitive FS.
+        for bad in (REPO, REPO.parent, REPO / "target" / "range-out"):
+            with self.assertRaises(SystemExit):
+                range_check.ensure_disjoint_from_root(bad)
+        alt = Path(str(REPO).swapcase())
+        if alt.exists() and alt.samefile(REPO):
+            with self.assertRaises(SystemExit):
+                range_check.ensure_disjoint_from_root(alt / "nested-out")
+        # Verify `bind_range` checks exact import/trait/pattern counts and reversibility against raw Funs.lean.
+        sample_raw = (
+            "public import Api.Types\n"
+            "public import Api.FunsExternal\n"
+            "namespace range_api\n"
+            + ("core.ops.function.FnMut x\n" * 6)
+            + ("| platform.Platform.NEON => 0\n" * 8)
+        )
+        bound = range_check.bind_range(sample_raw)
+        self.assertIn("public import Api.Types\n", bound)
+        self.assertIn("public import Api.FunsExternal\n", bound)
+        for broken in (
+            sample_raw.replace("public import Api.Types\n", "", 1),
+            sample_raw.replace("public import Api.Types\n", "-- public import Api.Types\n", 1),
+            sample_raw + "public import Api.Types\n",
+            sample_raw.replace("public import Api.FunsExternal\n", "", 1),
+            sample_raw.replace("public import Api.FunsExternal\n", "-- public import Api.FunsExternal\n", 1),
+            sample_raw + "public import Api.FunsExternal\n",
+        ):
+            with self.assertRaises(RuntimeError):
+                range_check.bind_range(broken)
+        for driver in ("range_check.py", "range_controls.py"):
+            with self.subTest(driver=driver, mode="-O"):
+                r = subprocess.run(
+                    [sys.executable, "-O", "-I", "-B", str(API / driver)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("do not use -O", r.stderr)
+            with self.subTest(driver=driver, mode="existing"), tempfile.TemporaryDirectory() as td:
+                out = Path(td) / "previous"
+                out.mkdir()
+                sentinel = out / "keep"
+                sentinel.write_text("old result")
+                r = subprocess.run(
+                    [sys.executable, "-I", "-B", str(API / driver), str(out)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("FileExistsError", r.stderr)
+                self.assertEqual(sentinel.read_text(), "old result")
+
 
 if __name__ == "__main__":
     unittest.main()

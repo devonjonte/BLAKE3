@@ -84,6 +84,7 @@ SUITES: dict[str, tuple[str, ...]] = {
     "inc": ("inc_check.py",),
     "tree": ("tree_check.py",),
     "batch": ("batch_check.py",),
+    "range": ("range_check.py",),
     "stdio": ("stdio_check.py",),
 }
 # All remaining API proof suites target AArch64 Darwin.
