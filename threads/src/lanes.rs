@@ -468,7 +468,8 @@ pub(crate) fn hash_many_over_pool(tree: &TreeHasher, batch: crate::throughput::P
     let (input, slot) = (batch.bytes(), batch.slot());
     assert_eq!(Some(input.len()), slot.checked_mul(outputs.len()), "input holds one slot per output");
     let count = outputs.len();
-    run_ranges(tree, places::Kind::Messages, input.len(), RangeInput::Messages(batch), outputs, |pieces, threads| cut_messages(pieces, count, slot, threads));
+    let footprint = input.len().saturating_add(count.saturating_mul(crate::OUT_LEN));
+    run_ranges(tree, places::Kind::Messages, footprint, RangeInput::Messages(batch), outputs, |pieces, threads| cut_messages(pieces, count, slot, threads));
 }
 
 /// [`crate::throughput::hash_each_multithreaded`]'s pool job: the items under
@@ -1198,6 +1199,9 @@ pub(crate) mod places {
         };
         /// The thread's last learning job: its kind and class, and when it ended.
         static LAST: core::cell::Cell<Option<(Kind, usize, std::time::Instant)>> = const { core::cell::Cell::new(None) };
+        /// Whether the thread's previous `Kind::Messages` job on a known-L3
+        /// multi-CCX place ran across every place (`Reach::All`).
+        static LAST_MESSAGES_ALL: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     }
 
     /// What a job cost, for learning, in nanoseconds: `job` is its own
@@ -1245,17 +1249,25 @@ pub(crate) mod places {
         /// threads: all of them, where the workers have no places, where
         /// the caller's place has none, and from FAR_LEN up. On well-staffed
         /// multi-CCX places (`>= 8` threads sharing one L3), single-message
-        /// trees fitting inside `L3 / 4` stay local (`Reach::Near`), avoiding
-        /// cross-CCX coherence bounce on caller-written buffers after gaps
-        /// where `Learned` cannot observe the caller's write time.
+        /// trees fitting inside `L3 / 4` and message batches whose combined
+        /// input-and-output working set (`len`) fits inside `3 * L3 / 4` stay
+        /// local (`Reach::Near`), avoiding cross-CCX coherence bounce and
+        /// cross-workload `Learned` interference between small-leaf Merkle
+        /// trees and batch calls.
         pub(crate) fn new(kind: Kind, len: usize, all: usize) -> Plan {
             let Some((near, near_tree_cap)) = near_info() else {
                 return Plan { threads: all, in_flight: 1, near: false, learning: None };
             };
+            if near_tree_cap != 0 && kind == Kind::Messages {
+                let stay = stays_near(kind, len, near_tree_cap, LAST_MESSAGES_ALL.get());
+                LAST_MESSAGES_ALL.set(!stay);
+                let threads = if stay { (near + 1).min(all) } else { all };
+                return Plan { threads, in_flight: 1, near: stay, learning: None };
+            }
             if len >= FAR_LEN {
                 return Plan { threads: all, in_flight: 1, near: false, learning: None };
             }
-            if kind == Kind::Tree && near_tree_cap != 0 && len <= near_tree_cap {
+            if stays_near(kind, len, near_tree_cap, false) {
                 return Plan { threads: (near + 1).min(all), in_flight: 1, near: true, learning: None };
             }
             let reach = LEARNED.with(|l| l[kind as usize][class(len)].get().choose());
@@ -1358,6 +1370,29 @@ pub(crate) mod places {
             (s, 1usize)
         };
         digits.parse::<usize>().ok()?.checked_mul(mult)
+    }
+
+    /// Whether a job of `kind` and working-set size `len` stays on the caller's
+    /// place directly without consulting `Learned`. Single-message trees stay
+    /// local up to `L3 / 4` (`near_tree_cap`). On known-L3 multi-CCX places,
+    /// equal-length message batches (where `len` counts input plus output
+    /// bytes) decide directly with `L3 / 4`..`3 * L3 / 4` hysteresis: fresh
+    /// batches stay local up to `3 * L3 / 4` (`3 * near_tree_cap`), larger
+    /// batches run across all CCXs without trialing `Reach::Near`, and
+    /// shrinking layers following an all-CCX batch stay across all CCXs until
+    /// their working set drops to `L3 / 4` (`near_tree_cap`).
+    pub(super) const fn stays_near(kind: Kind, len: usize, near_tree_cap: usize, prev_messages_all: bool) -> bool {
+        if near_tree_cap == 0 {
+            return false;
+        }
+        match kind {
+            Kind::Tree => len <= near_tree_cap,
+            Kind::Messages => {
+                let limit = if prev_messages_all { near_tree_cap } else { near_tree_cap.saturating_mul(3) };
+                len <= limit
+            }
+            Kind::Each | Kind::PipelineBatch => false,
+        }
     }
 
     /// Single-message tree length threshold kept on a place directly (`L3 / 4`,
@@ -2874,6 +2909,18 @@ pub(crate) mod places {
             assert_eq!(near_tree_cap_for(6, 32 * 1024 * 1024), 0, "places under 8 threads keep learning");
             assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN - 1), 0, "undersized L3 keeps learning");
             assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN), MIN_SPLIT_LEN);
+            let cap = near_tree_cap_for(15, 32 * 1024 * 1024);
+            assert!(stays_near(Kind::Tree, cap, cap, false));
+            assert!(!stays_near(Kind::Tree, cap + 1, cap, false));
+            assert!(stays_near(Kind::Messages, 24 * 1024 * 1024, cap, false), "16 MiB + 8 MiB digests fits 3/4 of 32 MiB L3");
+            assert!(!stays_near(Kind::Messages, 24 * 1024 * 1024 + 1, cap, false));
+            assert!(stays_near(Kind::Messages, 8 * 1024 * 1024, cap, true), "after an all-CCX layer, <= L3/4 returns near");
+            assert!(!stays_near(Kind::Messages, 12 * 1024 * 1024, cap, true), "after an all-CCX layer, 12 MiB stays all-CCX");
+            assert!(!stays_near(Kind::Messages, 24 * 1024 * 1024, cap, true), "after an all-CCX layer, 24 MiB stays all-CCX");
+            assert!(!stays_near(Kind::Messages, 48 * 1024 * 1024, cap, false), "1M x 16 B leaves + 32 MiB digests exceeds L3");
+            assert!(!stays_near(Kind::Messages, 4 * 1024 * 1024, 0, false));
+            assert!(!stays_near(Kind::Each, 4 * 1024 * 1024, cap, false));
+            assert!(!stays_near(Kind::PipelineBatch, 4 * 1024 * 1024, cap, false));
         }
 
         /// On every system the pool settles (with places or without), and
