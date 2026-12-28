@@ -678,11 +678,12 @@ cached CPU-feature word) is still assumed. The batch kernels behind
 
 ## Batch, `Prepared`/`Part` slot layout (`#458`), `many::assert_slots` OOB guard (`#419`), and SME2 batch-sizing checks
 
-[batch_check.py](batch_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 15 unmodified pure-Rust roots across `src/block.rs` and `src/many.rs` with **zero runtime hooks / zero external crate axioms**, checking **27** additional source statements per profile:
+[batch_check.py](batch_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 18 unmodified pure-Rust roots across `src/block.rs`, `src/many.rs`, `src/ffi_packed.rs`, and `src/ffi_tweak.rs` with **zero runtime hooks / zero external crate axioms**, checking **32** additional source statements per profile:
 
 * **Whole-block `Batch`, `Part::from_checked_slots` (`#458`), and `Prepared::part` ([batch/BlockSlots.lean](batch/BlockSlots.lean)).** Proves `block::blocks_per`, `block::batch_slot_bytes`, `Batch::from_blocks`, `Part::from_checked_slots`, and `Prepared::part` alignment, overflow, and bounds checks.
 * **`many::assert_slots` (`#419`) and SME2 batch-sizing planner ([batch/ManySlots.lean](batch/ManySlots.lean)).** Proves `many::slot_len`, `many::packed`, `many::assert_slots` exact bounds/zero-padding acceptance and OOB refusal, and SME2 batch-sizing bounds.
-* **Planted semantic fault controls ([batch_controls.py](batch_controls.py)).** Thirteen planted Rust faults across `src/block.rs` and `src/many.rs`, each translating cleanly and failing in its exact target Lean module (`BlockSlots` or `ManySlots`).
+* **32-bit counter-wrap soundness guards & tweak flags ([batch/WrapGuards.lean](batch/WrapGuards.lean)).** Proves `ffi_packed::non_wrap_u32_len` returns the exact maximal non-carrying segment length; `ffi_tweak::tweak_root_flags` preserves input flags, sets `CHUNK_START | CHUNK_END | ROOT`, and sets bit 8 (`PACKED_TRUNC16_BIT`) iff `OUT == 16`; and `ffi_tweak::merkle_batch_no_u32_wrap` exactly implements its conservative acceptance predicate (`MerkleBatchNoWrap`), whose acceptance guarantees an invariant counter high word (`t_hi`) for every zipped lane and every specified Merkle node level `h < height`. The SIMD kernels themselves are outside these proofs.
+* **Planted semantic fault controls ([batch_controls.py](batch_controls.py)).** Nineteen planted Rust faults across `src/block.rs`, `src/many.rs`, `src/ffi_packed.rs`, and `src/ffi_tweak.rs`, each translating cleanly and failing in its exact target Lean module (`BlockSlots`, `ManySlots`, or `WrapGuards`).
 
 ## Owning batches, `std::io` adapters and streaming reads
 
@@ -816,7 +817,7 @@ python3 -I -B tools/verify/api/inc_controls.py "$HOME/tmp/controls-inc"
 # Public TreeHasher, last_max, left_len, and convenience::hash_xof (31 statements, 16 fault controls):
 python3 -I -B tools/verify/api/tree_check.py "$HOME/tmp/check-tree"
 python3 -I -B tools/verify/api/tree_controls.py "$HOME/tmp/controls-tree"
-# Zero-axiom Batch/Part/Prepared slot layout (#458), many::assert_slots (#419), and SME2 batch-sizing proofs (27 statements, 13 fault controls):
+# Zero-axiom Batch/Part/Prepared slot layout (#458), many::assert_slots (#419), SME2 batch-sizing, and u32 counter-wrap soundness guards (32 statements, 19 fault controls):
 python3 -I -B tools/verify/api/batch_check.py "$HOME/tmp/check-batch"
 python3 -I -B tools/verify/api/batch_controls.py "$HOME/tmp/controls-batch"
 # OwnedBatch, Packed<N>, std::io, streaming copy and seek (41 statements, 23 fault controls):

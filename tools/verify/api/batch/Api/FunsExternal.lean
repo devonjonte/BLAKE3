@@ -6,7 +6,25 @@ open Aeneas Aeneas.Std Result
 set_option linter.dupNamespace false
 set_option linter.concreteInstances false
 
+def _root_.Aeneas.Std.Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from (x : U64) :=
+  core.num.tryFromUScalar .Usize x
+
+def _root_.Aeneas.Std.U64.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from (x : Usize) :=
+  core.num.tryFromUScalar .U64 x
+
+def _root_.Aeneas.Std.core.result.Result.ok {T E : Type _} :
+    core.result.Result T E → Result (Option T)
+  | .Ok x => .ok (some x)
+  | .Err _ => .ok none
+
 namespace batch_api
+
+def core.option.Option.and_then {T U F : Type _}
+    (fnInst : core.ops.function.FnOnce F T (Option U))
+    (o : Option T) (f : F) : Result (Option U) :=
+  match o with
+  | none => ok none
+  | some x => fnInst.call_once f x
 
 /-- UTF-8 byte-slice conversion for string literals inside `batch_api`, avoiding `by decide`
     string-literal reduction proofs in Lean 4.36 `leanchecker --from-export`. -/

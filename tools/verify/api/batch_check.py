@@ -45,6 +45,9 @@ START_FROM = (
     'crate::many::chunked',
     'crate::many::sme2_chunked_min',
     'crate::many::sme2_sized',
+    'crate::ffi_packed::non_wrap_u32_len',
+    'crate::ffi_tweak::tweak_root_flags',
+    'crate::ffi_tweak::merkle_batch_no_u32_wrap',
 )
 
 OPAQUE = (
@@ -53,7 +56,7 @@ OPAQUE = (
     'core::panicking::assert_failed',
 )
 
-MODULES = ('BlockSlots', 'ManySlots', 'Claims')
+MODULES = ('BlockSlots', 'ManySlots', 'WrapGuards', 'Claims')
 
 CLAIMS = (
     'BatchVerify.blocks_per_exact',
@@ -83,6 +86,11 @@ CLAIMS = (
     'BatchVerify.sme2_sized_single_chunk',
     'BatchVerify.sme2_sized_chunked',
     'BatchVerify.sme2_sized_long',
+    'BatchVerify.non_wrap_u32_len_exact',
+    'BatchVerify.non_wrap_u32_len_no_carry',
+    'BatchVerify.tweak_root_flags_exact',
+    'BatchVerify.merkle_batch_no_u32_wrap_iff',
+    'BatchVerify.merkle_batch_no_u32_wrap_sound',
 )
 
 DEFINITIONS = (
@@ -101,6 +109,9 @@ DEFINITIONS = (
     'batch_api.many.chunked',
     'batch_api.many.sme2_chunked_min',
     'batch_api.many.sme2_sized',
+    'batch_api.ffi_packed.non_wrap_u32_len',
+    'batch_api.ffi_tweak.tweak_root_flags',
+    'batch_api.ffi_tweak.merkle_batch_no_u32_wrap',
 )
 
 SIGNATURES = """import Claims
@@ -135,6 +146,44 @@ open Aeneas Aeneas.Std Result batch_api BatchVerify
     ∀ (len slot count : Usize), 1025 ≤ len.val → len.val ≤ 15360 → 0 < count.val →
       many.sme2_sized len slot count =
         ok (decide (sme2ChunkedMinSpec ((len.val + 1023) / 1024) ≤ count.val)))
+#check (non_wrap_u32_len_exact :
+    ∀ (cur_ctr : U64) (rem : Usize),
+      ∃ out : Usize,
+        ffi_packed.non_wrap_u32_len cur_ctr rem = ok out ∧
+        out.val = min rem.val (2 ^ 32 - cur_ctr.val % 2 ^ 32))
+#check (non_wrap_u32_len_no_carry :
+    ∀ (cur_ctr : U64) (rem : Usize),
+      ∃ out : Usize,
+        ffi_packed.non_wrap_u32_len cur_ctr rem = ok out ∧
+        out.val ≤ rem.val ∧
+        (0 < rem.val → 0 < out.val) ∧
+        (∀ i : Nat, i < out.val → (cur_ctr.val + i) / 2 ^ 32 = cur_ctr.val / 2 ^ 32) ∧
+        (out.val < rem.val → (cur_ctr.val + out.val) % 2 ^ 32 = 0))
+#check (tweak_root_flags_exact :
+    ∀ (OUT : Usize) (flags : U8),
+      ∃ out : U32,
+        ffi_tweak.tweak_root_flags OUT flags = ok out ∧
+        out.val = (flags.val ||| 11) + (if OUT.val = 16 then 256 else 0))
+#check (merkle_batch_no_u32_wrap_iff :
+    ∀ (bases : Slice U64) (idxs : Slice U32) (height : Usize) (level_stride : U64),
+      ∃ b : Bool,
+        ffi_tweak.merkle_batch_no_u32_wrap bases idxs height level_stride = ok b ∧
+        (b = true ↔
+          height.val = 0 ∨
+          (level_stride.val < 2 ^ 32 ∧
+           (height.val - 1) * level_stride.val < 2 ^ 32 ∧
+           ∀ i : Nat, (hb : i < bases.val.length) → (hi : i < idxs.val.length) →
+             bases.val[i].val % 2 ^ 32 + (height.val - 1) * level_stride.val + idxs.val[i].val / 2 < 2 ^ 32)))
+#check (merkle_batch_no_u32_wrap_sound :
+    ∀ (bases : Slice U64) (idxs : Slice U32) (height : Usize) (level_stride : U64),
+      ffi_tweak.merkle_batch_no_u32_wrap bases idxs height level_stride = ok true →
+      ∀ (i : Nat) (hb : i < bases.val.length) (hi : i < idxs.val.length) (h : Nat),
+        h < height.val →
+        let base := bases.val[i].val
+        let idx := idxs.val[i].val
+        let off := h * level_stride.val + idx / 2 ^ (h + 1)
+        base % 2 ^ 32 + off < 2 ^ 32 ∧
+        (base + off) / 2 ^ 32 = base / 2 ^ 32)
 """
 
 
@@ -194,7 +243,7 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     ops = ('wrapping_add', 'wrapping_sub', 'wrapping_mul', 'wrapping_shl', 'wrapping_shr')
     dw = sum(df.count(w) for w in ops)
     rw = sum(rf.count(w) for w in ops)
-    assert dw == 2 and rw == 4, (dw, rw)
+    assert dw == 2 and rw == 10, (dw, rw)
     return {
         'types_identical': True,
         'dev_massert': dm,
@@ -204,12 +253,37 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     }
 
 
-def prepare_generated(raw_dir: Path, gen_api: Path):
+def bind_shift(funs: str, release: bool) -> str:
+    """The release prelude's wrapping_shr requires a u32. Convert only the
+    literal i32 count on `idx >> 1` inside `merkle_batch_no_u32_wrap_loop.body`;
+    Lean checks its value in both profiles."""
+    start = 'def ffi_tweak.merkle_batch_no_u32_wrap_loop.body\n'
+    end = '\n/-- [blake3_servil_core::ffi_tweak::merkle_batch_no_u32_wrap]: loop 0:\n'
+    shift = '    let i1 ← lift (Std.U32.wrapping_shr idx 1#i32)\n'
+    cast = '    let i1 ← lift (Std.U32.wrapping_shr idx (IScalar.hcast .U32 1#i32))\n'
+    if funs.count(start) != 1 or funs.count(end) != 1 or cast in funs:
+        raise RuntimeError('bind_shift: unexpected merkle_batch_no_u32_wrap_loop.body delimiters or pre-cast shift')
+    i_start = funs.index(start)
+    i_end = funs.index(end)
+    if i_end <= i_start:
+        raise RuntimeError('bind_shift: end delimiter precedes start delimiter')
+    body = funs[i_start + len(start):i_end]
+    expected = int(release)
+    if funs.count(shift) != expected or body.count(shift) != expected:
+        raise RuntimeError(f'bind_shift: expected {expected} shift(s) inside body, got total={funs.count(shift)} body={body.count(shift)}')
+    bound = funs[:i_start + len(start)] + body.replace(shift, cast) + funs[i_end:]
+    if bound.replace(cast, shift) != funs:
+        raise RuntimeError('bind_shift: replacement is not reversible')
+    return bound
+
+
+def prepare_generated(raw_dir: Path, gen_api: Path, *, release: bool = False):
     shutil.copy2(BATCH_DIR / 'Api' / 'FunsExternal.lean', gen_api / 'FunsExternal.lean')
     shutil.copy2(raw_dir / 'Types.lean', gen_api / 'Types.lean')
     funs = (raw_dir / 'Funs.lean').read_text()
     funs = funs.replace('public import Types', 'public import Api.Types')
     funs = funs.replace('public import FunsExternal', 'public import Api.FunsExternal')
+    funs = bind_shift(funs, release)
     (gen_api / 'Funs.lean').write_text(funs)
 
 
@@ -239,7 +313,7 @@ def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env:
         '-dest', str(w / 'raw'), str(w / 'api.llbc'),
     ], cwd=staged_src, env=c_env, out=w / 'aeneas.log', timeout=120)
 
-    prepare_generated(w / 'raw', w / 'gen' / 'Api')
+    prepare_generated(w / 'raw', w / 'gen' / 'Api', release=(prof == 'release'))
 
     libs = [str(w / 'obj'), str(aeb / '.lake/build/lib/lean')]
     for pkg in sorted((aeb / '.lake/packages').iterdir()):

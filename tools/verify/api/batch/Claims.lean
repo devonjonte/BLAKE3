@@ -1,8 +1,9 @@
 import ManySlots
+import WrapGuards
 
-/-! Top-level claims manifest for `tools/verify/api/batch/` (27 zero-runtime-axiom
-    statements across 15 unmodified `blake3-servil-core` `block.rs` & `many.rs`
-    roots, zero `src/` edits). -/
+/-! Top-level claims manifest for `tools/verify/api/batch/` (32 zero-runtime-axiom
+    statements across 18 unmodified `blake3-servil-core` `block.rs`, `many.rs`,
+    `ffi_packed.rs`, and `ffi_tweak.rs` roots, zero `src/` edits). -/
 open BatchVerify
 
 #print axioms BatchVerify.blocks_per_exact
@@ -32,3 +33,8 @@ open BatchVerify
 #print axioms BatchVerify.sme2_sized_single_chunk
 #print axioms BatchVerify.sme2_sized_chunked
 #print axioms BatchVerify.sme2_sized_long
+#print axioms BatchVerify.non_wrap_u32_len_exact
+#print axioms BatchVerify.non_wrap_u32_len_no_carry
+#print axioms BatchVerify.tweak_root_flags_exact
+#print axioms BatchVerify.merkle_batch_no_u32_wrap_iff
+#print axioms BatchVerify.merkle_batch_no_u32_wrap_sound

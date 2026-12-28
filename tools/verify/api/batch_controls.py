@@ -126,6 +126,54 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
         'ManySlots',
         'dev',
     ),
+    (
+        'non_wrap_u32_len_off_by_one',
+        'src/ffi_packed.rs',
+        '    let non_wrap = (u64::from(u32::MAX) - (cur_ctr & u64::from(u32::MAX))) + 1;',
+        '    let non_wrap = (u64::from(u32::MAX) - (cur_ctr & u64::from(u32::MAX))) + 2;',
+        'WrapGuards',
+        'dev',
+    ),
+    (
+        'tweak_root_flags_wrong_out_width',
+        'src/ffi_tweak.rs',
+        '    u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | if OUT == 16 { PACKED_TRUNC16_BIT } else { 0 }',
+        '    u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | if OUT == 32 { PACKED_TRUNC16_BIT } else { 0 }',
+        'WrapGuards',
+        'release',
+    ),
+    (
+        'tweak_root_flags_mask_root',
+        'src/ffi_tweak.rs',
+        '    u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | if OUT == 16 { PACKED_TRUNC16_BIT } else { 0 }',
+        '    u32::from(flags | CHUNK_START | (CHUNK_END & ROOT)) | if OUT == 16 { PACKED_TRUNC16_BIT } else { 0 }',
+        'WrapGuards',
+        'dev',
+    ),
+    (
+        'merkle_wrap_drop_stride_check',
+        'src/ffi_tweak.rs',
+        '    if level_stride > u64::from(u32::MAX) || max_level_off > u64::from(u32::MAX) {',
+        '    if max_level_off > u64::from(u32::MAX) {',
+        'WrapGuards',
+        'dev',
+    ),
+    (
+        'merkle_wrap_undercheck_idx_shift',
+        'src/ffi_tweak.rs',
+        '        if base_lo + max_level_off + max_idx_shift > u64::from(u32::MAX) {',
+        '        if base_lo + max_level_off + (max_idx_shift & 1) > u64::from(u32::MAX) {',
+        'WrapGuards',
+        'release',
+    ),
+    (
+        'merkle_wrap_wrong_height_sub',
+        'src/ffi_tweak.rs',
+        '    let Some(max_level_off) = u64::try_from(height - 1).ok().and_then(|h| h.checked_mul(level_stride)) else {',
+        '    let Some(max_level_off) = u64::try_from(height.saturating_sub(2)).ok().and_then(|h| h.checked_mul(level_stride)) else {',
+        'WrapGuards',
+        'release',
+    ),
 )
 
 
@@ -165,7 +213,7 @@ def reject(folder: Path, name: str, rel: str, old: str, new: str, expected_mod: 
         '-dest', str(w / 'raw'), str(w / 'api.llbc'),
     ], cwd=staged, env=c_env, out=w / 'aeneas.log', timeout=120)
 
-    batch_check.prepare_generated(w / 'raw', w / 'gen' / 'Api')
+    batch_check.prepare_generated(w / 'raw', w / 'gen' / 'Api', release=(prof == 'release'))
 
     libs = [str(w / 'obj'), str(aeb / '.lake/build/lib/lean')]
     for pkg in sorted((aeb / '.lake/packages').iterdir()):
@@ -188,7 +236,7 @@ def reject(folder: Path, name: str, rel: str, old: str, new: str, expected_mod: 
         (w / 'gen' / 'Api' / 'FunsExternal.lean', w / 'obj' / 'Api' / 'FunsExternal.olean', w / 'gen'),
         (w / 'gen' / 'Api' / 'Funs.lean', w / 'obj' / 'Api' / 'Funs.olean', w / 'gen'),
     ]
-    if expected_mod == 'ManySlots':
+    if expected_mod in ('ManySlots', 'WrapGuards'):
         prereqs.append((BATCH_DIR / 'BlockSlots.lean', w / 'obj' / 'BlockSlots.olean', BATCH_DIR))
 
     for src, obj, root in prereqs:
