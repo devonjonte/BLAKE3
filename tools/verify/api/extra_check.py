@@ -1,6 +1,6 @@
 """Extract unmodified blake3-servil-core constant-time, C ABI descriptor,
 Domain/Mode key-derivation, and parallel Merkle-tree algebra APIs with
-Charon + Aeneas, prove 27 Lean claims against C2SP Blake3.lean, and replay
+Charon + Aeneas, prove 26 Lean claims against C2SP Blake3.lean, and replay
 the exported proof certificate with leanchecker in both dev and release profiles.
 
 Run from the repository root:
@@ -49,7 +49,6 @@ START_FROM = (
     'crate::domain::Domain::flags',
     'crate::ContextKey::as_bytes',
     'crate::ContextKey::from_bytes',
-    'crate::HexHash::as_bytes',
     'crate::Hash::as_slice',
     'crate::output_common::Input::new',
 )
@@ -71,7 +70,6 @@ CLAIMS = (
     'ExtraVerify.eq_slice_32_exact',
     'ExtraVerify.context_key_roundtrip',
     'ExtraVerify.hash_as_slice_exact',
-    'ExtraVerify.hex_hash_as_bytes_exact',
     'ExtraVerify.input_new_zero_pad',
     'ExtraVerify.context_key_c2sp',
     'ExtraVerify.domain_plain_c2sp',
@@ -100,7 +98,6 @@ DEFINITIONS = (
     'extra_api.ContextKey.from_bytes',
     'extra_api.ContextKey.as_bytes',
     'extra_api.Hash.as_slice',
-    'extra_api.HexHash.as_bytes',
     'extra_api.output_common.Input.new',
     'extra_api.throughput.context_key',
     'extra_api.domain.Domain.plain',

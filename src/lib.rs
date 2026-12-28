@@ -33,8 +33,8 @@
 //! output_reader.fill(&mut output);
 //! assert_eq!(hash1, output[..32]);
 //!
-//! // Print a hash as hex.
-//! println!("{}", hash1);
+//! // Access the raw 32-byte digest.
+//! assert_eq!(hash1.as_bytes().len(), blake3_servil_core::OUT_LEN);
 //!
 //! // Many short messages in one call: a Batch borrows aligned Blocks.
 //! use blake3_servil_core::{throughput::{self, Batch, Block}, Mode};
@@ -157,10 +157,35 @@
 //!   the thread's 64 KiB flat-walk scratch block, until something else
 //!   overwrites them. Official BLAKE3 offers `Zeroize` for its types.
 //!
-//! # Panics
+//! # Crash-only contract (no `catch_unwind`)
 //!
-//! A broken precondition of a call panics on the calling thread, and
-//! unwinds as usual.
+//! In order to make `blake3-servil-core` as secure as possible, we support
+//! *only* abort/crash on fault or panic, and disallow any recovery or catch
+//! functionality. The benefits include preventing cryptographically-dangerous
+//! re-use or disclosure of data after a fault, supporting our goal of
+//! achieving full formal verification of `blake3-servil-core`'s public API,
+//! and simplifying the code base so that our security and correctness auditing
+//! can focus on remaining risks.
+//!
+//! `blake3-servil-core` builds out of the box under both `panic = "abort"`
+//! and Cargo's default `panic = "unwind"` without requiring downstream
+//! `Cargo.toml` edits: it carries zero unwind-cleanup logic, validates
+//! preconditions up front where possible, and wraps post-preflight mutating
+//! paths with a fail-stop abort guard (`self_test::Failed`). Under
+//! `panic = "abort"` Rust terminates directly on panic; under
+//! `panic = "unwind"`, the `Failed` guard invokes `fail_stop` before control
+//! returns to `catch_unwind`, so any panic after mutation starts terminates
+//! the process immediately regardless of panic strategy. If you require
+//! `catch_unwind` recovery after a fault, be advised that `blake3-servil-core`
+//! does not currently support that use case.
+//! Your options include using a different implementation of BLAKE3 — such as
+//! [official BLAKE3](https://github.com/BLAKE3-team/BLAKE3) (Rust/C), its
+//! [reference implementation](https://github.com/BLAKE3-team/BLAKE3/blob/master/reference_impl/reference_impl.rs),
+//! [Commonware](https://github.com/commonwarexyz/monorepo)
+//! (`commonware-cryptography-blake3`), or Go implementations
+//! ([`lukechampine.com/blake3`](https://github.com/lukechampine/blake3),
+//! [`zeebo/blake3`](https://github.com/zeebo/blake3)) — or forking the source
+//! code to add support for `catch_unwind` yourself.
 //!
 //! # Startup self-test
 //!
@@ -233,9 +258,10 @@ pub mod throughput;
 mod platform;
 
 // Platform-specific implementations of the compression function, gated on
-// `target_arch` (build.rs restricts supported targets to Tier 1 x86-64 Linux,
-// AArch64 Linux/macOS, and bare-metal, plus Tier 2 Windows x86-64/AArch64,
-// RISC-V 64-bit, and Arm Cortex-M).
+// `target_arch` (build.rs restricts supported targets to Tier 1 x86-64
+// Linux/Windows/bare-metal and AArch64 Linux/macOS/bare-metal, plus Tier 2
+// Intel macOS, Windows AArch64, FreeBSD/OpenBSD/NetBSD, RISC-V 64-bit, and
+// Arm Cortex-M).
 #[cfg(target_arch = "x86_64")]
 #[path = "ffi_avx2.rs"]
 mod avx2;
@@ -351,33 +377,22 @@ pub(crate) const DERIVE_KEY_MATERIAL: u8 = 1 << 6;
 /// avoid situations where a type conversion happens implicitly and the
 /// constant-time property is accidentally lost.
 ///
-/// `Hash` provides the [`to_hex`] and [`from_hex`] methods for converting to
-/// and from hexadecimal. It also implements [`Display`] and [`FromStr`].
-///
 /// [`From`]: https://doc.rust-lang.org/std/convert/trait.From.html
 /// [`Into`]: https://doc.rust-lang.org/std/convert/trait.Into.html
 /// [`as_bytes`]: #method.as_bytes
 /// [`from_bytes`]: #method.from_bytes
 /// [`Deref`]: https://doc.rust-lang.org/stable/std/ops/trait.Deref.html
 /// [`AsRef`]: https://doc.rust-lang.org/std/convert/trait.AsRef.html
-/// [`to_hex`]: #method.to_hex
-/// [`from_hex`]: #method.from_hex
-/// [`Display`]: https://doc.rust-lang.org/std/fmt/trait.Display.html
-/// [`FromStr`]: https://doc.rust-lang.org/std/str/trait.FromStr.html
 ///
 /// # Trait implementations
 ///
 /// - `Clone` reproduces the digest byte for byte.
 /// - `Copy` leaves the same digest available at both places.
-/// - `Debug` includes the full digest in hexadecimal, even for a derived
-///   key.
-/// - `Display` prints all 32 bytes in lowercase hexadecimal, even for a
-///   derived key.
+/// - `Debug` prints all 32 bytes in lowercase hexadecimal inside `Hash("...")`,
+///   even for a derived key.
 /// - `Eq` treats digests with identical bytes as equal.
 /// - `From` converts between the digest and its 32-byte array without
 ///   changing the bytes; array equality is not constant-time.
-/// - `FromStr` decodes exactly 64 hexadecimal digits, accepting either
-///   case.
 /// - `Hash` feeds the length 32 and then the 32 digest bytes to whatever
 ///   `core::hash::Hasher` the caller supplies, whose running time may
 ///   depend on those bytes.
@@ -386,109 +401,6 @@ pub(crate) const DERIVE_KEY_MATERIAL: u8 = 1 << 6;
 #[derive(Clone, Copy, Eq)]
 #[repr(transparent)]
 pub struct Hash([u8; OUT_LEN]);
-
-/// The 64 lowercase hexadecimal characters of a [`Hash`](struct@Hash), held
-/// inline with no heap allocation.
-///
-/// Dereferences to `&str` and implements `Display`, `AsRef<str>`, `AsRef<[u8]>`,
-/// and `PartialEq<&str>` / `PartialEq<str>`. Equality on `HexHash` is not
-/// constant-time; compare [`Hash`](struct@Hash) values directly for secret tags or keys.
-///
-/// # Trait implementations
-///
-/// - `AsRef` borrows the 64 hexadecimal characters as `&str` or `&[u8]`.
-/// - `Borrow` lends the 64 hexadecimal characters as `&str`, with the `str`'s own hash, equality and order, so a map keyed by `HexHash` finds a key by its `&str`.
-/// - `Clone` copies the 64 ASCII bytes.
-/// - `Copy` leaves the same 64 ASCII bytes available at both places.
-/// - `Debug` formats the 64 hexadecimal characters as a quoted Rust string.
-/// - `Deref` borrows the 64 hexadecimal characters as `&str`.
-/// - `Display` formats the 64 lowercase hexadecimal characters as their `str` does, width and precision included.
-/// - `Eq` reflects `PartialEq` over the 64 ASCII bytes (not constant-time).
-/// - `Hash` feeds the hasher what the `str` of the 64 characters feeds it.
-/// - `Ord` compares the 64 ASCII bytes lexicographically (not constant-time).
-/// - `PartialEq` compares the 64 ASCII bytes against another `HexHash`, `str`, or `&str` (not constant-time).
-/// - `PartialOrd` compares the 64 ASCII bytes lexicographically (not constant-time).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct HexHash([u8; 2 * OUT_LEN]);
-
-impl HexHash {
-    /// View the 64 hexadecimal characters as a `&str`.
-    #[inline]
-    pub fn as_str(&self) -> &str {
-        // Sound: `Hash::to_hex` writes only ASCII '0'..='9' and 'a'..='f'.
-        unsafe { core::str::from_utf8_unchecked(&self.0) }
-    }
-
-    /// View the 64 ASCII hexadecimal bytes.
-    #[inline]
-    pub fn as_bytes(&self) -> &[u8; 2 * OUT_LEN] {
-        &self.0
-    }
-}
-
-impl core::ops::Deref for HexHash {
-    type Target = str;
-    #[inline]
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl AsRef<str> for HexHash {
-    #[inline]
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl AsRef<[u8]> for HexHash {
-    #[inline]
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl core::borrow::Borrow<str> for HexHash {
-    #[inline]
-    fn borrow(&self) -> &str {
-        self.as_str()
-    }
-}
-
-// As the str hashes, which `Borrow<str>` requires: a derived hash of the
-// byte array feeds the hasher other bytes, and a lookup by `&str` misses.
-impl core::hash::Hash for HexHash {
-    #[inline]
-    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        self.as_str().hash(state)
-    }
-}
-
-impl fmt::Display for HexHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self.as_str(), f)
-    }
-}
-
-impl fmt::Debug for HexHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self.as_str(), f)
-    }
-}
-
-impl PartialEq<str> for HexHash {
-    #[inline]
-    fn eq(&self, other: &str) -> bool {
-        self.as_str() == other
-    }
-}
-
-impl PartialEq<&str> for HexHash {
-    #[inline]
-    fn eq(&self, other: &&str) -> bool {
-        self.as_str() == *other
-    }
-}
 
 impl Hash {
     /// The raw bytes of the `Hash`. Note that byte arrays don't provide
@@ -518,74 +430,6 @@ impl Hash {
     pub fn from_slice(bytes: &[u8]) -> Result<Self, core::array::TryFromSliceError> {
         Ok(Self::from_bytes(bytes.try_into()?))
     }
-
-    /// Encode a `Hash` in lowercase hexadecimal.
-    ///
-    /// Each character is computed from its four bits by arithmetic: no
-    /// table is indexed by the hash and no branch is taken on it, so the
-    /// call's time and memory accesses are the same for every hash (a
-    /// hash may be a secret: a keyed hash's tag, a derived key).
-    ///
-    /// The returned [`HexHash`] holds the 64 ASCII hexadecimal bytes inline
-    /// with no heap allocation and dereferences to `&str`. Note that
-    /// [`HexHash`] doesn't provide constant-time equality checking, so if you
-    /// need to compare hashes, prefer the [`Hash`](struct@Hash) type.
-    pub fn to_hex(&self) -> HexHash {
-        // 0..=9 are '0' + n; 10..=15 are 'a' + n - 10, which is '0' + n + 39:
-        // (n + 6) >> 4 is 1 exactly for those.
-        let nibble = |n: u8| b'0' + n + ((n + 6) >> 4) * 39;
-        let mut bytes = [0u8; 2 * OUT_LEN];
-        for (i, &b) in self.0.iter().enumerate() {
-            bytes[2 * i] = nibble(b >> 4);
-            bytes[2 * i + 1] = nibble(b & 0xf);
-        }
-        HexHash(bytes)
-    }
-
-    /// Decode a `Hash` from hexadecimal. Both uppercase and lowercase ASCII
-    /// bytes are supported.
-    ///
-    /// Any byte outside the ranges `'0'...'9'`, `'a'...'f'`, and `'A'...'F'`
-    /// results in an error. An input length other than 64 also results in an
-    /// error.
-    ///
-    /// For 64 hexadecimal characters, the call's time and memory accesses
-    /// are the same whatever they are: each is decoded by arithmetic, all
-    /// 64 always. An input that is refused is then searched for the
-    /// character the error names.
-    ///
-    /// Note that `Hash` also implements `FromStr`, so `Hash::from_hex("...")`
-    /// is equivalent to `"...".parse()`.
-    pub fn from_hex(hex: impl AsRef<[u8]>) -> Result<Self, HexError> {
-        /// (the character's value, 0xff where it is a hex character and 0
-        /// where not), with no branch: a difference below its range's size
-        /// leaves the subtraction negative, whose sign fills the mask.
-        fn hex_val(byte: u8) -> (u8, u8) {
-            let digit = byte.wrapping_sub(b'0');
-            let letter = (byte | 0x20).wrapping_sub(b'a');
-            let is_digit = ((digit as i16 - 10) >> 8) as u8;
-            let is_letter = ((letter as i16 - 6) >> 8) as u8;
-            ((digit & is_digit) | (letter.wrapping_add(10) & is_letter), is_digit | is_letter)
-        }
-        let hex_bytes: &[u8] = hex.as_ref();
-        if hex_bytes.len() != OUT_LEN * 2 {
-            return Err(HexError(HexErrorInner::InvalidLen(hex_bytes.len())));
-        }
-        let mut hash_bytes: [u8; OUT_LEN] = [0; OUT_LEN];
-        let mut all = 0xff;
-        for i in 0..OUT_LEN {
-            let (high, high_is) = hex_val(hex_bytes[2 * i]);
-            let (low, low_is) = hex_val(hex_bytes[2 * i + 1]);
-            hash_bytes[i] = high << 4 | low;
-            all &= high_is & low_is;
-        }
-        if all != 0xff {
-            // Refused: the first character that is none, for the error.
-            let byte = *hex_bytes.iter().find(|&&b| hex_val(b).1 == 0).expect("a refused input holds a character that is no hex character");
-            return Err(HexError(HexErrorInner::InvalidByte(byte)));
-        }
-        Ok(Hash::from(hash_bytes))
-    }
 }
 
 impl From<[u8; OUT_LEN]> for Hash {
@@ -599,14 +443,6 @@ impl From<Hash> for [u8; OUT_LEN] {
     #[inline]
     fn from(hash: Hash) -> Self {
         hash.0
-    }
-}
-
-impl core::str::FromStr for Hash {
-    type Err = HexError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Hash::from_hex(s)
     }
 }
 
@@ -645,70 +481,15 @@ impl PartialEq<[u8]> for Hash {
     }
 }
 
-impl fmt::Display for Hash {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        // Formatting field as `&str` to reduce code size since the `Debug`
-        // dynamic dispatch table for `&str` is likely needed elsewhere already,
-        // but that for `HexHash` is not.
-        let hex = self.to_hex();
-        let hex: &str = hex.as_str();
-
-        f.write_str(hex)
-    }
-}
-
 impl fmt::Debug for Hash {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        // Formatting field as `&str` to reduce code size since the `Debug`
-        // dynamic dispatch table for `&str` is likely needed elsewhere already,
-        // but that for `HexHash` is not.
-        let hex = self.to_hex();
-        let hex: &str = hex.as_str();
-
-        f.debug_tuple("Hash").field(&hex).finish()
-    }
-}
-
-/// The error type for [`Hash::from_hex`].
-///
-/// The `.to_string()` representation of this error currently distinguishes between bad length
-/// errors and bad character errors. This is to help with logging and debugging, but it isn't a
-/// stable API detail, and it may change at any time.
-///
-/// # Trait implementations
-///
-/// - `Clone` copies the reason decoding failed.
-/// - `Debug` shows the error variant and its invalid byte or length.
-/// - `Display` describes the invalid byte or length without promising
-///   stable wording.
-/// - `Error` lets a caller report the decoding failure as a standard error.
-#[derive(Clone, Debug)]
-pub struct HexError(HexErrorInner);
-
-#[derive(Clone, Debug)]
-enum HexErrorInner {
-    InvalidByte(u8),
-    InvalidLen(usize),
-}
-
-impl fmt::Display for HexError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self.0 {
-            HexErrorInner::InvalidByte(byte) => {
-                if byte < 128 {
-                    write!(f, "invalid hex character: {:?}", byte as char)
-                } else {
-                    write!(f, "invalid hex character: 0x{:x}", byte)
-                }
-            }
-            HexErrorInner::InvalidLen(len) => {
-                write!(f, "expected 64 hex bytes, received {}", len)
-            }
+        f.write_str("Hash(\"")?;
+        for &b in &self.0 {
+            write!(f, "{b:02x}")?;
         }
+        f.write_str("\")")
     }
 }
-
-impl core::error::Error for HexError {}
 
 /// Whether `hash_many` increments the chunk counter across inputs (`Yes` for
 /// chunks, `No` for parent nodes and root blocks).

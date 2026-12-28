@@ -36,8 +36,8 @@
 //! output_reader.fill(&mut output);
 //! assert_eq!(hash1, output[..32]);
 //!
-//! // Print a hash as hex.
-//! println!("{}", hash1);
+//! // Access the raw 32-byte digest.
+//! assert_eq!(hash1.as_bytes().len(), blake3_servil::OUT_LEN);
 //!
 //! // Many short messages in one call: an OwnedBatch lays them out in Blocks.
 //! use blake3_servil::{throughput::{self, OwnedBatch}, Mode};
@@ -194,13 +194,15 @@
 //!   something else overwrites them. Official BLAKE3 offers `Zeroize` for
 //!   its types.
 //!
-//! # Panics
+//! # Panics (crash-only contract)
 //!
-//! A broken precondition of a call panics on the calling thread, and
-//! unwinds as usual. This crate itself ends the whole process in the
-//! cases below, with a line on standard error where that takes one; a
-//! program cannot catch them. (Rust's own rules end a process too: a
-//! panic while another unwinds, as in an owner's destructor.)
+//! `blake3-servil` inherits `blake3-servil-core`'s crash-only contract: both
+//! crates compile out of the box under `panic = "abort"` and Cargo's default
+//! `panic = "unwind"`, `blake3-servil-core` carries zero unwind-cleanup logic,
+//! and `catch_unwind` recovery is unsupported. A broken precondition panics
+//! (aborting immediately via `fail_stop` on any guarded post-preflight
+//! mutating path regardless of panic strategy), and this crate also ends the
+//! whole process immediately in the cases below:
 //!
 //! - Two breaches, since worker threads may be reading memory that the
 //!   unwinding would free: a [`Pipeline`](throughput::Pipeline) dropped
@@ -263,7 +265,7 @@
 //!
 //! [BLAKE3]: https://blake3.io
 
-pub use blake3_servil_core::{BLOCK_LEN, BUILD_VERSION, CHUNK_LEN, ContextKey, Hash, HexError, HexHash, KEY_LEN, Mode, OUT_LEN, initialize};
+pub use blake3_servil_core::{BLOCK_LEN, BUILD_VERSION, CHUNK_LEN, ContextKey, Hash, KEY_LEN, Mode, OUT_LEN, initialize};
 
 mod block;
 mod io;

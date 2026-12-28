@@ -5,9 +5,12 @@
 //! worker thread (matching BLINCS's stack-budget test, #509). Applies to
 //! optimized builds (`[profile.test]` `opt-level = 3` and `--release`).
 
+#[path = "common/golden.rs"]
+mod golden;
+
 #[test]
 fn cold_initialize_fits_in_128kib_thread_stack() {
-    let expected = blake3_servil_core::Hash::from_hex("861b91c4746b42a7e90ed14951060130cb8e933e90db7854fe9d11ca29524cb9").unwrap();
+    let expected = golden::from_hex("861b91c4746b42a7e90ed14951060130cb8e933e90db7854fe9d11ca29524cb9");
     let got = std::thread::Builder::new()
         .name("cold-init-128k".into())
         .stack_size(128 * 1024)
@@ -18,5 +21,5 @@ fn cold_initialize_fits_in_128kib_thread_stack() {
         .expect("spawn 128 KiB stack thread")
         .join()
         .expect("cold initialize() must not overflow a 128 KiB thread stack");
-    assert_eq!(got.as_bytes(), expected.as_bytes());
+    assert_eq!(*got.as_bytes(), expected);
 }

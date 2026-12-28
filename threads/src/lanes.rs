@@ -5746,17 +5746,17 @@ mod test {
                 self.ran.store(true, Ordering::SeqCst);
                 crate::initialize_multithreaded(None);
                 let data = vec![crate::throughput::Block([0x5Au8; 64]); (MIN_SPLIT_LEN + 1024) / 64];
-                let expected = *crate::Hash::from_hex("a770befa08c42a03f874e799a23886f71fb9e7910b84b083783201c07e73b5b3").unwrap().as_bytes();
+                let expected = crate::test::from_hex("a770befa08c42a03f874e799a23886f71fb9e7910b84b083783201c07e73b5b3");
                 let got_whole = crate::throughput::hash_multithreaded(crate::Mode::Plain, crate::throughput::Blocks::from(&data[..]));
                 let batch = crate::throughput::Batch::from_blocks(&data, 64);
                 let mut batch_out = vec![[0u8; 32]; batch.len()];
                 crate::throughput::hash_many_multithreaded(crate::Mode::Plain, &batch, &mut batch_out);
-                let expected_block = *crate::Hash::from_hex("79feec55b606024eb02ae9e304fc0176f3d8c4a85fc7fc94a4abff08c96e3e8a").unwrap().as_bytes();
+                let expected_block = crate::test::from_hex("79feec55b606024eb02ae9e304fc0176f3d8c4a85fc7fc94a4abff08c96e3e8a");
                 let item_blocks = vec![crate::throughput::Block([0x3Cu8; 64]); 32];
                 let items = vec![crate::throughput::Blocks::from(&item_blocks[..]); 300];
                 let mut each_out = vec![[0u8; 32]; items.len()];
                 crate::throughput::hash_each_multithreaded(crate::Mode::Plain, &items, &mut each_out);
-                let expected_item = *crate::Hash::from_hex("2b38a058602544e3595a80c796857089807d8d1d7f67d418e51aa4c7bed8e546").unwrap().as_bytes();
+                let expected_item = crate::test::from_hex("2b38a058602544e3595a80c796857089807d8d1d7f67d418e51aa4c7bed8e546");
                 if *got_whole.as_bytes() == expected && batch_out[0] == expected_block && each_out[0] == expected_item {
                     self.ok.store(true, Ordering::SeqCst);
                 }

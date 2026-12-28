@@ -1208,7 +1208,7 @@ mod scratch_layout_tests {
             block.copy_from_slice(&out);
             let mut root_cv = *crate::IV;
             crate::platform::Platform::NEON.compress_in_place(&mut root_cv, &block, crate::BLOCK_LEN as u8, 0, crate::PARENT | crate::ROOT);
-            assert_eq!(crate::hasher::le_bytes(&root_cv), *crate::Hash::from_hex(want_hex).unwrap().as_bytes(), "chunks={chunks} digest");
+            assert_eq!(crate::hasher::le_bytes(&root_cv), crate::test_support::from_hex(want_hex), "chunks={chunks} digest");
         }
     }
 }
@@ -1557,7 +1557,7 @@ mod test {
             }),
             16
         );
-        let want_painted_64 = *crate::Hash::from_hex("4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98").unwrap().as_bytes();
+        let want_painted_64 = crate::test_support::from_hex("4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98");
         assert_eq!(out_18[0], want_painted_64);
         assert_eq!(
             run_with_dormant_za([0; 6], true, &mut || unsafe {
@@ -1613,7 +1613,7 @@ mod test {
                 }),
                 16
             );
-            let want_len = *crate::Hash::from_hex(want_hex).unwrap().as_bytes();
+            let want_len = crate::test_support::from_hex(want_hex);
             assert_eq!(out_18[0], want_len);
             // Also verify 16-byte truncated output mode (`0x100` flag bit) on packed64.
             if len == 64 {

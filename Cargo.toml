@@ -54,5 +54,8 @@ debug = false
 debug-assertions = true
 overflow-checks = true
 
+[profile.release]
+panic = "abort"
+
 [lints]
 workspace = true

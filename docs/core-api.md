@@ -2,7 +2,11 @@
 
 *An overview. The full rustdoc of the latest release is at <https://servil-software-factory.github.io/BLAKE3/>; signatures below reflect the code at this commit.*
 
-`blake3-servil-core` is a fast, single-threaded, strictly `#![no_std]` BLAKE3 library (zero `std`, zero `alloc`, zero Cargo features) supporting Tier 1 native-tuned targets (64-bit little-endian Arm on Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`; x86-64 on Linux GNU/musl and bare-metal `x86_64-unknown-none`, requiring SSSE3 + SSE4.1 at run time) and Tier 2 formally proved targets (Windows x86-64/Arm64, macOS Intel x86-64, FreeBSD/OpenBSD/NetBSD x86-64/AArch64, 64-bit RISC-V RVV/Zvkb, and Arm Cortex-M33/M52/M55/M85). Every call runs on the calling thread, spawns zero background threads, allocates zero bytes from a Rust allocator, and produces the same digests as official BLAKE3. Every assembly kernel is formally proved against the BLAKE3 specification for the contracts and parameter shapes listed by its Z3 proof harness (including bounded step/group matrices for the multi-step chain and counter-range kernels); the surrounding Rust is tested.
+`blake3-servil-core` is a fast, single-threaded, strictly `#![no_std]` BLAKE3 library (zero `std`, zero `alloc`, zero Cargo features) supporting Tier 1 native-tuned targets (64-bit little-endian Arm on Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`; x86-64 on Linux GNU/musl, Windows `msvc`/`gnu`, and bare-metal `x86_64-unknown-none`, requiring SSSE3 + SSE4.1 at run time) and Tier 2 formally proved targets (Windows Arm64, macOS Intel x86-64, FreeBSD/OpenBSD/NetBSD x86-64/AArch64, 64-bit RISC-V RVV/Zvkb, and Arm Cortex-M33/M52/M55/M85). Every call runs on the calling thread, spawns zero background threads, allocates zero bytes from a Rust allocator, and produces the same digests as official BLAKE3. Every assembly kernel is formally proved against the BLAKE3 specification for the contracts and parameter shapes listed by its Z3 proof harness (including bounded step/group matrices for the multi-step chain and counter-range kernels); the surrounding Rust is checked by Lean 4 API proofs and causal tests.
+
+## Crash-only contract
+
+`blake3-servil-core` is crash-only: it compiles out of the box under both `panic = "abort"` and Cargo's default `panic = "unwind"` (no downstream `Cargo.toml` changes required), carries zero unwind-cleanup logic, does not support `catch_unwind` recovery, and wraps post-preflight mutating paths with a fail-stop abort guard so any panic after mutation begins terminates the process immediately regardless of panic strategy. See the crate root documentation for rationale and alternative BLAKE3 implementations.
 
 ## Using the API
 
@@ -39,30 +43,9 @@ const fn as_bytes(&self) -> &[u8; 32]
 const fn from_bytes(bytes: [u8; 32]) -> Self
 const fn as_slice(&self) -> &[u8]
 fn from_slice(bytes: &[u8]) -> Result<Self, TryFromSliceError>
-fn to_hex(&self) -> HexHash
-fn from_hex(hex: impl AsRef<[u8]>) -> Result<Self, HexError>
 ```
 
-Implements: `Clone`, `Copy`, `Debug`, `Display`, `Eq`, `From`, `FromStr`, `Hash`, `PartialEq`.
-
-
-### `struct HexHash`
-
-The 64 lowercase hexadecimal characters of a `Hash`, held inline with no heap allocation.
-
-```rust
-fn as_str(&self) -> &str
-fn as_bytes(&self) -> &[u8; 64]
-```
-
-Implements: `AsRef`, `Borrow`, `Clone`, `Copy`, `Debug`, `Deref`, `Display`, `Eq`, `Hash`, `Ord`, `PartialEq`, `PartialOrd`.
-
-
-### `struct HexError`
-
-The error type for `Hash::from_hex`.
-
-Implements: `Clone`, `Debug`, `Display`, `Error`.
+Implements: `Clone`, `Copy`, `Debug`, `Eq`, `From`, `Hash`, `PartialEq`.
 
 
 ### `struct ContextKey`

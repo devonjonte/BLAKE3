@@ -50,7 +50,6 @@ class IncRuntime where
   stage_as_bytes : incremental.stage.Stage → Result (Slice U8)
   kernels_on : domain.Domain → hasher.ChunkState → platform.Platform → Option incremental.Pool →
     Result (hasher.Kernels incremental.HasherHooks)
-  assert_not_poisoned : incremental.Hasher → Result Unit
   gather_part : incremental.Hasher → Slice U8 → Option incremental.Pool → Bool →
     Result (Slice U8 × incremental.Hasher)
   core_update_pooled : incremental.HasherCore → Slice U8 → Option incremental.Pool →
@@ -161,7 +160,6 @@ def incremental.HasherHooks.Insts.Blake3_servil_coreHasherHooks.subtree_cv
     Result (Option (Std.Array U8 32#usize)) := ok none
 
 def incremental.kernels_on [rt : IncRuntime] := rt.kernels_on
-def incremental.Hasher.assert_not_poisoned [rt : IncRuntime] := rt.assert_not_poisoned
 def incremental.Hasher.gather_part [rt : IncRuntime] := rt.gather_part
 def incremental.HasherCore.update_pooled [rt : IncRuntime] := rt.core_update_pooled
 def incremental.HasherCore.kernels [rt : IncRuntime] := rt.core_kernels

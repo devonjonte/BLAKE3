@@ -5,6 +5,17 @@ use blake3_servil_core::{
     throughput::{TreeHasher, context_key},
 };
 
+fn from_hex(hex: &str) -> [u8; 32] {
+    let b = hex.as_bytes();
+    assert_eq!(b.len(), 64);
+    let nib = |c: u8| match c {
+        b'0'..=b'9' => c - b'0',
+        b'a'..=b'f' => c - b'a' + 10,
+        _ => panic!("invalid hex byte"),
+    };
+    core::array::from_fn(|i| (nib(b[2 * i]) << 4) | nib(b[2 * i + 1]))
+}
+
 fn main() {
     // The two endpoints in test_vectors/test_vectors.json, first 32 bytes.
     const KEY: &[u8; 32] = b"whats the Elvish word for friend";
@@ -17,7 +28,7 @@ fn main() {
     const FULL_DERIVED: &str = "7356cd7720d5b66b6d0697eb3177d9f8d73a4a5c5e968896eb6a689684302706";
 
     blake3_servil_core::initialize();
-    assert_eq!(hash(&[]).to_hex().as_str(), EMPTY);
+    assert_eq!(hash(&[]).as_bytes(), &from_hex(EMPTY));
     blake3_servil_core::initialize(); // the already initialized path
     let input: [u8; 1024] = core::array::from_fn(|i| (i % 251) as u8);
     let prepared = context_key(CONTEXT);
@@ -26,11 +37,11 @@ fn main() {
     for (n, plain, keyed, derived) in [(0, EMPTY, EMPTY_KEYED, EMPTY_DERIVED), (1024, FULL, FULL_KEYED, FULL_DERIVED)] {
         let msg = &input[..n];
         let answer = hash(msg);
-        assert_eq!(answer.to_hex().as_str(), plain);
+        assert_eq!(answer.as_bytes(), &from_hex(plain));
         assert_eq!(hash_with(Mode::Plain, msg).as_bytes(), answer.as_bytes());
-        assert_eq!(hash_with(Mode::Keyed(KEY), msg).to_hex().as_str(), keyed);
-        assert_eq!(hash_with(Mode::DeriveKey(CONTEXT), msg).to_hex().as_str(), derived);
-        assert_eq!(hash_with(Mode::DeriveKeyWith(&prepared), msg).to_hex().as_str(), derived);
+        assert_eq!(hash_with(Mode::Keyed(KEY), msg).as_bytes(), &from_hex(keyed));
+        assert_eq!(hash_with(Mode::DeriveKey(CONTEXT), msg).as_bytes(), &from_hex(derived));
+        assert_eq!(hash_with(Mode::DeriveKeyWith(&prepared), msg).as_bytes(), &from_hex(derived));
         assert_eq!(tree.hash(msg).as_bytes(), answer.as_bytes());
         assert_eq!(pinned.hash(msg).as_bytes(), answer.as_bytes());
         println!("{n} bytes: {plain}");

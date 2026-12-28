@@ -1,7 +1,7 @@
 import Contract
 
 /-! Proofs for constant-time slice comparison (`ct::eq_slice_32`), value views
-    (`ContextKey`, `Hash::as_slice`, `HexHash::as_bytes`), and C ABI descriptor
+    (`ContextKey`, `Hash::as_slice`), and C ABI descriptor
     zero-padding (`output_common::Input::new`). -/
 open Aeneas Aeneas.Std Result extra_api
 namespace ExtraVerify
@@ -53,11 +53,6 @@ theorem context_key_roundtrip [ExtraRuntime] (bs : CvBytes) :
 theorem hash_as_slice_exact [ExtraRuntime] (h : Hash) :
     ∃ s : Slice U8, Hash.as_slice h = ok s ∧ s.val = h.val :=
   ⟨h.to_slice, rfl, by simp [Std.Array.to_slice]⟩
-
-/-- **Theorem (`ExtraVerify.hex_hash_as_bytes_exact`):** `HexHash::as_bytes`
-    returns the exact 64-byte inline ASCII buffer of `h`. -/
-theorem hex_hash_as_bytes_exact [ExtraRuntime] (h : HexHash) :
-    HexHash.as_bytes h = ok h := rfl
 
 /-- **Theorem (`ExtraVerify.input_new_zero_pad`):** `output_common::Input::new`
     preserves all four fields verbatim and initializes all 6 trailing C ABI

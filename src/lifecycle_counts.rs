@@ -123,7 +123,7 @@ fn streaming_hasher_work_counts_match_arithmetic() {
     }
     assert_eq!(count(Counted::Row), 0);
     assert_eq!(count(Counted::Flat), 0);
-    assert_eq!(small.finalize(), *crate::Hash::from_hex("1afc301ddc8b0516291d824e71c6a061b92de8ac5c75fb144dbe3f2ede46fff2").unwrap().as_bytes());
+    assert_eq!(small.finalize(), crate::test_support::from_hex("1afc301ddc8b0516291d824e71c6a061b92de8ac5c75fb144dbe3f2ede46fff2"));
 
     // 2. Subsequent 3 * 16 KiB + 100 B update after an initial 16 KiB group.
     let head: Vec<u8> = (0..STAGE_LEN).map(|i| (i * 11) as u8).collect();

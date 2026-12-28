@@ -351,10 +351,14 @@ impl<'a> Batch<'a> {
     /// `message_len` bytes so padding bytes can never be left nonzero.
     ///
     /// Panics if `message_len` overflows a whole-block slot length or `blocks`
-    /// does not hold a whole number of slots.
+    /// does not hold a whole number of slots (validated before mutating
+    /// `blocks`). Any panic once `blocks` begins being mutated — including a
+    /// panic inside `write_message` or its destructor — terminates the process
+    /// immediately via `fail_stop` even under `panic = "unwind"`.
     #[inline]
     pub fn from_blocks_with(blocks: &'a mut [Block], message_len: usize, mut write_message: impl FnMut(usize, &mut [u8])) -> Self {
         let slot = batch_slot_bytes(blocks.len(), message_len);
+        let guard = crate::self_test::Failed;
         for (i, slot_bytes) in Block::bytes_mut(blocks).chunks_exact_mut(slot).enumerate() {
             let (msg, pad) = slot_bytes.split_at_mut(message_len);
             if message_len > 0 {
@@ -362,6 +366,8 @@ impl<'a> Batch<'a> {
             }
             write_message(i, msg);
         }
+        drop(write_message);
+        core::mem::forget(guard);
         Batch { blocks, message_len }
     }
 
@@ -748,6 +754,69 @@ mod test {
             let mb = batch.message_blocks(i);
             assert_eq!(mb.len(), 100);
             assert_eq!(crate::throughput::hash_blocks(Mode::Plain, mb), crate::convenience::hash(&[(i + 1) as u8; 100]));
+        }
+    }
+
+    #[test]
+    fn from_blocks_with_panic_aborts_fail_stop() {
+        struct PanicOnDrop;
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("writer destructor boom");
+            }
+        }
+
+        const CHILD_ENV: &str = "BLAKE3_FROM_BLOCKS_WITH_ABORT_CASE";
+        if let Ok(case) = std::env::var(CHILD_ENV) {
+            crate::initialize();
+            let mut storage = [Block([0xAAu8; 64]); 2];
+            let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| match case.as_str() {
+                "mid_batch" => {
+                    let _ = Batch::from_blocks_with(&mut storage, 4, |i, dst| {
+                        if i == 0 {
+                            dst.fill(1);
+                        } else {
+                            panic!("writer mid-batch boom");
+                        }
+                    });
+                }
+                "writer_drop" => {
+                    let sentinel = PanicOnDrop;
+                    let _ = Batch::from_blocks_with(&mut storage, 4, move |_, dst| {
+                        let _keep = &sentinel;
+                        dst.fill(1);
+                    });
+                }
+                other => panic!("unexpected child case: {other}"),
+            }));
+            std::process::exit(0);
+        }
+
+        // Preflight length mismatch panics cleanly before mutating `blocks`.
+        let mut storage = [Block([0xAAu8; 64]); 3];
+        let bad = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            let _ = Batch::from_blocks_with(&mut storage, 100, |_, dst| dst.fill(1));
+        }));
+        assert!(bad.is_err(), "misaligned slot count must fail preflight");
+        assert!(storage.iter().all(|b| b.0 == [0xAAu8; 64]), "preflight failure must not mutate blocks");
+
+        let exe = std::env::current_exe().expect("test executable path");
+        for case in ["mid_batch", "writer_drop"] {
+            let output = std::process::Command::new(&exe)
+                .arg("--exact")
+                .arg("block::test::from_blocks_with_panic_aborts_fail_stop")
+                .arg("--nocapture")
+                .env(CHILD_ENV, case)
+                .output()
+                .expect("spawn crash-only child");
+            assert!(!output.status.success(), "{case}: child exited cleanly instead of aborting via fail_stop");
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{case}: expected SIGABRT from fail_stop, got {:?}", output.status);
+            }
+            #[cfg(not(unix))]
+            assert_ne!(output.status.code(), Some(0), "{case}: catch_unwind must not survive fail_stop");
         }
     }
 }

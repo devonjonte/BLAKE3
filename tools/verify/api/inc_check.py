@@ -1,5 +1,5 @@
 """Extract unmodified blake3-servil-core public Hasher / HasherCore lifecycle
-functions with Charon and Aeneas, prove all 27 Lean 4.36.0 claims against
+functions with Charon and Aeneas, prove all 26 Lean 4.36.0 claims against
 C2SP Blake3.lean, and replay the exported proof certificate with leanchecker
 in both Cargo dev and release profiles.
 
@@ -53,7 +53,6 @@ OPAQUE = (
     'crate::incremental::HasherKernels',
     'crate::incremental::HasherHooks',
     'crate::incremental::Pool',
-    'crate::incremental::_::assert_not_poisoned',
     'crate::incremental::_::check_room',
     'crate::incremental::_::gather_part',
     'crate::incremental::_::update_groups_guarded',
@@ -118,15 +117,12 @@ CLAIMS = (
     'IncVerify.take_held_short_stage_refused',
     'IncVerify.hasher_core_reset_exact',
     'IncVerify.hasher_reset_exact',
-    'IncVerify.hasher_reset_recovers_poison',
     'IncVerify.root_output_empty_stage_c2sp',
     'IncVerify.root_output_partial_chunk_c2sp',
     'IncVerify.root_output_unaligned_counter_c2sp',
     'IncVerify.root_output_tail_apart_zero_c2sp',
     'IncVerify.root_output_tail_apart_above_c2sp',
-    'IncVerify.finalize_poisoned_refused',
     'IncVerify.finalize_c2sp',
-    'IncVerify.finalize_xof_poisoned_refused',
     'IncVerify.finalize_xof_c2sp',
     'IncVerify.update_c2sp',
     'IncVerify.update_split_c2sp',

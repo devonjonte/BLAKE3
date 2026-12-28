@@ -256,15 +256,35 @@ fn long_histories_preserve_every_message() {
     g.check(0x330cfab8e193cdf6);
 }
 #[test]
-fn a_repeated_finish_is_refused_before_any_message_changes() {
-    initialize();
-    let mut g = golden::Golden::new("lifecycle_repeated_finish");
-    let mut w = Walk::new(5, false, &mut g);
-    w.step(Turn, 0, b"message");
-    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| finalize_each(&mut w.h, &[1, 0, 1], &mut [[0; 32]; 3]))).is_err());
-    w.check();
-    w.step(Finish, 0, &[]);
-    g.check(0x89dd1a00b9f372cd);
+fn a_repeated_finish_aborts_fail_stop() {
+    const CHILD_ENV: &str = "BLAKE3_LIFECYCLE_REPEATED_FINISH_ABORT";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        initialize();
+        let mut g = golden::Golden::new("lifecycle_repeated_finish");
+        let mut w = Walk::new(5, false, &mut g);
+        w.step(Turn, 0, b"message");
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            finalize_each(&mut w.h, &[1, 0, 1], &mut [[0; 32]; 3]);
+        }));
+        std::process::exit(0);
+    }
+
+    let exe = std::env::current_exe().expect("test executable path");
+    let output = std::process::Command::new(&exe)
+        .arg("--exact")
+        .arg("a_repeated_finish_aborts_fail_stop")
+        .arg("--nocapture")
+        .env(CHILD_ENV, "1")
+        .output()
+        .expect("spawn crash-only child");
+    assert!(!output.status.success(), "repeated finish exited cleanly instead of aborting via fail_stop");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(output.status.signal(), Some(libc::SIGABRT), "expected SIGABRT from fail_stop, got {:?}", output.status);
+    }
+    #[cfg(not(unix))]
+    assert_ne!(output.status.code(), Some(0), "catch_unwind must not survive fail_stop");
 }
 #[test]
 fn a_plain_neighbor_hashes_its_own_bytes() {

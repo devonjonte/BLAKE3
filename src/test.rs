@@ -1090,92 +1090,6 @@ fn test_reset() {
 }
 
 #[test]
-fn test_hex_encoding_decoding() {
-    let digest_str = "04e0bb39f30b1a3feb89f536c93be15055482df748674b00d26e5a75777702e9";
-    let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
-    hasher.update(b"foo");
-    let digest = hasher.finalize();
-    assert_eq!(digest.to_hex().as_str(), digest_str);
-    assert_eq!(digest.to_string(), digest_str);
-
-    // Test round trip
-    let digest = crate::Hash::from_hex(digest_str).unwrap();
-    assert_eq!(digest.to_hex().as_str(), digest_str);
-
-    // Test uppercase
-    let digest = crate::Hash::from_hex(digest_str.to_uppercase()).unwrap();
-    assert_eq!(digest.to_hex().as_str(), digest_str);
-
-    // Test string parsing via FromStr
-    let digest: crate::Hash = digest_str.parse().unwrap();
-    assert_eq!(digest.to_hex().as_str(), digest_str);
-
-    // Test errors
-    let bad_len = "04e0bb39f30b1";
-    let _result = crate::Hash::from_hex(bad_len).unwrap_err();
-    assert_eq!(_result.to_string(), "expected 64 hex bytes, received 13");
-
-    let bad_char = "Z4e0bb39f30b1a3feb89f536c93be15055482df748674b00d26e5a75777702e9";
-    let _result = crate::Hash::from_hex(bad_char).unwrap_err();
-    assert_eq!(_result.to_string(), "invalid hex character: 'Z'");
-
-    let _result = crate::Hash::from_hex([128; 64]).unwrap_err();
-    assert_eq!(_result.to_string(), "invalid hex character: 0x80");
-}
-
-/// to_hex and from_hex compute each character by arithmetic (no table
-/// indexed by the hash, no branch on it: BLAKE3 #370), so they are held
-/// to the table and the match they replace, over every byte value: each
-/// byte in each position of the hash encodes as the table says and
-/// decodes back; each character, in either position of a pair, decodes
-/// as the match says or is refused, and the error names the first
-/// refused character.
-#[test]
-fn test_hex_matches_the_table_for_every_byte() {
-    let table = b"0123456789abcdef";
-    let value = |c: u8| match c {
-        b'A'..=b'F' => Some(c - b'A' + 10),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        b'0'..=b'9' => Some(c - b'0'),
-        _ => None,
-    };
-    for b in 0..=255u8 {
-        for position in [0, 1, 17, 31] {
-            let mut bytes = [0x5au8; 32];
-            bytes[position] = b;
-            let hex = crate::Hash::from_bytes(bytes).to_hex();
-            let want: std::vec::Vec<u8> = bytes.iter().flat_map(|&x| [table[(x >> 4) as usize], table[(x & 0xf) as usize]]).collect();
-            assert_eq!(hex.as_bytes(), &want[..], "byte {b:#04x} at {position}");
-            assert_eq!(*crate::Hash::from_hex(hex.as_bytes()).unwrap().as_bytes(), bytes, "byte {b:#04x} at {position}, back");
-        }
-    }
-    for c in 0..=255u8 {
-        for at in [0usize, 1, 34, 63] {
-            let mut text = [b'7'; 64];
-            text[at] = c;
-            let got = crate::Hash::from_hex(text);
-            match value(c) {
-                Some(v) => {
-                    let mut want = [0x77u8; 32];
-                    want[at / 2] = if at % 2 == 0 { v << 4 | 7 } else { 7 << 4 | v };
-                    assert_eq!(*got.expect("a hex character").as_bytes(), want, "character {c:#04x} at {at}");
-                }
-                None => {
-                    let message = std::format!("{}", got.expect_err("no hex character"));
-                    let named = if c < 128 { std::format!("{:?}", c as char) } else { std::format!("0x{c:x}") };
-                    assert_eq!(message, std::format!("invalid hex character: {named}"), "character {c:#04x} at {at}");
-                }
-            }
-        }
-    }
-    // Two refused characters: the error names the first.
-    let mut text = [b'0'; 64];
-    text[40] = b'g';
-    text[9] = b'-';
-    assert_eq!(std::format!("{}", crate::Hash::from_hex(text).unwrap_err()), "invalid hex character: '-'");
-}
-
-#[test]
 fn test_hash_conversions() {
     let bytes1 = [42; 32];
     let hash1: crate::Hash = bytes1.into();
@@ -1187,10 +1101,6 @@ fn test_hash_conversions() {
 
     let hash2 = crate::Hash::from_bytes(bytes1);
     assert_eq!(hash1, hash2);
-
-    let hex = hash1.to_hex();
-    let hash3 = crate::Hash::from_hex(hex.as_bytes()).unwrap();
-    assert_eq!(hash1, hash3);
 
     let slice1: &[u8] = bytes1.as_slice();
     let hash4 = crate::Hash::from_slice(slice1).expect("correct length");
@@ -1722,7 +1632,7 @@ fn test_hasher_gathers() {
 
 /// Hash's comparisons (constant time) and formats: equal and unequal
 /// against a Hash, a 32-byte array, and a slice, and a slice of another
-/// length; Display as the hex digest, Debug as Hash("hex").
+/// length; Debug formats as Hash("hex").
 #[test]
 fn test_hash_comparisons_and_formats() {
     let a = crate::convenience::hash(b"a");
@@ -1730,12 +1640,7 @@ fn test_hash_comparisons_and_formats() {
     assert!(a == a && a != b);
     assert!(a == *a.as_bytes() && a != *b.as_bytes());
     assert!(a == a.as_bytes()[..] && a != b.as_bytes()[..] && a != a.as_bytes()[..31]);
-    let hex = a.to_hex();
-    assert_eq!(hex.as_str(), "17762fddd969a453925d65717ac3eea21320b66b54342fde15128d6caf21215f");
-    {
-        assert_eq!(std::format!("{a}"), hex.as_str());
-        assert_eq!(std::format!("{a:?}"), std::format!("Hash({:?})", hex.as_str()));
-    }
+    assert_eq!(std::format!("{a:?}"), "Hash(\"17762fddd969a453925d65717ac3eea21320b66b54342fde15128d6caf21215f\")");
 }
 
 /// Every byte of a Hash counts in each of its comparisons: two that differ
@@ -1828,56 +1733,6 @@ fn test_stack_vec_holds_its_elements_and_refuses_one_too_many() {
         kept.extend([5, 6]);
         assert_eq!(*kept, [1, 5, 6]);
     }
-}
-
-/// A HexHash keeps the contracts of the str it lends (Borrow<str> asks for
-/// the str's own hash, equality and order): a map keyed by HexHash finds
-/// a key by its &str, and Display honors width and precision as a str's
-/// does. (BLAKE3 PR #484: a hash derived over the byte array missed the
-/// lookup, and a Display that wrote the 64 characters ignored `{:.8}`.)
-#[test]
-fn test_hex_hash_keeps_the_contracts_of_its_str() {
-    use std::hash::BuildHasher;
-    let a = crate::Hash::from_bytes([0xab; 32]).to_hex();
-    let b = crate::Hash::from_bytes(core::array::from_fn(|i| i as u8)).to_hex();
-    let state = std::collections::hash_map::RandomState::new();
-    assert_eq!(state.hash_one(a), state.hash_one(a.as_str()));
-    assert_eq!(state.hash_one(b), state.hash_one(b.as_str()));
-    let mut map = std::collections::HashMap::new();
-    map.insert(a, 1);
-    map.insert(b, 2);
-    assert_eq!((map.get(a.as_str()), map.get(b.as_str()), map.get("another key")), (Some(&1), Some(&2), None));
-    let mut tree = std::collections::BTreeMap::new();
-    tree.insert(a, 1);
-    tree.insert(b, 2);
-    assert_eq!((tree.get(a.as_str()), tree.get(b.as_str()), tree.get("another key")), (Some(&1), Some(&2), None));
-    assert_eq!((a.cmp(&b), b.cmp(&a), a.cmp(&a)), (a.as_str().cmp(b.as_str()), b.as_str().cmp(a.as_str()), core::cmp::Ordering::Equal));
-    assert!(a == *a.as_str() && a == a.as_str() && a != *b.as_str() && a != b.as_str() && a == a && a != b);
-
-    assert_eq!(std::format!("{a}"), a.as_str());
-    assert_eq!(std::format!("{a:.8}"), "abababab");
-    assert_eq!(std::format!("{a:>70}"), std::format!("      {}", a.as_str()));
-    assert_eq!(std::format!("{a:-<12.4}"), "abab--------");
-    assert_eq!(std::format!("{a:?}"), std::format!("{:?}", a.as_str()));
-}
-
-/// Every view of a HexHash gives its 64 characters: the str and the bytes
-/// through AsRef, the str through Deref, and from_hex reads it back to the
-/// hash. (The review of BLAKE3 PR #484, and the Mac's mutants: views that
-/// gave an empty or another string passed every test.)
-#[test]
-fn test_every_view_of_a_hex_hash_is_its_characters() {
-    let hash = crate::Hash::from_bytes(core::array::from_fn(|i| (i * 7 + 3) as u8));
-    let hex = hash.to_hex();
-    let as_str: &str = hex.as_ref();
-    let as_bytes: &[u8] = hex.as_ref();
-    let deref: &str = &hex;
-    assert_eq!(hex.as_str().len(), 64);
-    assert_eq!(&hex.as_str()[..8], "030a1118");
-    assert_eq!((as_str, deref, as_bytes), (hex.as_str(), hex.as_str(), hex.as_str().as_bytes()));
-    assert_eq!(hex.len(), 64); // a str's method, reached through Deref
-    assert_eq!(crate::Hash::from_hex(hex).unwrap(), hash);
-    assert_eq!(crate::Hash::from_hex(hex.as_str()).unwrap(), hash);
 }
 
 /// A Hasher's Debug form names its flags and platform, and leaves out

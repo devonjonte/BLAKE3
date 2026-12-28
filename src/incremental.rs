@@ -39,81 +39,31 @@ impl HintCode {
     }
 }
 
-/// Decoded operational state of a [`Hasher`]. `Finishing` carries the prior
-/// [`HintCode`] so a refused `finalize_each` restores every caller length hint
-/// on unwind; `Poisoned` carries no hint.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PackedState {
-    Ready(HintCode),
-    Finishing(HintCode),
-    Poisoned,
-}
-
 /// Two-byte operational state and page-quantized length hint of a [`Hasher`],
 /// sitting inside `Hasher`'s existing trailing padding so `size_of::<Hasher>()`,
 /// its 3-field layout, and AArch64 RVO in `Hasher::new` stay unchanged.
-///
-/// Encoding:
-/// - `0x0000..=0x00fd`: `Ready(HintCode(low))`
-/// - `0x0100..=0x01fd`: `Finishing(HintCode(low))` (bit 8 = `FINISHING_BIT`)
-/// - `0x0200`: `Poisoned` (disjoint from `FINISHING_BIT`, so `clear_finishing`
-///   never un-poisons a poisoned hasher)
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-struct HasherState(u16);
+enum HasherState {
+    Ready(HintCode),
+    Finishing(HintCode),
+}
+
+const _: () = assert!(core::mem::size_of::<HasherState>() == 2);
 
 impl HasherState {
-    const READY_NONE: Self = Self::encode(PackedState::Ready(HintCode::NONE));
-    const FINISHING_BIT: u16 = 0x0100;
-    const POISONED: Self = Self::encode(PackedState::Poisoned);
-
-    #[inline(always)]
-    const fn encode(state: PackedState) -> Self {
-        match state {
-            PackedState::Ready(code) => Self(code.0 as u16),
-            PackedState::Finishing(code) => Self(Self::FINISHING_BIT | (code.0 as u16)),
-            PackedState::Poisoned => Self(0x0200),
-        }
-    }
-
-    #[inline(always)]
-    const fn decode(self) -> PackedState {
-        if self.0 == Self::POISONED.0 {
-            PackedState::Poisoned
-        } else if (self.0 & Self::FINISHING_BIT) != 0 {
-            PackedState::Finishing(HintCode(self.0 as u8))
-        } else {
-            PackedState::Ready(HintCode(self.0 as u8))
-        }
-    }
+    const READY_NONE: Self = Self::Ready(HintCode::NONE);
 
     #[inline(always)]
     fn from_hint(hint: Option<u64>) -> Self {
-        Self::encode(PackedState::Ready(HintCode::from_hint(hint)))
+        Self::Ready(HintCode::from_hint(hint))
     }
 
     #[inline(always)]
     const fn hint_buffer_cap(self) -> Option<usize> {
-        match self.decode() {
-            PackedState::Ready(code) => code.buffer_cap(),
-            PackedState::Finishing(_) | PackedState::Poisoned => None,
+        match self {
+            Self::Ready(code) => code.buffer_cap(),
+            Self::Finishing(_) => None,
         }
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn panic_poisoned() -> ! {
-    panic!("Hasher was poisoned by an earlier panicked update_with call");
-}
-
-struct PoisonOnUnwind<'a>(&'a mut HasherCore, &'a mut HasherState);
-
-impl Drop for PoisonOnUnwind<'_> {
-    #[cold]
-    fn drop(&mut self) {
-        *self.1 = HasherState::POISONED;
-        self.0.chunk_state.saturate_count();
     }
 }
 
@@ -130,19 +80,11 @@ impl Drop for PoisonOnUnwind<'_> {
 /// side by side); box it where that matters. It touches what it uses: a
 /// short message touches its first block.
 ///
-/// # After a panic
+/// # Crash-only contract
 ///
-/// Each call says what it refuses, and a callback used by a multithreaded
-/// update may panic too. If an internal pooled update unwinds after passing
-/// length preflight, this `Hasher` is poisoned:
-/// later hashing operations (`update`, `finalize`,
-/// `finalize_xof`, `update_each`, `finalize_each`) panic instead of silently
-/// hashing a truncated message, and `finalize_each` refuses rather than
-/// resetting it. `Clone` and `clone_from` propagate the poisoned state
-/// (`clone_from` from a healthy source replaces it); `Debug` still succeeds.
-/// Other panics (such as an out-of-range index mid-way through `update_each`)
-/// may leave some pieces incorporated and others not: replace such a hasher
-/// with a new one before its next message.
+/// `blake3-servil-core` is crash-only and does not support recovering a
+/// `Hasher` after a panic via `catch_unwind`. See the crate's
+/// [crash-only contract](crate#crash-only-contract-no-catch_unwind).
 ///
 /// # Examples
 ///
@@ -480,15 +422,6 @@ impl Hasher {
         self.state.hint_buffer_cap().map(|cap| cap as u64)
     }
 
-    /// Fail-stop if an earlier [`Hasher::update_with`] call unwound and left
-    /// this hasher's staged/core state incomplete (#465).
-    #[inline(always)]
-    fn assert_not_poisoned(&self) {
-        if self.state == HasherState::POISONED {
-            panic_poisoned();
-        }
-    }
-
     #[inline(always)]
     fn check_room(&self, incoming: usize) {
         let count = self.count();
@@ -500,7 +433,6 @@ impl Hasher {
     #[cold]
     #[inline(never)]
     fn panic_room(&self, count: u64, incoming: usize) -> ! {
-        self.assert_not_poisoned();
         panic!("BLAKE3 messages contain at most 2^64 - 1 bytes (have {count}, adding {incoming})");
     }
 
@@ -523,28 +455,35 @@ impl Hasher {
         self.core.chunk_state.platform()
     }
 
-    /// Mark this hasher as participating in an active `finalize_each` call
-    /// while preserving its `HintCode` for rollback; returns `true` if it was
-    /// already marked. Panics if the hasher was poisoned by a prior panicked
-    /// `update_with` call.
+    /// Mark this hasher as seen during `finalize_each` duplicate-index
+    /// preflight while preserving its `HintCode`; returns `true` if already marked.
     #[inline(always)]
     pub(crate) fn mark_finishing(&mut self) -> bool {
-        self.assert_not_poisoned();
-        let was_finishing = (self.state.0 & HasherState::FINISHING_BIT) != 0;
-        self.state.0 |= HasherState::FINISHING_BIT;
-        was_finishing
+        match self.state {
+            HasherState::Ready(code) => {
+                self.state = HasherState::Finishing(code);
+                false
+            }
+            HasherState::Finishing(_) => true,
+        }
     }
 
-    /// Clear a `finalize_each` mark on rollback, restoring the prior `HintCode`
-    /// (and leaving `Poisoned` untouched).
+    /// Clear a `finalize_each` preflight mark, restoring the prior `HintCode`.
     #[inline(always)]
     pub(crate) fn clear_finishing(&mut self) {
-        self.state.0 &= !HasherState::FINISHING_BIT;
+        if let HasherState::Finishing(code) = self.state {
+            self.state = HasherState::Ready(code);
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn set_platform_for_test(&mut self, platform: Platform) {
         self.core.chunk_state.set_platform(platform);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_chunk_counter_for_test(&mut self, counter: u64) {
+        self.core.chunk_state.set_chunk_counter(counter);
     }
 
     #[inline(always)]
@@ -665,27 +604,25 @@ impl Hasher {
             }
             self.flush_stage_guarded(pooled);
         }
-        self.assert_not_poisoned();
         &[]
     }
 
-    /// Forward whole-group flushes to [`HasherCore::update_groups`], poisoning
-    /// this hasher on unwind with zero work on normal return and without
-    /// adding unwind tables to `gather_part` (#465).
+    /// Forward whole-group flushes to [`HasherCore::update_groups`], aborting
+    /// via `fail_stop` on unwind so a panicking delegated callback cannot leave
+    /// a half-mutated `Hasher` behind.
     #[inline(never)]
     fn update_groups_guarded(&mut self, bytes: &[u8], pooled: Option<&Pool<'_>>) {
-        let guard = PoisonOnUnwind(&mut self.core, &mut self.state);
-        guard.0.update_groups(bytes, pooled);
+        let guard = crate::self_test::Failed;
+        self.core.update_groups(bytes, pooled);
         core::mem::forget(guard);
     }
 
     #[inline(never)]
     fn flush_stage_guarded(&mut self, pooled: Option<&Pool<'_>>) {
         let core = &mut self.core;
-        let state = &mut self.state;
         self.stage.take_with(|bytes| {
-            let guard = PoisonOnUnwind(core, state);
-            guard.0.update_groups(bytes, pooled);
+            let guard = crate::self_test::Failed;
+            core.update_groups(bytes, pooled);
             core::mem::forget(guard);
         });
     }
@@ -698,7 +635,7 @@ impl Hasher {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[inline(never)]
     fn consume_framed_prefix<'a>(&mut self, input: &'a [u8]) -> &'a [u8] {
-        self.assert_not_poisoned();
+        let guard = crate::self_test::Failed;
         let prefix_len = self.stage.len();
         let take = CHUNK_LEN - prefix_len;
         let mut first_chunk = [0u8; CHUNK_LEN];
@@ -735,6 +672,7 @@ impl Hasher {
                 self.core.cv_stack.push(right);
             }
             self.core.chunk_state.advance_chunks(n as u64);
+            core::mem::forget(guard);
             return tail;
         }
 
@@ -760,6 +698,7 @@ impl Hasher {
         self.core.cv_stack.push(cvs[0]);
         self.core.cv_stack.push(cvs[1]);
         self.core.chunk_state.advance_chunks(deg as u64);
+        core::mem::forget(guard);
         tail
     }
 
@@ -964,10 +903,9 @@ impl Hasher {
     /// only for this update, so it can use the caller's workers or scratch.
     /// Input that is not passed to it hashes on the calling thread.
     ///
-    /// If this call unwinds after passing length preflight (for example, a
-    /// panic in `halves` or rejection of returned chaining value positions),
-    /// this `Hasher` is poisoned: later hashing operations panic rather than
-    /// silently hashing truncated bytes ([after a panic](Hasher#after-a-panic)).
+    /// If the callback panics after passing length preflight (or returns a
+    /// wrong-position `Cv`), the crash-only guard aborts the process via
+    /// `fail_stop` rather than unwinding into a partially updated `Hasher`.
     pub(crate) fn update_with(&mut self, input: &[u8], min_len: usize, halves: &dyn Fn(&TreeHasher, u32, u64, &[u8]) -> [Cv; 2]) -> &mut Self {
         // Below `min_len`, `gather` can never hand a slice to `halves`; delegate
         // directly to `update` so serial fast paths (x86-64 `pad_first_block`,
@@ -992,7 +930,6 @@ impl Hasher {
     /// (~10 KiB).
     #[inline]
     pub fn finalize(&self) -> Hash {
-        self.assert_not_poisoned();
         // A message whole in the stage, the empty one too: the core holds
         // none of it.
         if self.core.count() == 0 {
@@ -1019,7 +956,6 @@ impl Hasher {
     /// any number of output bytes; the Hasher is left as it was, as with
     /// [`finalize`](Hasher::finalize).
     pub fn finalize_xof(&self) -> OutputReader {
-        self.assert_not_poisoned();
         OutputReader::new(self.root_output())
     }
 
@@ -1160,51 +1096,6 @@ mod test {
         });
     }
 
-    #[test]
-    #[should_panic(expected = "not the halves of level 4 index 0")]
-    fn pool_rejects_a_wrong_left_half_alone() {
-        update_with_one_wrong_half(0);
-    }
-
-    #[test]
-    #[should_panic(expected = "not the halves of level 4 index 0")]
-    fn pool_rejects_a_wrong_right_half_alone() {
-        update_with_one_wrong_half(1);
-    }
-
-    /// A panic of the caller's callback comes out of `update_with`, both
-    /// from a group the input holds whole and from one that a one-byte
-    /// update completes in the stage; and a hasher replaced after it (as
-    /// "After a panic" asks) hashes its next message. (A hook that caught
-    /// the panic and hashed the subtree itself passed every test, once the
-    /// turn's callback test went with `update_each_with`: BLAKE3 #476.)
-    #[test]
-    fn a_callbacks_panic_comes_out_of_update_with() {
-        crate::initialize();
-        let mut input = vec![0u8; 2 * STAGE_LEN];
-        crate::test::paint_test_input(&mut input);
-        let mut golden = crate::test::Golden::new("incremental_callback_panic");
-        let panics = |_: &TreeHasher, _: u32, _: u64, _: &[u8]| -> [Cv; 2] { panic!("this callback panics") };
-        for whole in [true, false] {
-            let mut hasher = Hasher::new(Mode::Plain, None);
-            let call = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-                if whole {
-                    hasher.update_with(&input, STAGE_LEN, &panics);
-                } else {
-                    hasher.update(&input[..STAGE_LEN + 1]);
-                    hasher.update(&input[STAGE_LEN + 1..2 * STAGE_LEN - 1]);
-                    hasher.update_with(&input[2 * STAGE_LEN - 1..], STAGE_LEN, &panics);
-                }
-            }));
-            let message = call.expect_err("the callback's panic did not come out");
-            assert_eq!(message.downcast_ref::<&str>(), Some(&"this callback panics"), "whole: {whole}");
-            let mut hasher = Hasher::new(Mode::Plain, None);
-            hasher.update_with(&input, STAGE_LEN, &|tree, level, index, bytes| tree.subtree_halves(level, index, bytes));
-            golden.add(hasher.finalize().as_bytes());
-        }
-        golden.check(0xbefca33ec3c3123d);
-    }
-
     /// Groups shorter than the pool's threshold go to the core as the
     /// serial update sends them: the callback is not asked, and their
     /// whole subtrees take the serial update's paths. Counted, since the
@@ -1221,7 +1112,7 @@ mod test {
     /// the threshold the callback is asked
     /// (`pool_halves_use_the_subtrees_nonzero_place`), and above it too.
     #[test]
-    fn update_with_below_min_len_takes_serial_fast_paths_and_keeps_poison_fail_stop() {
+    fn update_with_below_min_len_takes_serial_fast_paths() {
         crate::initialize();
         let input = painted();
         let panic_halves = |_: &TreeHasher, _: u32, _: u64, _: &[u8]| -> [Cv; 2] { panic!("halves must not run below min_len") };
@@ -1252,16 +1143,6 @@ mod test {
             h.update_with(&input[..len], 512 * 1024, &panic_halves);
             assert_eq!(h.finalize(), crate::convenience::hash(&input[..len]), "len={len}");
         }
-        // A poisoned hasher must still panic fail-stop even on short update_with (< min_len).
-        let mut poisoned = Hasher::new(Mode::Plain, None);
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            poisoned.update_with(&input[..STAGE_LEN], STAGE_LEN, &panic_halves);
-        }));
-        assert!(res.is_err());
-        let after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            poisoned.update_with(&input[..BLOCK_LEN], 512 * 1024, &panic_halves);
-        }));
-        assert!(after.is_err(), "poisoned hasher must remain fail-stop on short update_with");
     }
 
     #[test]
@@ -1895,24 +1776,35 @@ mod test {
 
     /// Panicking inside `Hasher::update_with`'s callback (whether flushing
     /// staged bytes or hashing direct whole groups) or returning wrong-place
-    /// `Cv`s poisons the `Hasher` so every subsequent hashing operation fails
-    /// stop with `"Hasher was poisoned"` instead of silently hashing truncated
-    /// bytes (#465). Over-length preflight refusal does not poison, `Clone`
-    /// propagates poison, `clone_from` from a healthy source replaces it,
-    /// `update_reader` refuses before invoking `Read::read`, and sibling
-    /// hashers in `finalize_each` stay untouched while the poisoned entry
-    /// stays poisoned.
+    /// `Cv`s aborts the process via crash-only `fail_stop` — even if wrapped in
+    /// `catch_unwind` — rather than leaving a partially updated `Hasher` behind.
+    /// Over-length preflight refusal still panics before mutating state.
     #[test]
-    fn update_with_callback_panic_poisons_hasher_fail_stop() {
-        use core::panic::AssertUnwindSafe;
-
-        fn panic_message(res: std::thread::Result<()>) -> String {
-            let payload = res.expect_err("expected panic");
-            payload.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default()
-        }
-        fn assert_poison_panic(label: &str, f: impl FnOnce()) {
-            let msg = panic_message(std::panic::catch_unwind(AssertUnwindSafe(f)));
-            assert!(msg.contains("Hasher was poisoned"), "{label}: expected poison panic, got {msg:?}");
+    fn update_with_callback_panic_aborts_fail_stop() {
+        const CHILD_ENV: &str = "BLAKE3_UPDATE_WITH_ABORT_CASE";
+        if let Ok(case) = std::env::var(CHILD_ENV) {
+            crate::initialize();
+            let data = painted();
+            let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| match case.as_str() {
+                "staged" => {
+                    let mut h = Hasher::new(Mode::Plain, None);
+                    h.update(&data[..8_192]);
+                    h.update_with(&data[8_192..3 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("callback boom"));
+                }
+                "direct" => {
+                    let mut h = Hasher::new(Mode::Plain, None);
+                    h.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("direct boom"));
+                }
+                "wrong_cv" => {
+                    let mut h = Hasher::new(Mode::Plain, None);
+                    h.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| [Cv::at(0, 0, [0; 32]), Cv::at(0, 1, [0; 32])]);
+                }
+                "wrong_left_half" => update_with_one_wrong_half(0),
+                "wrong_right_half" => update_with_one_wrong_half(1),
+                other => panic!("unexpected child case: {other}"),
+            }));
+            // Must never be reached: `Failed::drop` calls `fail_stop()`.
+            std::process::exit(0);
         }
 
         crate::initialize();
@@ -1924,101 +1816,35 @@ mod test {
         ok.update_with(&data[8_192..3 * STAGE_LEN], STAGE_LEN, &|tree, level, index, bytes| tree.subtree_halves(level, index, bytes));
         assert_eq!(ok.finalize(), crate::convenience::hash(&data[..3 * STAGE_LEN]));
 
-        // Over-length preflight refusal in `update_with` does not poison a healthy `Hasher`.
+        // Over-length preflight refuses before entering guarded mutation.
         let mut near_limit = Hasher::new(Mode::Plain, None);
         near_limit.core.chunk_state.set_chunk_counter((1u64 << 54) - 1);
         near_limit.update(&[0u8; CHUNK_LEN - 2]);
-        let over_msg = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let over = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             near_limit.update_with(&[0u8; 2], STAGE_LEN, &|t, l, i, b| t.subtree_halves(l, i, b));
-        })));
-        assert!(over_msg.contains("2^64 - 1"), "expected length refusal, got {over_msg:?}");
-        near_limit.update(&[]);
-        near_limit.update(&[0u8; 1]);
-        assert_eq!(near_limit.count(), u64::MAX);
+        }));
+        assert!(over.is_err(), "expected 2^64 - 1 length refusal");
 
-        // 1. Poisoned via callback panic while flushing staged prefix bytes.
-        let mut h = Hasher::new(Mode::Plain, None);
-        h.update(&data[..8_192]);
-        let boom = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
-            h.update_with(&data[8_192..3 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("callback boom"));
-        })));
-        assert!(boom.contains("callback boom"), "expected callback panic, got {boom:?}");
-
-        // Every direct consumer and cloned consumer must fail-stop with the poison panic.
-        let cloned = h.clone();
-        assert_poison_panic("cloned finalize", || {
-            let _ = cloned.finalize();
-        });
-        let mut target = Hasher::new(Mode::Plain, None);
-        target.clone_from(&h);
-        assert_poison_panic("clone_from poisoned", || {
-            let _ = target.finalize();
-        });
-        assert_poison_panic("finalize", || {
-            let _ = h.finalize();
-        });
-        assert_poison_panic("finalize_xof", || {
-            let _ = h.finalize_xof();
-        });
-        assert_poison_panic("empty update", || {
-            h.update(&[]);
-        });
-        assert_poison_panic("1-byte update", || {
-            h.update(b"x");
-        });
-        assert_poison_panic("short update", || {
-            h.update(b"short");
-        });
-        assert_poison_panic("subsequent update_with", || {
-            h.update_with(b"more", STAGE_LEN, &|t, l, i, b| t.subtree_halves(l, i, b));
-        });
-
-        // `update_each` and `finalize_each` must refuse the poisoned hasher while
-        // preserving outputs, keeping the poisoned hasher poisoned, and leaving
-        // unpoisoned sibling hashers unmarked and intact.
-        let mut good = Hasher::new(Mode::Plain, None);
-        good.update(b"still-good");
-        let mut pair = [good, h];
-        assert_poison_panic("update_each", || {
-            crate::each::update_each(&mut pair, &[(1, &[])]);
-        });
-        let mut out = [[0xAAu8; OUT_LEN]; 2];
-        assert_poison_panic("finalize_each", || {
-            crate::each::finalize_each(&mut pair, &[0, 1], &mut out);
-        });
-        assert_eq!(out, [[0xAAu8; OUT_LEN]; 2], "refused finalize_each must leave outputs untouched");
-        assert_poison_panic("rejected entry remains poisoned after finalize_each", || {
-            let _ = pair[1].finalize();
-        });
-        let mut one = [[0u8; OUT_LEN]; 1];
-        crate::each::finalize_each(&mut pair, &[0], &mut one);
-        assert_eq!(one[0], *crate::convenience::hash(b"still-good").as_bytes());
-
-        // `clone_from` from a healthy source replaces the poisoned state.
-        let mut fresh = Hasher::new(Mode::Plain, None);
-        fresh.update(b"healthy");
-        pair[1].clone_from(&fresh);
-        assert_eq!(pair[1].finalize(), crate::convenience::hash(b"healthy"));
-
-        // 2. Poisoned via callback panic on direct whole-group path (empty stage on entry).
-        let mut direct = Hasher::new(Mode::Plain, None);
-        let direct_boom = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
-            direct.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| panic!("direct boom"));
-        })));
-        assert!(direct_boom.contains("direct boom"), "expected direct callback panic, got {direct_boom:?}");
-        assert_poison_panic("direct-path finalize", || {
-            let _ = direct.finalize();
-        });
-
-        // 3. Poisoned via wrong-position `Cv` returned from callback.
-        let mut wrong_cv = Hasher::new(Mode::Plain, None);
-        let cv_err = panic_message(std::panic::catch_unwind(AssertUnwindSafe(|| {
-            wrong_cv.update_with(&data[..2 * STAGE_LEN], STAGE_LEN, &|_, _, _, _| [Cv::at(0, 0, [0; 32]), Cv::at(0, 1, [0; 32])]);
-        })));
-        assert!(!cv_err.contains("Hasher was poisoned"), "expected Cv position panic, got {cv_err:?}");
-        assert_poison_panic("wrong-cv finalize", || {
-            let _ = wrong_cv.finalize();
-        });
+        // Mid-mutation callback panics and wrong-position CVs must abort even
+        // when the caller wraps `update_with` in `catch_unwind`.
+        let exe = std::env::current_exe().expect("test executable path");
+        for case in ["staged", "direct", "wrong_cv", "wrong_left_half", "wrong_right_half"] {
+            let output = std::process::Command::new(&exe)
+                .arg("--exact")
+                .arg("incremental::test::update_with_callback_panic_aborts_fail_stop")
+                .arg("--nocapture")
+                .env(CHILD_ENV, case)
+                .output()
+                .expect("spawn crash-only child");
+            assert!(!output.status.success(), "{case}: child exited cleanly instead of aborting via fail_stop");
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{case}: expected SIGABRT from fail_stop, got {:?}", output.status);
+            }
+            #[cfg(not(unix))]
+            assert_ne!(output.status.code(), Some(0), "{case}: catch_unwind must not survive fail_stop");
+        }
     }
 
     #[test]

@@ -104,16 +104,15 @@ theorem new_with_domain_exact [rt : IncRuntime] (hc : IncContract rt)
              incremental.stage.Stage.new, hc.stage_new_exact, hst, bind_ok]
 
 /-- **Theorem (`IncVerify.new_with_domain_none_ready`):** `Hasher::new_with_domain`
-    with `length_hint = none` produces `READY_NONE` (`0#u16`) state and a fresh core. -/
+    with `length_hint = none` produces `Ready 0#u8` state and a fresh core. -/
 theorem new_with_domain_none_ready [rt : IncRuntime] (hc : IncContract rt)
     (d : domain.Domain) (plat : platform.Platform) :
     incremental.Hasher.new_with_domain d plat none =
-      ok ⟨⟨d, ⟨d.key, 0#u64, d.flags, plat, []⟩, ⟨[], []⟩⟩, ⟨[]⟩, 0#u16⟩ := by
-  have hst : incremental.HasherState.from_hint none = ok 0#u16 := by
+      ok ⟨⟨d, ⟨d.key, 0#u64, d.flags, plat, []⟩, ⟨[], []⟩⟩, ⟨[]⟩, .Ready 0#u8⟩ := by
+  have hst : incremental.HasherState.from_hint none = ok (.Ready 0#u8) := by
     simp only [incremental.HasherState.from_hint, incremental.HintCode.from_hint,
-               incremental.HasherState.encode, incremental.HintCode.NONE, Std.lift, bind_ok]
-    rfl
-  exact new_with_domain_exact hc d plat none 0#u16 hst
+               incremental.HintCode.NONE, bind_ok]
+  exact new_with_domain_exact hc d plat none (.Ready 0#u8) hst
 
 /-- **Theorem (`IncVerify.is_plain_exact`):** `Hasher::is_plain` returns `true`
     iff `core.domain.flags = 0#u8`. -/

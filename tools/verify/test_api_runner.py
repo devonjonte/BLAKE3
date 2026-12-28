@@ -677,47 +677,50 @@ class ApiRunnerTests(unittest.TestCase):
         if alt.exists() and alt.samefile(REPO):
             with self.assertRaises(SystemExit):
                 hex_check.ensure_disjoint_from_root(alt / "nested-out")
-        # Verify `bind_hex` keeps `dev` byte-for-byte unchanged, enforces exact-line
-        # imports, scopes both release `4#i32` casts strictly inside their target `def`
-        # blocks, and rejects adjacent-def or duplicated shifts.
+        # Verify `bind_hex` keeps both `dev` and `release` byte-for-byte unchanged,
+        # enforces exact-line imports, and `_apply_scoped_shift` rejects wrong-fn,
+        # duplicated, or adjacent-def shifts.
         sample_dev = (
             "public import Api.Types\n"
             "public import Api.FunsExternal\n"
             "namespace hex_api\n"
         )
         self.assertEqual(hex_check.bind_hex(sample_dev, "dev"), sample_dev)
-        sample_rel = (
+        self.assertEqual(hex_check.bind_hex(sample_dev, "release"), sample_dev)
+        sample_shift_fn = (
             sample_dev
-            + "\ndef Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call\n"
-            + "  (c : Hash.to_hex.closure) (tupled_args : Std.U8) : Result Std.U8 := do\n"
+            + "\ndef Sample.fn\n"
+            + "  (a : Std.U8) : Result Std.U8 := do\n"
             + "  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)\n"
             + "  ok i2\n\n"
-            + "def Hash.to_hex_loop.body\n"
-            + "  (p : Unit) : Result Unit := do\n"
-            + "    let i1 ← lift (Std.U8.wrapping_shr b 4#i32)\n"
-            + "    ok ()\n\n"
         )
-        bound_rel = hex_check.bind_hex(sample_rel, "release")
-        self.assertEqual(bound_rel.count("IScalar.hcast .U32 4#i32"), 2)
-        rel_wrong_fn = sample_rel.replace("def Hash.to_hex_loop.body", "def Hash.other_body", 1)
-        rel_dup_outside = sample_rel + "def Hash.other_fn := do\n  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)\n"
+        bound_shift = hex_check._apply_scoped_shift(
+            sample_shift_fn,
+            "def Sample.fn",
+            "  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)",
+            "  let i2 ← lift (Std.U8.wrapping_shr i1 (IScalar.hcast .U32 4#i32))",
+        )
+        self.assertEqual(bound_shift.count("IScalar.hcast .U32 4#i32"), 1)
+        rel_wrong_fn = sample_shift_fn.replace("def Sample.fn", "def Sample.other", 1)
+        rel_dup_outside = sample_shift_fn + "def Sample.other := do\n  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)\n"
         rel_adjacent_fn = (
             sample_dev
-            + "\ndef Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call\n"
-            + "  (c : Hash.to_hex.closure) (tupled_args : Std.U8) : Result Std.U8 := do\n"
+            + "\ndef Sample.fn\n"
+            + "  (a : Std.U8) : Result Std.U8 := do\n"
             + "  let i2 ← i1 >>> 4#i32\n"
             + "  ok i2\n"
-            + "def Hash.other_fn := do\n"
+            + "def Sample.other := do\n"
             + "  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)\n"
             + "  ok i2\n"
-            + "def Hash.to_hex_loop.body\n"
-            + "  (p : Unit) : Result Unit := do\n"
-            + "    let i1 ← lift (Std.U8.wrapping_shr b 4#i32)\n"
-            + "    ok ()\n"
         )
         for bad_rel in (sample_dev, rel_wrong_fn, rel_dup_outside, rel_adjacent_fn):
             with self.assertRaises(RuntimeError):
-                hex_check.bind_hex(bad_rel, "release")
+                hex_check._apply_scoped_shift(
+                    bad_rel,
+                    "def Sample.fn",
+                    "  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)",
+                    "  let i2 ← lift (Std.U8.wrapping_shr i1 (IScalar.hcast .U32 4#i32))",
+                )
         for broken in (
             sample_dev.replace("public import Api.Types\n", "", 1),
             sample_dev.replace("public import Api.Types\n", "-- public import Api.Types\n", 1),
@@ -773,64 +776,46 @@ class ApiRunnerTests(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             hex_check.check_axioms(poisoned_dup)
-        # 3. Noncanonical indentation duplicate shift, indented adjacent def, block-commented
-        # imports/namespaces, and broken TypesExternal imports must fail closed.
+        # 3. Indented adjacent declarations, block-commented imports/namespaces,
+        # and broken TypesExternal imports must fail closed.
         sample_dev = (
             "public import Api.Types\n"
             "public import Api.FunsExternal\n"
             "namespace hex_api\n"
         )
-        sample_rel = (
-            sample_dev
-            + "\ndef Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call\n"
-            + "  (c : Hash.to_hex.closure) (tupled_args : Std.U8) : Result Std.U8 := do\n"
-            + "  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)\n"
-            + "  ok i2\n\n"
-            + "def Hash.to_hex_loop.body\n"
-            + "  (p : Unit) : Result Unit := do\n"
-            + "    let i1 ← lift (Std.U8.wrapping_shr b 4#i32)\n"
-            + "    ok ()\n\n"
-        )
-        rel_noncanon_dup = sample_rel.replace(
-            "  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)\n",
-            "  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)\n"
-            "    let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)\n",
-            1,
-        )
         rel_indented_adj = (
             sample_dev
-            + "\ndef Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call\n"
-            + "  (c : Hash.to_hex.closure) (tupled_args : Std.U8) : Result Std.U8 := do\n"
-            + "  ok 0#u8\n"
+            + "\ndef Hash.as_bytes (self : Hash) : Result (Array Std.U8 32#usize) := do\n"
+            + "  ok self\n"
             + "  def Hash.inner := do\n"
-            + "  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)\n"
-            + "def Hash.to_hex_loop.body\n"
-            + "  (p : Unit) : Result Unit := do\n"
-            + "    let i1 ← lift (Std.U8.wrapping_shr b 4#i32)\n"
-            + "    ok ()\n"
+            + "  ok self\n"
         )
         rel_private_adj = rel_indented_adj.replace("  def Hash.inner := do\n", "  private def Hash.other := do\n", 1)
         rel_public_adj = rel_indented_adj.replace("  def Hash.inner := do\n", "  public def Hash.other := do\n", 1)
         rel_opaque_adj = rel_indented_adj.replace("  def Hash.inner := do\n", "  opaque Hash.other : Result Std.U8 := do\n", 1)
         rel_attr_adj = rel_indented_adj.replace("  def Hash.inner := do\n", "  @[inline] def Hash.other := do\n", 1)
         rel_multiline_adj = rel_indented_adj.replace("  def Hash.inner := do\n", "  def\n    Hash.other := do\n", 1)
-        rel_unknown_decl_adj = rel_indented_adj.replace("  def Hash.inner := do\n", "  futuredecl Hash.other (i1 : Std.U8) : Result Std.U8 := do\n", 1)
-        rel_implicit_binder_adj = rel_indented_adj.replace("  def Hash.inner := do\n", "  futuredecl Hash.other {T : Type} (i1 : Std.U8) : Result Std.U8 := do\n", 1)
-        rel_implicit_binder_expr_adj = rel_indented_adj.replace("  def Hash.inner := do\n", "  futuredecl Hash.other {T : Type} (i1 : Std.U8) : Result Std.U8 :=\n", 1)
         for bad_rel in (
-            rel_noncanon_dup,
             rel_indented_adj,
             rel_private_adj,
             rel_public_adj,
             rel_opaque_adj,
             rel_attr_adj,
             rel_multiline_adj,
-            rel_unknown_decl_adj,
-            rel_implicit_binder_adj,
-            rel_implicit_binder_expr_adj,
         ):
             with self.assertRaises(RuntimeError):
                 hex_check.bind_hex(bad_rel, "release")
+        # `_apply_scoped_shift` still rejects non-canonical/out-of-scope shifts and unknown decls.
+        shift_hdr = "def Sample.fn"
+        shift_old = "  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)"
+        shift_new = "  let i2 ← lift (Std.U8.wrapping_shr i1 (IScalar.hcast .U32 4#i32))"
+        for bad_shift_src in (
+            f"{shift_hdr} : Result Std.U8 := do\n{shift_old}\n    {shift_old.strip()}\n  ok i2\n",
+            f"{shift_hdr} : Result Std.U8 := do\n  ok 0#u8\n  futuredecl Other {{T : Type}} : Result Std.U8 := do\n{shift_old}\n",
+            f"{shift_hdr} : Result Std.U8 := do\n  ok 0#u8\n  futuredecl Other {{T : Type}} : Result Std.U8 :=\n{shift_old}\n",
+        ):
+            with self.assertRaises(RuntimeError):
+                hex_check._apply_scoped_shift(bad_shift_src, shift_hdr, shift_old, shift_new)
         for bad_comm in (
             "/-\npublic import Api.Types\n-/\npublic import Api.FunsExternal\nnamespace hex_api\n",
             "public import Api.Types\npublic import Api.FunsExternal\n/- namespace hex_api -/\n",
@@ -856,8 +841,6 @@ class ApiRunnerTests(unittest.TestCase):
             "def block.Blocks.from_trusted_slot : Result Unit := do\n  massert c\n  massert b1\n  ok ()",
             "def block.Batch.message_blocks : Result Unit := do\n  let a ← b * c\n  ok ()",
             "def hasher.subtree_len : Result Unit := do\n  let a ← b - 1#u32\n  ok ()",
-            "def Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call : Result Unit := do\n  let a ← b + c\n  ok ()",
-            "def Hash.to_hex_loop.body : Result Unit := do\n  let a ← b * c\n  ok ()",
             "def Hash.as_bytes : Result Unit := do\n  massert ok0\n  ok ()",
         ]) + "\n"
         rel_funs = (
@@ -866,10 +849,9 @@ class ApiRunnerTests(unittest.TestCase):
             .replace("  massert b1\n", "")
             .replace("let a ← b * c", "let a ← lift (Std.Usize.wrapping_mul b c)")
             .replace("let a ← b - 1#u32", "let a ← lift (Std.U32.wrapping_sub b 1#u32)")
-            .replace("let a ← b + c", "let a ← lift (Std.U8.wrapping_add b c)")
         )
         delta = hex_check.check_profile_delta_texts("T", "T", dev_funs, rel_funs)
-        self.assertEqual(delta["total_defs"], 10)
+        self.assertEqual(delta["total_defs"], 8)
         self.assertEqual(delta["dev_massert"], 3)
         self.assertEqual(delta["release_massert"], 2)
         for bad_rel in (
@@ -879,29 +861,29 @@ class ApiRunnerTests(unittest.TestCase):
             rel_funs.replace("ok (a <= 1#usize)", "ok (a < 1#usize)", 1),
             rel_funs.replace("ok (a <= 1#usize)", "massert true\n  ok (a <= 1#usize)", 1),
             rel_funs.replace(
-                "def Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call : Result Unit := do\n",
-                "def Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call : Result Unit := do\n  public def Hash.injected := do\n",
+                "def hasher.subtree_len : Result Unit := do\n",
+                "def hasher.subtree_len : Result Unit := do\n  public def Hash.injected := do\n",
                 1,
             ),
             rel_funs.replace(
-                "def Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call : Result Unit := do\n",
-                "def Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call : Result Unit := do\n  opaque Hash.injected : Nat\n",
+                "def hasher.subtree_len : Result Unit := do\n",
+                "def hasher.subtree_len : Result Unit := do\n  opaque Hash.injected : Nat\n",
                 1,
             ),
             rel_funs.replace(
-                "def Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call : Result Unit := do\n",
-                "def Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call : Result Unit := do\n  futuredecl Hash.injected (x : Nat) : Nat := do\n",
+                "def hasher.subtree_len : Result Unit := do\n",
+                "def hasher.subtree_len : Result Unit := do\n  futuredecl Hash.injected (x : Nat) : Nat := do\n",
                 1,
             ),
             rel_funs.replace(
-                "def Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call : Result Unit := do\n",
-                "def Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call : Result Unit := do\n  futuredecl Hash.injected {T : Type} (x : Nat) : Nat := x\n",
+                "def hasher.subtree_len : Result Unit := do\n",
+                "def hasher.subtree_len : Result Unit := do\n  futuredecl Hash.injected {T : Type} (x : Nat) : Nat := x\n",
                 1,
             ),
         ):
             with self.assertRaises(AssertionError):
                 hex_check.check_profile_delta_texts("T", "T", dev_funs, bad_rel)
-        # 5. All 15 START_FROM roots are directly covered by hex_controls.CASES, CASE_EVIDENCE, and hex_witnesses.
+        # 5. All 13 START_FROM roots are directly covered by hex_controls.CASES, CASE_EVIDENCE, and hex_witnesses.
         hex_witnesses = import_module("hex_witnesses")
         case_names = [c[0] for c in hex_controls.CASES]
         self.assertEqual(set(case_names), set(hex_controls.CONTROL_ROOTS))

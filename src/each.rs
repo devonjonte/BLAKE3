@@ -23,9 +23,8 @@ use crate::{CHUNK_END, CHUNK_LEN, CHUNK_START, CVBytes, CVWords, ChunkState, Has
 /// `pieces`. Call it once with all the pieces your program has in hand
 /// (one turn of its event loop): never slower than one
 /// [`update`](Hasher::update) each: many messages arriving at once, such
-/// as a server's uploads, each with its own [`Hasher`]. Requires each `i < hashers.len()`:
-/// a turn that panics on one that is not leaves its hashers as
-/// [after a panic](Hasher#after-a-panic).
+/// as a server's uploads, each with its own [`Hasher`]. Requires each
+/// `i < hashers.len()` and every message length `< 2^64`.
 /// Finish the messages with [`finalize_each`]: plain messages of up to 1024
 /// bytes wait whole in their stage (on both x86-64 and AArch64), so those
 /// that finish together hash side by side there. Because a staged plain
@@ -36,10 +35,12 @@ use crate::{CHUNK_END, CHUNK_LEN, CHUNK_START, CVBytes, CVWords, ChunkState, Has
 ///
 /// # Panics
 ///
-/// Panics on an out-of-range index, on a message exceeding `2^64 - 1` bytes,
-/// or on a poisoned hasher ([after a panic](Hasher#after-a-panic)); a turn
-/// that panics part-way may leave earlier pieces incorporated and later ones
-/// not.
+/// Panics on an out-of-range index (validated before mutating any hasher) or
+/// on a message exceeding `2^64 - 1` bytes. Per the
+/// [crash-only contract](crate#crash-only-contract-no-catch_unwind), recovery
+/// via `catch_unwind` is unsupported, and any panic once mutation begins
+/// terminates the process immediately via `fail_stop` regardless of panic
+/// strategy.
 ///
 /// # Or the Pipeline
 ///
@@ -80,32 +81,15 @@ pub fn update_each(hashers: &mut [Hasher], pieces: &[(usize, &[u8])]) {
     update_turn(hashers, pieces);
 }
 
-/// RAII guard for `finalize_each`: records how many hashers in `which[..count]`
-/// have been marked `finishing`, and clears those marks on unwind (whether a
-/// bad/duplicate index fails preflight or an internal panic occurs mid-finish).
-struct Marked<'a> {
-    hashers: &'a mut [Hasher],
-    which: &'a [usize],
-    count: usize,
-    active: bool,
-}
-
-impl Drop for Marked<'_> {
-    fn drop(&mut self) {
-        if self.active {
-            for &i in &self.which[..self.count] {
-                self.hashers[i].clear_finishing();
-            }
-        }
-    }
-}
-
 /// The hash of each message `which` names: `out[k]` is what
 /// `hashers[which[k]].finalize()` would give, and that hasher is then
 /// reset for its next message (no length hint). Requires
 /// `out.len() == which.len()`, each index `< hashers.len()`, and distinct
-/// indices: it panics on an index named twice, in every build. A call
-/// that is refused hashes nothing and leaves every hasher as it was.
+/// indices: length and range checks panic before mutating any hasher or
+/// writing any output, while a repeated index terminates immediately via
+/// `fail_stop` even under `panic = "unwind"` + `catch_unwind` (per the
+/// [crash-only contract](crate#crash-only-contract-no-catch_unwind), recovery
+/// after a panic is unsupported).
 /// Messages that finish in one call hash side by side where the CPU has
 /// the lanes (with at least two eligible hashers in a 128-hasher window):
 /// on x86-64, staged plain 1 KiB chunks via `hash_many_rounded` (ceiling
@@ -121,10 +105,9 @@ impl Drop for Marked<'_> {
 ///
 /// # Panics
 ///
-/// Panics if `out.len() != which.len()`, an index is out of range, an index
-/// is repeated, or any named hasher was poisoned
-/// ([after a panic](Hasher#after-a-panic)). A refused call hashes nothing,
-/// leaves `out` untouched, and leaves every hasher as it was.
+/// Panics if `out.len() != which.len()`, an index is out of range, or an index
+/// is repeated. Under the crate's crash-only contract, callers must not rely on
+/// catching panics via `catch_unwind` to reuse mutated hashers.
 ///
 /// # Key-dependent timing
 ///
@@ -133,34 +116,38 @@ impl Drop for Marked<'_> {
 /// See the [key-independence contract](crate#key-dependent-timing).
 pub fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
     assert_eq!(which.len(), out.len(), "one digest per message named");
-    let mut marked = Marked { hashers, which, count: 0, active: true };
     for &i in which {
-        assert!(i < marked.hashers.len(), "finalize_each names hasher {i} of {}", marked.hashers.len());
-        assert!(!marked.hashers[i].mark_finishing(), "each finalized index is distinct");
-        marked.count += 1;
+        assert!(i < hashers.len(), "finalize_each names hasher {i} of {}", hashers.len());
     }
-    let hashers = &mut *marked.hashers;
     if which.is_empty() {
-        marked.active = false;
         return;
+    }
+    // Any panic once `mark_finishing` mutates a hasher (such as a duplicate
+    // index) terminates immediately via `fail_stop` even under `panic = "unwind"`
+    // + `catch_unwind`, so no hasher can ever be observed stuck in `Finishing`.
+    let guard = crate::self_test::Failed;
+    for &i in which {
+        assert!(!hashers[i].mark_finishing(), "each finalized index is distinct");
+    }
+    for &i in which {
+        hashers[i].clear_finishing();
     }
     if which.len() == 1 {
         let i = which[0];
         out[0] = *hashers[i].take_root_hash().as_bytes();
         hashers[i].reset();
-        marked.active = false;
-        return;
+    } else {
+        // Delegate multi-hasher batching to an out-of-line architecture helper so
+        // empty and singleton calls never reserve the 128-slot batch stack frame.
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        crate::ffi_output::finalize_each(hashers, which, out);
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        for (k, &i) in which.iter().enumerate() {
+            out[k] = *hashers[i].take_root_hash().as_bytes();
+            hashers[i].reset();
+        }
     }
-    // Delegate multi-hasher batching to an out-of-line architecture helper so
-    // empty and singleton calls never reserve the 128-slot batch stack frame.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    crate::ffi_output::finalize_each(hashers, which, out);
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    for (k, &i) in which.iter().enumerate() {
-        out[k] = *hashers[i].take_root_hash().as_bytes();
-        hashers[i].reset();
-    }
-    marked.active = false;
+    core::mem::forget(guard);
 }
 
 #[inline]
@@ -226,39 +213,28 @@ pub(crate) fn commit_held_groups(hashers: &mut [Hasher], held: &[usize], level: 
 /// is not held has no earlier bytes waiting, and takes its piece now. Both
 /// lists live on the stack: a turn allocates nothing.
 fn update_turn(hashers: &mut [Hasher], pieces: &[(usize, &[u8])]) {
-    /// The stages a turn holds, hashed however the turn ends. A turn that
-    /// panics part-way (an index that names no hasher) unwinds through
-    /// here: a full stage that no list named
-    /// any more would have no room for its hasher's next update, and its
-    /// next turn would wait for ever for a pass to hash it. `flush_held`
-    /// detaches the list before hashing so an unwind out of `hash_held`
-    /// itself cannot make `Drop` retry the failing call.
-    struct Held<'h, 'a> {
-        hashers: &'h mut [Hasher],
-        held: crate::stack_vec::StackVec<usize, TABLE>,
-        waiting: crate::stack_vec::StackVec<(usize, &'a [u8]), TABLE>,
-    }
-    impl Drop for Held<'_, '_> {
-        fn drop(&mut self) {
-            drain(self.hashers, &mut self.held, &mut self.waiting);
-        }
-    }
     let hashers_len = hashers.len();
     for &(i, _) in pieces {
         assert!(i < hashers_len, "update_each piece index {i} out of bounds for {hashers_len} hashers");
     }
-    let mut turn = Held { hashers, held: crate::stack_vec::StackVec::new(), waiting: crate::stack_vec::StackVec::new() };
+    // All piece indices were validated above; any panic once mutation begins
+    // (e.g., mid-batch 2^64 - 1 length overflow after earlier pieces updated)
+    // terminates immediately via `fail_stop` even under `panic = "unwind"`.
+    let guard = crate::self_test::Failed;
+    let mut held = crate::stack_vec::StackVec::<usize, TABLE>::new();
+    let mut waiting = crate::stack_vec::StackVec::<(usize, &[u8]), TABLE>::new();
     for &(i, bytes) in pieces {
-        if turn.waiting.is_full() || turn.held.is_full() {
-            drain(turn.hashers, &mut turn.held, &mut turn.waiting);
+        if waiting.is_full() || held.is_full() {
+            drain(hashers, &mut held, &mut waiting);
         }
-        if turn.hashers[i].held_group().is_some() {
-            turn.waiting.push((i, bytes));
+        if hashers[i].held_group().is_some() {
+            waiting.push((i, bytes));
             continue;
         }
-        gather(turn.hashers, i, bytes, &mut turn.held, &mut turn.waiting);
+        gather(hashers, i, bytes, &mut held, &mut waiting);
     }
-    drain(turn.hashers, &mut turn.held, &mut turn.waiting);
+    drain(hashers, &mut held, &mut waiting);
+    core::mem::forget(guard);
 }
 
 /// `bytes` into hasher `i`, which is not held: as much as fills its stage;
@@ -315,8 +291,7 @@ fn drain<'a>(hashers: &mut [Hasher], held: &mut crate::stack_vec::StackVec<usize
 #[cfg(not(target_arch = "arm"))]
 const INDEPENDENT_MIN: usize = 3;
 
-/// Hash every queued stage after detaching the table so an unwind inside
-/// `hash_held` cannot make `Held::drop` retry the same failing call.
+/// Hash every queued stage and clear the held table.
 fn flush_held(hashers: &mut [Hasher], held: &mut crate::stack_vec::StackVec<usize, TABLE>) {
     if held.is_empty() {
         return;
@@ -1461,12 +1436,88 @@ mod test {
         }
     }
 
+    /// Duplicate indices in `finalize_each` (same slot, across groups, or
+    /// interleaved) abort immediately via `fail_stop` (`SIGABRT` on Unix) even
+    /// when wrapped in `catch_unwind`, so no hasher can ever be observed left
+    /// in `HasherState::Finishing`.
     #[test]
-    #[should_panic(expected = "each finalized index is distinct")]
-    fn finalize_each_rejects_repeated_indices() {
-        crate::initialize();
-        let mut hashers = [Hasher::new(Mode::Plain, None)];
-        finalize_each(&mut hashers, &[0, 0], &mut [[0; OUT_LEN]; 2]);
+    fn finalize_each_duplicate_aborts_fail_stop() {
+        const CHILD_ENV: &str = "BLAKE3_FINALIZE_EACH_ABORT_CASE";
+        if let Ok(case) = std::env::var(CHILD_ENV) {
+            crate::initialize();
+            let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| match case.as_str() {
+                "pair" => {
+                    let mut hashers = [Hasher::new(Mode::Plain, None)];
+                    finalize_each(&mut hashers, &[0, 0], &mut [[0; OUT_LEN]; 2]);
+                }
+                "across_groups" => {
+                    let mut hashers: Vec<_> = (0..16).map(|_| Hasher::new(Mode::Plain, None)).collect();
+                    let which: Vec<_> = (0..16).chain(0..16).collect();
+                    finalize_each(&mut hashers, &which, &mut [[0; OUT_LEN]; 32]);
+                }
+                "interleaved" => {
+                    let mut hashers = [Hasher::new(Mode::Plain, Some(65_536)), Hasher::new(Mode::Plain, Some(262_144))];
+                    update_each(&mut hashers, &[(0, b"abc"), (1, b"xyz")]);
+                    let mut out = [[0xAAu8; OUT_LEN]; 3];
+                    finalize_each(&mut hashers, &[0, 1, 0], &mut out);
+                }
+                other => panic!("unexpected child case: {other}"),
+            }));
+            std::process::exit(0);
+        }
+
+        let exe = std::env::current_exe().expect("test executable path");
+        for case in ["pair", "across_groups", "interleaved"] {
+            let output = std::process::Command::new(&exe)
+                .arg("--exact")
+                .arg("each::test::finalize_each_duplicate_aborts_fail_stop")
+                .arg("--nocapture")
+                .env(CHILD_ENV, case)
+                .output()
+                .expect("spawn crash-only child");
+            assert!(!output.status.success(), "{case}: child exited cleanly instead of aborting via fail_stop");
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{case}: expected SIGABRT from fail_stop, got {:?}", output.status);
+            }
+            #[cfg(not(unix))]
+            assert_ne!(output.status.code(), Some(0), "{case}: catch_unwind must not survive fail_stop");
+        }
+    }
+
+    /// A mid-batch panic inside `update_each` after earlier pieces have mutated
+    /// a hasher (such as a second piece overflowing `2^64 - 1` bytes) aborts
+    /// immediately via `fail_stop` even under `catch_unwind`.
+    #[test]
+    fn update_each_mid_batch_overflow_aborts_fail_stop() {
+        const CHILD_ENV: &str = "BLAKE3_UPDATE_EACH_OVERFLOW_ABORT";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            crate::initialize();
+            let mut hashers = [Hasher::new(Mode::Plain, None)];
+            hashers[0].set_chunk_counter_for_test((1u64 << 54) - 1);
+            let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                update_each(&mut hashers, &[(0, &[0u8; CHUNK_LEN - 2]), (0, &[0u8; 2])]);
+            }));
+            std::process::exit(0);
+        }
+
+        let exe = std::env::current_exe().expect("test executable path");
+        let output = std::process::Command::new(&exe)
+            .arg("--exact")
+            .arg("each::test::update_each_mid_batch_overflow_aborts_fail_stop")
+            .arg("--nocapture")
+            .env(CHILD_ENV, "1")
+            .output()
+            .expect("spawn crash-only child");
+        assert!(!output.status.success(), "child exited cleanly instead of aborting via fail_stop");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(output.status.signal(), Some(libc::SIGABRT), "expected SIGABRT from fail_stop, got {:?}", output.status);
+        }
+        #[cfg(not(unix))]
+        assert_ne!(output.status.code(), Some(0), "catch_unwind must not survive fail_stop");
     }
 
     /// Every path out of a finish clears the mark: a hasher can be named
@@ -1499,15 +1550,6 @@ mod test {
     }
 
     #[test]
-    #[should_panic(expected = "each finalized index is distinct")]
-    fn finalize_each_rejects_repeats_across_groups() {
-        crate::initialize();
-        let mut hashers: Vec<_> = (0..16).map(|_| Hasher::new(Mode::Plain, None)).collect();
-        let which: Vec<_> = (0..16).chain(0..16).collect();
-        finalize_each(&mut hashers, &which, &mut [[0; OUT_LEN]; 32]);
-    }
-
-    #[test]
     #[should_panic(expected = "finalize_each names hasher 9 of 2")]
     fn finalize_each_refuses_an_index_that_names_no_hasher() {
         crate::initialize();
@@ -1515,49 +1557,35 @@ mod test {
         finalize_each(&mut hashers, &[0, 9], &mut [[0; OUT_LEN]; 2]);
     }
 
-    /// A refused call leaves no mark: a program that catches the panic
-    /// may name the same hashers in its next call.
+    /// `finalize_each` rejects out-of-range indices before mutating any hasher
+    /// or writing any digest into `out`; normal calls clear preflight marks, and
+    /// `mark_finishing` / `clear_finishing` preserve every caller `length_hint`.
     #[test]
-    fn a_refused_finalize_each_leaves_no_hasher_marked() {
+    fn finalize_each_preflight_refuses_bad_indices_and_normal_call_clears_marks() {
         crate::initialize();
-        for refused in [&[0usize, 1, 0][..], &[0, 1, 9]] {
-            let mut hashers = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
-            update_each(&mut hashers, &[(0, b"abc"), (1, b"xyz")]);
-            let call = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| finalize_each(&mut hashers, refused, &mut [[0; OUT_LEN]; 3])));
-            assert!(call.is_err(), "{refused:?} was accepted");
-            assert!(
-                hashers.iter_mut().all(|h| {
-                    let was = h.mark_finishing();
-                    h.clear_finishing();
-                    !was
-                }),
-                "{refused:?} left a mark"
-            );
-            let mut out = [[0; OUT_LEN]; 2];
-            finalize_each(&mut hashers, &[1, 0], &mut out);
-            assert_eq!(out, [*crate::convenience::hash(b"xyz").as_bytes(), *crate::convenience::hash(b"abc").as_bytes()]);
+        for (hint, expected) in [(None, None), (Some(4_096), None), (Some(65_536), Some(69_632)), (Some(10_000_000), Some(1_048_576))] {
+            let mut h = Hasher::new(Mode::Plain, hint);
+            assert_eq!(h.length_hint(), expected);
+            assert!(!h.mark_finishing());
+            assert_eq!(h.length_hint(), None);
+            assert!(h.mark_finishing());
+            h.clear_finishing();
+            assert_eq!(h.length_hint(), expected);
         }
-    }
-
-    /// A refused `finalize_each` must preserve every earlier hasher's caller
-    /// `length_hint` when rolling back its `FINISHING` marks (#733 B3).
-    #[test]
-    fn a_refused_finalize_each_preserves_length_hints() {
-        crate::initialize();
-        for refused in [&[0usize, 1, 0][..], &[0, 1, 9]] {
-            let mut hashers = [Hasher::new(Mode::Plain, Some(65_536)), Hasher::new(Mode::Plain, Some(262_144))];
-            let hint0 = hashers[0].length_hint();
-            let hint1 = hashers[1].length_hint();
-            assert!(hint0.is_some() && hint1.is_some() && hint0 != hint1);
-            update_each(&mut hashers, &[(0, b"abc"), (1, b"xyz")]);
-            let call = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| finalize_each(&mut hashers, refused, &mut [[0; OUT_LEN]; 3])));
-            assert!(call.is_err(), "{refused:?} was accepted");
-            assert_eq!(hashers[0].length_hint(), hint0, "rollback dropped hasher 0 length_hint on {refused:?}");
-            assert_eq!(hashers[1].length_hint(), hint1, "rollback dropped hasher 1 length_hint on {refused:?}");
-            let mut out = [[0; OUT_LEN]; 2];
-            finalize_each(&mut hashers, &[0, 1], &mut out);
-            assert_eq!(out, [*crate::convenience::hash(b"abc").as_bytes(), *crate::convenience::hash(b"xyz").as_bytes()]);
-        }
+        let mut hashers = [Hasher::new(Mode::Plain, Some(65_536)), Hasher::new(Mode::Plain, Some(262_144))];
+        update_each(&mut hashers, &[(0, b"abc"), (1, b"xyz")]);
+        let mut out = [[0xAAu8; OUT_LEN]; 3];
+        let call = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| finalize_each(&mut hashers, &[0, 1, 9], &mut out)));
+        assert!(call.is_err(), "out-of-range index was accepted");
+        assert_eq!(out, [[0xAAu8; OUT_LEN]; 3], "refused call must not write outputs");
+        let mut out = [[0; OUT_LEN]; 2];
+        finalize_each(&mut hashers, &[1, 0], &mut out);
+        assert_eq!(out, [*crate::convenience::hash(b"xyz").as_bytes(), *crate::convenience::hash(b"abc").as_bytes()]);
+        assert!(hashers.iter_mut().all(|h| {
+            let was = h.mark_finishing();
+            h.clear_finishing();
+            !was && h.length_hint().is_none()
+        }));
     }
 
     /// A turn with an out-of-range index panics before mutating any hasher or
@@ -2455,8 +2483,8 @@ mod test {
                 let items = crate::test::items(&blocks, &slices);
                 let mut out = [[0u8; OUT_LEN]; 2];
                 tree.hash_each(&items, &mut out);
-                let want_a = *crate::Hash::from_hex("2121ed40890ee876c9f2eb20bcc6eb1bca4c3898f104edb9ebe51d3cd289e5ef").unwrap().as_bytes();
-                let want_b = *crate::Hash::from_hex("7300927ed09ec3be372e3e2e8829bd89cd56d9cab0a9974cbf4414e49ea7b027").unwrap().as_bytes();
+                let want_a = crate::test_support::from_hex("2121ed40890ee876c9f2eb20bcc6eb1bca4c3898f104edb9ebe51d3cd289e5ef");
+                let want_b = crate::test_support::from_hex("7300927ed09ec3be372e3e2e8829bd89cd56d9cab0a9974cbf4414e49ea7b027");
                 let matched = out[0] == want_a && out[1] == want_b;
                 self.ok.store(matched, Ordering::SeqCst);
             }
@@ -2477,7 +2505,7 @@ mod test {
             let items = crate::test::items(&blocks, &slices);
             let mut out = [[0u8; OUT_LEN]; 1];
             crate::throughput::hash_each(Mode::Plain, &items, &mut out);
-            assert_eq!(out[0], *crate::Hash::from_hex("686a5bebbfc3a88452735bd75047c0a1cd1bce7d971daead68e981977f06e1cd").unwrap().as_bytes());
+            assert_eq!(out[0], crate::test_support::from_hex("686a5bebbfc3a88452735bd75047c0a1cd1bce7d971daead68e981977f06e1cd"));
         })
         .join()
         .expect("thread teardown with hash_each must not panic");
@@ -2492,7 +2520,7 @@ mod test {
     fn hash_held_selects_smallest_cohort_tier() {
         crate::initialize();
         let data = std::vec![0x42u8; crate::STAGE_LEN + 17];
-        let expected = *crate::Hash::from_hex("df4f6c7abc5f1af223f6506e2868476d9c1f79a7f9b5d93ecac5d806b4cab594").unwrap().as_bytes();
+        let expected = crate::test_support::from_hex("df4f6c7abc5f1af223f6506e2868476d9c1f79a7f9b5d93ecac5d806b4cab594");
         for (count, expected_tier) in [(1usize, 1usize), (2, 16), (16, 16), (17, 16), (33, 16)] {
             let mut hashers: std::vec::Vec<Hasher> = (0..count).map(|_| Hasher::new(Mode::Plain, None)).collect();
             LAST_COHORT_TIER.with(|t| t.set(0));
@@ -2518,7 +2546,7 @@ mod test {
     fn small_held_cohorts_fit_in_64kib_stack() {
         crate::initialize();
         let data = std::vec![0x42u8; crate::STAGE_LEN + 97];
-        let expected_plain = *crate::Hash::from_hex("92e09f61d2bba15b1e16130902e227ecd293a8cf733421888932b81aeaa112b9").unwrap().as_bytes();
+        let expected_plain = crate::test_support::from_hex("92e09f61d2bba15b1e16130902e227ecd293a8cf733421888932b81aeaa112b9");
         let key = [0x5Au8; 32];
         let mut g_keyed = crate::test::Golden::new("each_small_held_cohorts_keyed");
         for (count, keyed_first, piece_len) in [
@@ -2742,7 +2770,7 @@ mod test {
         crate::throughput::finalize_each(&mut hs, &[0], &mut out);
         assert_eq!(
             out[0],
-            *crate::Hash::from_hex("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262").unwrap().as_bytes(),
+            crate::test_support::from_hex("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
             "prior hasher must not suffer partial suffix loss on out-of-range panic"
         );
     }

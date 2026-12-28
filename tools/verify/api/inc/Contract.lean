@@ -133,7 +133,7 @@ def readerXof (r : OutputReader) (n : Nat) : List UInt8 :=
 
 /-- **Boundary contract (`IncContract`):** Captures the exact guarantees of the
     opaque `CvStack`, `ChunkState`, `Stage`, `hasher::{feed, final_node, above}`,
-    one-shot kernel, and `#465` poison check beneath `incremental::Hasher`. -/
+    and one-shot kernel beneath `incremental::Hasher`. -/
 structure IncContract (rt : IncRuntime) : Prop where
   cvstack_clone_exact : ∀ s, rt.cvstack_clone s = ok s
   cvstack_new_exact : rt.cvstack_new = ok ⟨[], []⟩
@@ -167,9 +167,6 @@ structure IncContract (rt : IncRuntime) : Prop where
     ∃ sl : S U8, rt.stage_as_bytes st = ok sl ∧ sl.val = st.buf
   kernels_on_exact : ∀ d ch p pl, rt.kernels_on d ch p pl = ok ⟨d.key, d.flags, p⟩
   core_kernels_exact : ∀ c, rt.core_kernels c = ok ⟨c.domain.key, c.domain.flags, c.chunk_state.platform⟩
-  assert_not_poisoned_exact : ∀ h,
-    (h.state = 512#u16 → rt.assert_not_poisoned h = fail .panic) ∧
-    (h.state ≠ 512#u16 → rt.assert_not_poisoned h = ok ())
   hint_buffer_cap_total : ∀ hc, ∃ o : Option Usize, rt.hint_buffer_cap hc = ok o
   prefetch_cold_total : ∀ n p b, rt.prefetch_cold n p b = ok ()
   -- Exact C2SP semantics of `hasher::{feed, final_node, above}`:
@@ -194,7 +191,7 @@ structure IncContract (rt : IncRuntime) : Prop where
       c'.chunk_state.platform = c.chunk_state.platform ∧
       coreBytes c' = coreBytes c ++ inp.val
   gather_part_exact : ∀ h inp pl hold,
-    HasherWF h → h.state ≠ 512#u16 → (hasherBytes h).length + inp.val.length < 2 ^ 64 →
+    HasherWF h → (hasherBytes h).length + inp.val.length < 2 ^ 64 →
     ∃ rem h' consumed, rt.gather_part h inp pl hold = ok (rem, h') ∧
       inp.val = consumed ++ rem.val ∧
       (hold = false → rem.val = []) ∧
@@ -252,7 +249,6 @@ def exampleRuntime : IncRuntime where
     if h : st.buf.length ≤ Usize.max then ok (Slice.from st.buf h) else fail .panic
   kernels_on d _ p _ := ok ⟨d.key, d.flags, p⟩
   core_kernels c := ok ⟨c.domain.key, c.domain.flags, c.chunk_state.platform⟩
-  assert_not_poisoned h := if h.state = 512#u16 then fail .panic else ok ()
   hint_buffer_cap _ := ok none
   prefetch_cold _ _ _ := ok ()
   hasher_feed k ch st _ inp := ok ({ ch with key := k.key, flags := k.flags, buf := [] },
@@ -301,7 +297,7 @@ theorem runtime_consistent : ∃ rt : IncRuntime, IncContract rt := by
     ⟨fun _ => rfl, rfl, fun _ => rfl, fun _ _ => rfl, ?_,
      fun _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ => rfl, fun _ => rfl,
      fun _ _ => rfl, ?_, ?_, rfl, rfl, rfl, fun _ => rfl, ?_, fun _ => rfl, ?_, fun _ _ _ _ => rfl, fun _ => rfl,
-     ?_, fun _ => ⟨none, rfl⟩, fun _ _ _ => rfl,
+     fun _ => ⟨none, rfl⟩, fun _ _ _ => rfl,
      ?_, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ _ _ => rfl,
      ?_, ?_, ?_, ?_, fun _ => rfl⟩⟩
   · intro s _ target
@@ -321,9 +317,6 @@ theorem runtime_consistent : ∃ rt : IncRuntime, IncContract rt := by
   · intro st hle
     have h1 : st.buf.length ≤ Usize.max := by omega
     refine ⟨_, by change (if h : _ then _ else _) = _; rw [dite_eq_left h1], Slice.from_val _ _⟩
-  · intro h
-    refine ⟨fun heq => by change (if h.state = 512#u16 then _ else _) = _; simp [heq],
-            fun hne => by change (if h.state = 512#u16 then _ else _) = _; simp [hne]⟩
   · intro k ch st initial inp _ _ _ _ _
     exact ⟨_, _, rfl, rfl, rfl, by simp⟩
   · intro c inp _ hwf hlt
@@ -342,7 +335,7 @@ theorem runtime_consistent : ∃ rt : IncRuntime, IncContract rt := by
     · rw [List.length_take, UScalar.ofNatCore_val_eq]; omega
     · rw [UScalar.ofNatCore_val_eq, List.length_drop]; omega
     · unfold coreBytes; exact List.take_append_drop _ _
-  · intro h inp _ _ hwf _ hlt
+  · intro h inp _ _ hwf hlt
     set all := hasherBytes h ++ inp.val
     have hall_lt : all.length < 2 ^ 64 := by simp [all]; exact hlt
     have hch_lt : all.length / 1024 < 2 ^ 64 := by omega

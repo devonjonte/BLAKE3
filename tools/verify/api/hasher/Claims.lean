@@ -9,7 +9,6 @@ import StackFill
 #print axioms HasherVerify.hash_from_slice_err
 #print axioms HasherVerify.convenience_hash_c2sp
 #print axioms HasherVerify.hint_code_from_hint_exact
-#print axioms HasherVerify.hasher_state_decode_encode
 #print axioms HasherVerify.hasher_state_from_hint_ready
 #print axioms HasherVerify.check_input_room_ok
 #print axioms HasherVerify.check_input_room_overflow

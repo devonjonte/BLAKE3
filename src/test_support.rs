@@ -44,7 +44,8 @@ pub(crate) fn blocks(bytes: &[u8]) -> std::vec::Vec<crate::throughput::Block> {
 // Golden, the fixed values' check, shared with the integration tests.
 #[path = "../tests/common/golden.rs"]
 mod golden;
-pub(crate) use golden::Golden;
+#[allow(unused_imports)]
+pub(crate) use golden::{Golden, from_hex};
 
 pub fn paint_test_input(buf: &mut [u8]) {
     for (i, b) in buf.iter_mut().enumerate() {

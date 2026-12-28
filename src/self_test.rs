@@ -427,8 +427,9 @@ pub(crate) fn ensure() {
     }
 }
 
-/// Drop guard that turns any panic during `run()` into an uncatchable stop.
-struct Failed;
+/// Drop guard that turns any panic inside a crash-only critical section
+/// (startup self-test or mid-mutation delegated update) into an uncatchable stop.
+pub(crate) struct Failed;
 impl Drop for Failed {
     fn drop(&mut self) {
         fail_stop();
@@ -863,7 +864,7 @@ mod stops {
                 let n = run();
                 assert_eq!(
                     crate::convenience::hash(b"").as_bytes(),
-                    crate::Hash::from_hex("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262").unwrap().as_bytes()
+                    &crate::test_support::from_hex("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262")
                 );
                 n
             })
@@ -928,7 +929,7 @@ mod unix_fork_init {
             let h = crate::convenience::hash(b"fork-ok");
             // Sound: `_exit` terminates the forked test child without running parent destructors.
             unsafe {
-                let want = crate::Hash::from_hex("762ce925cf55e70592b3adf572bcf5e96bad93c84104c5ca9538b34f9fe08223").unwrap();
+                let want = crate::Hash::from_bytes(crate::test_support::from_hex("762ce925cf55e70592b3adf572bcf5e96bad93c84104c5ca9538b34f9fe08223"));
                 libc::_exit(if *h.as_bytes() == *want.as_bytes() { 0 } else { 2 });
             }
         }

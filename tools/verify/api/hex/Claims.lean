@@ -1,15 +1,10 @@
 import HexAndHash
 import SubtreeAndBlocks
 
-#print axioms HexVerify.to_hex_nibble_exact
-#print axioms HexVerify.hash_to_hex_exact
-#print axioms HexVerify.hash_to_hex_ascii_utf8_safe
-#print axioms HexVerify.hash_to_hex_injective
 #print axioms HexVerify.hash_from_slice_exact
 #print axioms HexVerify.hash_from_slice_refuses_bad_len
 #print axioms HexVerify.hash_from_slice_as_slice_roundtrip
 #print axioms HexVerify.hash_bytes_roundtrip
-#print axioms HexVerify.hex_hash_as_bytes_exact
 #print axioms HexVerify.context_key_as_bytes_exact
 #print axioms HexVerify.chunk_state_start_flag_exact
 #print axioms HexVerify.subtree_len_exact

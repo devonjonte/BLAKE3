@@ -1,9 +1,9 @@
-"""Extract 15 unmodified pure-Rust blake3-servil-core APIs (hex encoding, Hash/
-HexHash/ContextKey conversions, ChunkState::start_flag, hasher::subtree_len,
-Blocks::{from_mut, from_zero_padded}, and Batch::{message_len, len, is_empty,
-message_blocks}) with Charon + Aeneas, prove 21 zero-runtime-axiom Lean claims
-with zero Host class and zero opaque crate functions, and replay the exported
-proof certificate with leanchecker in both dev and release profiles.
+"""Extract 13 unmodified pure-Rust blake3-servil-core APIs (Hash/ContextKey
+conversions, ChunkState::start_flag, hasher::subtree_len, Blocks::{from_mut,
+from_zero_padded}, and Batch::{message_len, len, is_empty, message_blocks})
+with Charon + Aeneas, prove 16 zero-runtime-axiom Lean claims with zero Host
+class and zero opaque crate functions, and replay the exported proof certificate
+with leanchecker in both dev and release profiles.
 
 Run from the repository root:
     python3 tools/verify/api/hex_check.py [OUTPUT_DIR] [TARGET]
@@ -36,12 +36,10 @@ SPEC_SHA256 = 'ef233d0586e1ba85ea3634be9fefb6721937504579ec50d73b47f300d092fd65'
 NS = 'hex_api'
 
 START_FROM = (
-    'crate::Hash::to_hex',
     'crate::Hash::from_slice',
     'crate::Hash::as_slice',
     'crate::Hash::from_bytes',
     'crate::Hash::as_bytes',
-    'crate::HexHash::as_bytes',
     'crate::ContextKey::as_bytes',
     'crate::hasher::ChunkState::start_flag',
     'crate::hasher::subtree_len',
@@ -58,15 +56,10 @@ OPAQUE: tuple[str, ...] = ()
 MODULES = ('HexAndHash', 'SubtreeAndBlocks', 'Claims')
 
 CLAIMS = (
-    'HexVerify.to_hex_nibble_exact',
-    'HexVerify.hash_to_hex_exact',
-    'HexVerify.hash_to_hex_ascii_utf8_safe',
-    'HexVerify.hash_to_hex_injective',
     'HexVerify.hash_from_slice_exact',
     'HexVerify.hash_from_slice_refuses_bad_len',
     'HexVerify.hash_from_slice_as_slice_roundtrip',
     'HexVerify.hash_bytes_roundtrip',
-    'HexVerify.hex_hash_as_bytes_exact',
     'HexVerify.context_key_as_bytes_exact',
     'HexVerify.chunk_state_start_flag_exact',
     'HexVerify.subtree_len_exact',
@@ -82,12 +75,10 @@ CLAIMS = (
 )
 
 DEFINITIONS = (
-    'hex_api.Hash.to_hex',
     'hex_api.Hash.from_slice',
     'hex_api.Hash.as_slice',
     'hex_api.Hash.from_bytes',
     'hex_api.Hash.as_bytes',
-    'hex_api.HexHash.as_bytes',
     'hex_api.ContextKey.as_bytes',
     'hex_api.hasher.ChunkState.start_flag',
     'hex_api.hasher.subtree_len',
@@ -105,32 +96,6 @@ DEFINITIONS = (
 SIGNATURES = """import Claims
 open Aeneas Aeneas.Std Result hex_api HexVerify
 
-#check (@to_hex_nibble_exact :
-    ∀ (n : U8), n.val < 16 →
-      Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call () n = ok (hexNibble n.val))
-
-#check (@hash_to_hex_exact :
-    ∀ (h : Hash),
-      ∃ hex : HexHash,
-        Hash.to_hex h = ok hex ∧
-        ∀ i (hi : i < 32),
-          hex.val[2 * i]'(by have := hex_len hex; omega) =
-            hexNibble ((h.val[i]'(by have := hash_len h; omega)).val / 16) ∧
-          hex.val[2 * i + 1]'(by have := hex_len hex; omega) =
-            hexNibble ((h.val[i]'(by have := hash_len h; omega)).val % 16))
-
-#check (@hash_to_hex_ascii_utf8_safe :
-    ∀ (h : Hash),
-      ∃ hex : HexHash,
-        Hash.to_hex h = ok hex ∧
-        ∀ j (hj : j < 64),
-          isLowerHexByte (hex.val[j]'(by have := hex_len hex; omega)) ∧
-          (hex.val[j]'(by have := hex_len hex; omega)).val < 128)
-
-#check (@hash_to_hex_injective :
-    ∀ (h1 h2 : Hash) (hex : HexHash),
-      Hash.to_hex h1 = ok hex → Hash.to_hex h2 = ok hex → h1 = h2)
-
 #check (@hash_from_slice_exact :
     ∀ (bytes : Slice U8), bytes.val.length = 32 →
       ∃ h : Hash, Hash.from_slice bytes = ok (.Ok h) ∧ h.val = bytes.val)
@@ -146,9 +111,6 @@ open Aeneas Aeneas.Std Result hex_api HexVerify
 #check (@hash_bytes_roundtrip :
     ∀ (bytes : Array U8 32#usize),
       (do let h ← Hash.from_bytes bytes; Hash.as_bytes h) = ok bytes)
-
-#check (@hex_hash_as_bytes_exact :
-    ∀ (hex : HexHash), HexHash.as_bytes hex = ok hex)
 
 #check (@context_key_as_bytes_exact :
     ∀ (k : ContextKey), ContextKey.as_bytes k = ok k)
@@ -280,8 +242,6 @@ EXPECTED_PROFILE_DELTA_DEFS = frozenset({
     'block.Blocks.from_trusted_slot',
     'block.Batch.message_blocks',
     'hasher.subtree_len',
-    'Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call',
-    'Hash.to_hex_loop.body',
 })
 
 _DECL_TOKEN_RE = re.compile(
@@ -375,18 +335,7 @@ def check_axioms(text):
     return {c: sorted(seen[c]) for c in CLAIMS}
 
 
-RELEASE_SHIFTS = (
-    (
-        'def Hash.to_hex.closure.Insts.CoreOpsFunctionFnTupleU8U8.call',
-        '  let i2 ← lift (Std.U8.wrapping_shr i1 4#i32)',
-        '  let i2 ← lift (Std.U8.wrapping_shr i1 (IScalar.hcast .U32 4#i32))',
-    ),
-    (
-        'def Hash.to_hex_loop.body',
-        '    let i1 ← lift (Std.U8.wrapping_shr b 4#i32)',
-        '    let i1 ← lift (Std.U8.wrapping_shr b (IScalar.hcast .U32 4#i32))',
-    ),
-)
+RELEASE_SHIFTS: tuple[tuple[str, str, str], ...] = ()
 
 
 def _apply_scoped_shift(text: str, hdr: str, shift: str, cast: str) -> str:
@@ -447,10 +396,9 @@ def bind_hex(raw_funs: str, prof: str) -> str:
     """Reversible fail-closed binding against raw Aeneas `Funs.lean`:
     - Verify Aeneas emitted `public import Api.Types`, `public import Api.FunsExternal`,
       and `namespace hex_api` as exact uncommented lines once each (zero Host injection).
-    - On `dev`: return `raw_funs` byte-for-byte unchanged.
-    - On `release`: insert `IScalar.hcast .U32 4#i32` on the two `Std.U8.wrapping_shr _ 4#i32`
-      shifts strictly inside `Hash.to_hex.closure...call` and `Hash.to_hex_loop.body`,
-      and verify exact byte-for-byte reversibility against `raw_funs`.
+    - Return `raw_funs` unchanged on `dev` (and on `release` whenever `RELEASE_SHIFTS`
+      is empty; any future scoped release cast entry is checked for byte-for-byte
+      reversibility against `raw_funs`).
     """
     clean_lines = strip_lean_comments(raw_funs).splitlines()
     if clean_lines.count('public import Api.Types') != 1:

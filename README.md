@@ -118,6 +118,12 @@ blake3_servil::initialize(); // once, before any other call
 let hash = blake3_servil::convenience::hash(b"foobarbaz");
 ```
 
+### Crash-only contract (no `catch_unwind`)
+
+In order to make `blake3-servil-core` as secure as possible, we support *only* abort/crash on fault or panic, and disallow any recovery or catch functionality. The benefits include preventing cryptographically-dangerous re-use or disclosure of data after a fault, supporting our goal of achieving full formal verification of `blake3-servil-core`'s public API, and simplifying the code base so that our security and correctness auditing can focus on remaining risks.
+
+`blake3-servil-core` builds out of the box under both `panic = "abort"` and Cargo's default `panic = "unwind"` (without requiring downstream `Cargo.toml` edits): it contains zero unwind-cleanup logic and wraps post-preflight mutating paths with a fail-stop abort guard so any panic after mutation begins terminates the process immediately even under `catch_unwind`. If you require `catch_unwind` recovery behavior, be advised that `blake3-servil-core` does not currently support that use case. Your options include using a different implementation of BLAKE3 (see our list of alternative implementations in [About BLAKE3](#about-blake3)), or forking the source code to add support for `catch_unwind` yourself.
+
 `blake3-servil-core` is strictly `#![no_std]` with zero `alloc` usage, zero Cargo features, zero background threads, and zero third-party runtime or build dependencies (no C compiler needed). It provides all single-threaded hashing paths — including `hash_many` on packed `&[[u8; N]]` slices (`N` = 16, 32, or 64), single-block compression with 64-bit counters, chain and Merkle path operations, extended output (`OutputReader::fill`), zero-alloc `Batch::from_blocks` / `Batch::from_blocks_with`, and stack-waved `hash_each` across x86-64 (SSE4.1/AVX2/AVX-512), AArch64 (NEON/SME2), Tier 2 64-bit RISC-V (`RV64I` + `RVV 1.0 Zve32x/Zvkb`), and Tier 2 Arm Cortex-M (Thumb-2 scalar + 4-lane Helium MVE) — and builds for bare-metal `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv8m.main-none-eabi`, and `thumbv8m.main-none-eabihf` as well as Linux, macOS (Tier 1 AArch64 and Tier 2 Intel `x86_64-apple-darwin`), Tier 1 Windows x86-64 (`x86_64-pc-windows-msvc`/`gnu`), and Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc`/`gnu`). `blake3-servil` wraps `blake3-servil-core` with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), owning heap-allocated `OwnedBatch::new` and 128-byte-aligned `Packed<N>` for the same three widths, and multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::new` + `Pipeline::owned`, fixed-length `OwnedBatch` and `Packed<N>` batches via `Pipeline::batch`, and per-message `Mode` via `Pipeline::message_with`).
 
 The [crate documentation](https://servil-software-factory.github.io/BLAKE3/blake3_servil/) covers the
@@ -138,9 +144,10 @@ and Zooko; the [paper](https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/b
 gives the design and [C2SP](https://c2sp.org/BLAKE3) the specification. It is not a
 password hash; for passwords, use [Argon2](https://github.com/P-H-C/phc-winner-argon2).
 
-Other implementations: [official BLAKE3](https://github.com/BLAKE3-team/BLAKE3) in Rust
-and C, and its [reference implementation](https://github.com/BLAKE3-team/BLAKE3/blob/master/reference_impl/reference_impl.rs),
-the clearest place to see how BLAKE3 works.
+Other implementations:
+- [official BLAKE3](https://github.com/BLAKE3-team/BLAKE3) in Rust and C (and its [reference implementation](https://github.com/BLAKE3-team/BLAKE3/blob/master/reference_impl/reference_impl.rs), the clearest place to see how BLAKE3 works)
+- [Commonware](https://github.com/commonwarexyz/monorepo) (`commonware-cryptography-blake3`) in Rust
+- [lukechampine.com/blake3](https://github.com/lukechampine/blake3) in Go and [zeebo/blake3](https://github.com/zeebo/blake3) in Go
 
 ## What comes from official BLAKE3
 

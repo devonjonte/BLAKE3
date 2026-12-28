@@ -120,7 +120,7 @@ theorem c2spHash_len (input : List U8) : (c2spHash input).length = 32 := by
       change 4 + 4 * t.length = 4 * (t.length + 1); omega
   rw [hsum, Vector.length_toList]; decide
 
-/-- Boundary specification for opaque kernels, `CvStack`, `Stage::len`, `assert_not_poisoned`,
+/-- Boundary specification for opaque kernels, `CvStack`, `Stage::len`,
     and `hash_serial_cold`. -/
 structure RuntimeContract (rt : HasherRuntime) : Prop where
   hash_serial_cold_plain : ∀ (inp : S U8),
@@ -144,9 +144,6 @@ structure RuntimeContract (rt : HasherRuntime) : Prop where
         c2spCompressCV cv blk 64#u8 ctr bfl) h)
   stage_len_exact : ∀ (st : incremental.stage.Stage),
     rt.stage_len st = ok st.staged_len
-  assert_not_poisoned_exact : ∀ (h : incremental.Hasher),
-    (h.state ≠ 512#u16 → rt.assert_not_poisoned h = ok ()) ∧
-    (h.state = 512#u16 → rt.assert_not_poisoned h = fail .panic)
 
 /-- Constructive witness proving `RuntimeContract` is non-vacuous and consistent. -/
 @[instance_reducible]
@@ -165,11 +162,10 @@ def exampleRuntime : HasherRuntime where
         c2spCompressCV cv blk 64#u8 ctr bfl) h)
     else fail .panic
   stage_len st := ok st.staged_len
-  assert_not_poisoned h := if h.state = 512#u16 then fail .panic else ok ()
 
 /-- **Theorem (`HasherVerify.runtime_consistent`):** `RuntimeContract` is constructively satisfiable. -/
 theorem runtime_consistent : ∃ rt : HasherRuntime, RuntimeContract rt := by
-  refine ⟨exampleRuntime, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩
+  refine ⟨exampleRuntime, ⟨?_, ?_, ?_, ?_, ?_, ?_⟩⟩
   · intro inp; refine ⟨_, rfl, ?_⟩; rw [Std.Array.from_val]; exact map_byte_u8of _
   · intro _ _; rfl
   · intro _ _ st _ target
@@ -179,8 +175,5 @@ theorem runtime_consistent : ∃ rt : HasherRuntime, RuntimeContract rt := by
   · intro _ h inp count ctr fl start hle
     change (if hle : _ then _ else _) = _; rw [dite_eq_left hle]
   · intro _; rfl
-  · intro h
-    refine ⟨fun hne => by change (if h.state = 512#u16 then _ else _) = _; simp [hne],
-            fun heq => by change (if h.state = 512#u16 then _ else _) = _; simp [heq]⟩
 
 end HasherVerify

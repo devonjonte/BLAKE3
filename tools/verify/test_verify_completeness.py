@@ -156,6 +156,201 @@ class VerifyCompletenessTests(unittest.TestCase):
         self.assertIn("tools/verify/api/run.py", readme, "README.md must document one-command tools/verify/api/run.py")
         self.assertIn("tools/verify/api/run.py", quality, "QUALITY.md must document one-command tools/verify/api/run.py")
 
+    def test_core_production_drop_impls_are_crash_only(self):
+        """Production `blake3-servil-core` follows a crash-only contract: only
+        reviewed non-recovery `Drop` guards (`Failed` fail-stop and `Sme2Turn`
+        normal resource release) may exist in compiled production MIR.
+        Verify `tools/verify/check_mir_drops.py` covers every supported
+        `(target_arch, target_os, MVE)` combination accepted by `build/target.rs`
+        and that `.github/workflows/ci.yml` executes both groups."""
+        import check_mir_drops as cmd
+
+        supported_pairs = _parse_build_target_supported_pairs((REPO / "build" / "target.rs").read_text())
+        expected_matrix: set[tuple[str, str, bool]] = set()
+        for arch, os_name in supported_pairs:
+            expected_matrix.add((arch, os_name, False))
+            if arch == "arm":
+                expected_matrix.add((arch, os_name, True))
+        # Independently derive `(arch, os, mve)` from each actual Rust target triple + flags
+        # rather than trusting spec metadata blindly.
+        covered_matrix: set[tuple[str, str, bool]] = set()
+        for target, extra, meta in (*cmd.STANDARD_SPECS, *cmd.BUILD_STD_SPECS):
+            derived = _derive_target_meta(target, extra)
+            self.assertEqual(meta, derived, f"spec metadata mismatch for {target!r} {extra!r}: {meta} != {derived}")
+            covered_matrix.add(derived)
+        self.assertEqual(
+            covered_matrix,
+            expected_matrix,
+            f"check_mir_drops.py matrix does not match build/target.rs: "
+            f"missing={sorted(expected_matrix - covered_matrix)}, extra={sorted(covered_matrix - expected_matrix)}",
+        )
+        # Ensure no duplicate `(target, flags)` specs across groups.
+        spec_keys = [(t, f) for t, f, _ in (*cmd.STANDARD_SPECS, *cmd.BUILD_STD_SPECS)]
+        self.assertEqual(len(spec_keys), len(set(spec_keys)), f"duplicate MIR specs: {spec_keys}")
+        assert_ci_invokes_mir_drop_audit(self.ci)
+
+    def test_mir_drop_checker_rejects_crate_root_and_unknown_drops(self):
+        """Compiler-resolved MIR Drop checker must accept only the exact two
+        crash-only Drop impls and fail closed (raising RuntimeError, safe under
+        `python3 -O`) on crate-root, generic, duplicate, missing, or unrecognized
+        `::drop(` MIR functions."""
+        import check_mir_drops as cmd
+
+        good_mir = (
+            "fn platform::<impl at src/platform.rs:164:1: 164:23>::drop(_1: &mut Sme2Turn) -> () {\n"
+            "fn self_test::<impl at src/self_test.rs:433:1: 433:21>::drop(_1: &mut Failed) -> () {\n"
+        )
+        self.assertEqual(cmd.check_mir_drop_impls(good_mir), list(cmd.ALLOWED_MIR_DROPS))
+        for bad_line in (
+            "fn <impl at src/lib.rs:1589:19: 1589:41>::drop(_1: &mut Guard) -> () {\n",
+            "fn foo::<impl at src/a.rs:1:1: 1:20>::drop(_1: &mut Guard<T>) -> () {\n",
+            "fn self_test::<impl at src/self_test.rs:433:1: 433:21>::drop(_1: &mut Failed) -> () {\n",
+            "fn weird::drop(_1: usize) -> usize {\n",
+        ):
+            with self.assertRaises(RuntimeError, msg=bad_line):
+                cmd.check_mir_drop_impls(good_mir + bad_line)
+        with self.assertRaises(RuntimeError):
+            cmd.check_mir_drop_impls("")
+
+    def test_mir_drop_orchestrator_runs_all_specs_and_catches_mve_only_drop(self):
+        """Directly execute `check_mir_drops.run_audit` with a mocked compiler:
+        verify every spec is compiled with its exact target, `-Zbuild-std=core`
+        flag, and `RUSTFLAGS`, and verify an extra Drop emitted ONLY when
+        `-C target-cpu=cortex-m55` is present fails the audit."""
+        import check_mir_drops as cmd
+
+        good_mir = (
+            "fn platform::<impl at src/platform.rs:164:1: 164:23>::drop(_1: &mut Sme2Turn) -> () {\n"
+            "fn self_test::<impl at src/self_test.rs:433:1: 433:21>::drop(_1: &mut Failed) -> () {\n"
+        )
+        mve_bad_mir = good_mir + "fn outer::<impl at src/guard.rs:3:1: 3:21>::drop(_1: &mut Guard) -> () {\n"
+
+        def make_runner(recorded, *, fail_on_mve: bool):
+            def fake_run(argv, *, cwd=None, env=None, check=True):
+                recorded.append((list(argv), dict(env or {})))
+                if argv[0] == "rustup":
+                    return None
+                target = argv[argv.index("--target") + 1]
+                out_dir = Path(env["CARGO_TARGET_DIR"])
+                mir_file = out_dir / target / "release" / "deps" / "blake3_servil_core-test.mir"
+                mir_file.parent.mkdir(parents=True, exist_ok=True)
+                is_mve = "cortex-m55" in env.get("RUSTFLAGS", "")
+                mir_file.write_text(mve_bad_mir if (fail_on_mve and is_mve) else good_mir)
+                return None
+
+            return fake_run
+
+        # Clean run: both groups execute all 18 specs with exact flags and isolated dirs.
+        rec_std: list[tuple[list[str], dict[str, str]]] = []
+        res_std = cmd.run_audit(cmd.STANDARD_SPECS, build_std=False, install_targets=True, runner=make_runner(rec_std, fail_on_mve=False))
+        self.assertEqual(len(res_std), len(cmd.STANDARD_SPECS))
+        self.assertEqual(rec_std[0][0][:3], ["rustup", "target", "add"])
+        rustc_calls = rec_std[1:]
+        self.assertEqual(len(rustc_calls), len(cmd.STANDARD_SPECS))
+        for (argv, env), (target, extra, _) in zip(rustc_calls, cmd.STANDARD_SPECS):
+            self.assertEqual(
+                argv,
+                ["sh", "tools/ci-locked.sh", "rustc", "-p", "blake3-servil-core", "--release", "--lib", "--target", target, "--", "--emit=mir"],
+            )
+            self.assertEqual(env["RUSTFLAGS"], f"-D warnings {extra}".strip())
+            self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", env)
+
+        rec_bstd: list[tuple[list[str], dict[str, str]]] = []
+        res_bstd = cmd.run_audit(cmd.BUILD_STD_SPECS, build_std=True, install_targets=True, runner=make_runner(rec_bstd, fail_on_mve=False))
+        self.assertEqual(len(res_bstd), len(cmd.BUILD_STD_SPECS))
+        self.assertEqual(rec_bstd[0][0], ["rustup", "component", "add", "rust-src"])
+        for (argv, env), (target, extra, _) in zip(rec_bstd[1:], cmd.BUILD_STD_SPECS):
+            self.assertEqual(
+                argv,
+                ["sh", "tools/ci-locked.sh", "rustc", "-Zbuild-std=core", "-p", "blake3-servil-core", "--release", "--lib", "--target", target, "--", "--emit=mir"],
+            )
+            self.assertEqual(env["RUSTFLAGS"], f"-D warnings {extra}".strip())
+
+        # Negative control: MVE-only Drop (triggered only by `-C target-cpu=cortex-m55`) MUST fail.
+        rec_bad: list[tuple[list[str], dict[str, str]]] = []
+        with self.assertRaisesRegex(RuntimeError, "cortex-m55"):
+            cmd.run_audit(cmd.STANDARD_SPECS, build_std=False, runner=make_runner(rec_bad, fail_on_mve=True))
+
+        # Causal CI wiring controls: commenting out or removing either invocation fails.
+        for needle in (
+            "python3 -I -B tools/verify/check_mir_drops.py --group standard --install-targets",
+            "python3 -I -B tools/verify/check_mir_drops.py --group build-std --install-targets",
+        ):
+            commented = self.ci.replace(needle, f"# {needle}", 1)
+            self.assertNotEqual(commented, self.ci)
+            with self.assertRaises(AssertionError, msg=f"commenting out {needle!r} was not caught"):
+                assert_ci_invokes_mir_drop_audit(commented)
+
+
+def _derive_target_meta(target: str, extra_flags: str) -> tuple[str, str, bool]:
+    """Independently derive `(target_arch, target_os, cortex_m_mve)` from a Rust
+    target triple and `extra_flags`."""
+    parts = target.split("-")
+    raw_arch = parts[0]
+    if raw_arch == "x86_64":
+        arch = "x86_64"
+    elif raw_arch == "aarch64":
+        arch = "aarch64"
+    elif raw_arch.startswith("riscv64"):
+        arch = "riscv64"
+    elif raw_arch.startswith("thumbv8m"):
+        arch = "arm"
+    else:
+        raise AssertionError(f"unrecognized target arch in {target!r}")
+    os_part = parts[1] if arch == "arm" else (parts[2] if len(parts) >= 3 else "")
+    if os_part == "darwin":
+        os_name = "macos"
+    elif os_part in ("linux", "windows", "none", "freebsd", "openbsd", "netbsd"):
+        os_name = os_part
+    else:
+        raise AssertionError(f"unrecognized target os in {target!r}")
+    mve = arch == "arm" and ("cortex-m55" in extra_flags or "cortex-m85" in extra_flags or "+mve" in extra_flags)
+    return (arch, os_name, mve)
+
+
+def _parse_build_target_supported_pairs(target_rs: str) -> set[tuple[str, str]]:
+    """Parse every `(arch, os)` combination accepted by `build/target.rs`'s
+    `match (arch.as_str(), os.as_str(), ptr_width.as_str())` allowlist."""
+    m = re.search(r"match\s*\(arch\.as_str\(\),\s*os\.as_str\(\),\s*ptr_width\.as_str\(\)\)\s*\{(.*?)_\s*=>\s*false", target_rs, re.S)
+    if m is None:
+        raise AssertionError("could not locate target match block in build/target.rs")
+    pairs: set[tuple[str, str]] = set()
+    for line in m.group(1).splitlines():
+        code = line.split("//", 1)[0].strip()
+        if "=>" not in code:
+            continue
+        arm = re.match(r"^\(([^,]+),\s*([^,]+),\s*\"(?:32|64)\"\)\s*=>", code)
+        if arm is None:
+            raise AssertionError(f"unparsed target arm in build/target.rs: {code!r}")
+        arches = re.findall(r'"([^"]+)"', arm.group(1))
+        oses = re.findall(r'"([^"]+)"', arm.group(2))
+        if not arches or not oses:
+            raise AssertionError(f"empty arch/os list in arm: {code!r}")
+        for a in arches:
+            for o in oses:
+                pairs.add((a, o))
+    return pairs
+
+
+def assert_ci_invokes_mir_drop_audit(ci_text: str) -> None:
+    """Verify `.github/workflows/ci.yml`'s `library_tests` job executes both
+    `--group standard` and `--group build-std` invocations of
+    `tools/verify/check_mir_drops.py` as live (uncommented) commands."""
+    if "\n  library_tests:\n" not in ci_text:
+        raise AssertionError("missing `library_tests` job in .github/workflows/ci.yml")
+    job = ci_text.split("\n  library_tests:\n", 1)[1]
+    job = re.split(r"\n  [\w-]+:", job, maxsplit=1)[0]
+    active_lines = [
+        ln.strip() for ln in job.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    std_cmd = "python3 -I -B tools/verify/check_mir_drops.py --group standard --install-targets"
+    bstd_cmd = "python3 -I -B tools/verify/check_mir_drops.py --group build-std --install-targets"
+    if not any(ln == std_cmd or ln == f"run: {std_cmd}" for ln in active_lines):
+        raise AssertionError(f"missing active `{std_cmd}` in CI `library_tests` job")
+    if not any(ln == bstd_cmd or ln == f"run: {bstd_cmd}" for ln in active_lines):
+        raise AssertionError(f"missing active `{bstd_cmd}` in CI `library_tests` job")
+
 
 if __name__ == "__main__":
     unittest.main()

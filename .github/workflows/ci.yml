@@ -174,6 +174,23 @@ jobs:
     # The release profile, for the optimizer's own behavior (default profile
     # already ran above).
     - run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --release
+    # Crash-only contract audit: verify release `--lib` compiles cleanly under
+    # both `panic = "abort"` and default `panic = "unwind"` (no downstream
+    # Cargo.toml edits required) and compiler-resolved MIR contains only
+    # crash-only `Drop` impls (`Sme2Turn` and `self_test::Failed`).
+    - name: crash-only MIR Drop audit
+      shell: bash
+      run: |
+        sh tools/ci-locked.sh build -p blake3-servil-core --release --lib
+        RUSTFLAGS="-D warnings -C panic=unwind" sh tools/ci-locked.sh build -p blake3-servil-core --release --lib
+        sh tools/ci-locked.sh doc -p blake3-servil-core --release --lib --no-deps
+        # Compiler-resolved MIR Drop audit across all 18 target_arch × target_os × MVE
+        # configurations accepted by build/target.rs (14 standard targets on both
+        # stable & nightly; 4 `-Zbuild-std=core` BSD targets on nightly).
+        python3 -I -B tools/verify/check_mir_drops.py --group standard --install-targets
+    - name: crash-only MIR Drop audit (-Zbuild-std=core targets)
+      if: matrix.channel == 'nightly'
+      run: python3 -I -B tools/verify/check_mir_drops.py --group build-std --install-targets
     # The crate with the pool and the stream (threads/).
     - name: threads
       run: sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast && sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --release && sh tools/ci-locked.sh test --doc -p blake3-servil
@@ -287,11 +304,10 @@ jobs:
         done
 
   windows_tier2:
-    # Tier 2: Windows x86-64 MSVC full native test suite (core + threads +
+    # Tier 1 Windows x86-64 MSVC full native test suite (core + threads +
     # test_vectors + doctests + Windows guard pages + Windows fail-stop), plus
-    # zero-C-compiler cross-compile checks for x86_64-pc-windows-gnu and
-    # aarch64-pc-windows-msvc. Same proved assembly kernels and correctness bar
-    # as Tier 1; best-effort speed (no native Windows timing gate).
+    # zero-C-compiler cross-compile checks for Tier 1 x86_64-pc-windows-gnu and
+    # Tier 2 aarch64-pc-windows-msvc. (Job key/name kept stable for CI checks.)
     name: "Windows Tier 2 (x86-64 MSVC + GNU/Arm64 build)"
     needs: scope
     if: needs.scope.outputs.threads_isa == 'true'
@@ -348,26 +364,27 @@ jobs:
         ar x qemu-user_11.1.2+ds-3_amd64.deb data.tar.xz && tar xJf data.tar.xz ./usr/bin/qemu-riscv64
         sudo install usr/bin/qemu-riscv64 /usr/local/bin/qemu-riscv64 && qemu-riscv64 --version
     - run: rustup target add riscv64gc-unknown-linux-musl riscv64imac-unknown-none-elf
-    # The self_test::stops subprocess tests re-exec the test binary directly
-    # (Command::new(current_exe)), which an x86-64 host cannot do for a riscv64
-    # ELF without binfmt; that stop behavior is architecture-independent and is
-    # exercised natively by the x86-64 and AArch64 jobs, so it is filtered here.
+    # Subprocess fail-stop tests (`self_test::stops`, `test_a_waiting_thread_takes_the_verdict`,
+    # and `*_aborts_fail_stop`) re-exec the test binary directly
+    # (`Command::new(current_exe)`), which an x86-64 host cannot do for a
+    # riscv64 ELF without binfmt; that stop behavior is architecture-independent
+    # and is exercised natively by the x86-64 and AArch64 jobs, so it is filtered here.
     - name: core lib tests, as rv64 scalar (QEMU)
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict) and not test(_aborts_fail_stop)'
       env:
         RUSTFLAGS: "-C target-feature=+crt-static"
         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rv64"
         BLAKE3_EMULATED: 1
     - name: core lib tests, as rv64 Zve32x VLEN=128 (QEMU, integer-only RVV 1.0)
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict) and not test(_aborts_fail_stop)'
       env:
         RUSTFLAGS: "-C target-feature=+crt-static"
         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUNNER: "qemu-riscv64 -cpu rv64,zve32x=true,vlen=128"
         BLAKE3_EMULATED: 1
     - name: core lib tests, as RVA23 Zve32x+Zvkb VLEN=256 (QEMU)
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict)'
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests --target riscv64gc-unknown-linux-musl -E 'not test(self_test::stops) and not test(test_a_waiting_thread_takes_the_verdict) and not test(_aborts_fail_stop)'
       env:
         RUSTFLAGS: "-C target-feature=+crt-static"
         CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: rust-lld

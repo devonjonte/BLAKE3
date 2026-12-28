@@ -7,7 +7,7 @@ open Aeneas Aeneas.Std Result
 namespace hasher_api
 
 /-- Abstract runtime boundary for opaque platform kernels, `CvStack` storage primitives,
-    `Stage::len`, `Hasher::assert_not_poisoned`, and `hash_serial_cold`. -/
+    `Stage::len`, and `hash_serial_cold`. -/
 class HasherRuntime where
   hash_serial_cold : Slice U8 → Std.Array U32 8#usize → U8 → Result Hash
   cv_stack_push : hasher.CvStack → Std.Array U8 32#usize → Result hasher.CvStack
@@ -17,7 +17,6 @@ class HasherRuntime where
   compress_blocks :
     platform.Platform → Std.Array U32 8#usize → Slice U8 → Usize → U64 → U8 → U8 → Result (Std.Array U32 8#usize)
   stage_len : incremental.stage.Stage → Result Usize
-  assert_not_poisoned : incremental.Hasher → Result Unit
 
 /-- UTF-8 byte-slice conversion for string literals inside `hasher_api`, avoiding `by decide`
     string-literal reduction proofs in Lean 4.36 `leanchecker --from-export`. -/
@@ -111,6 +110,5 @@ def hasher.CvStack.merge [rt : HasherRuntime] {H : Type _} (h : hasher.Hooks H) 
 def platform.Platform.compress_in_place [rt : HasherRuntime] := rt.compress_in_place
 def platform.Platform.compress_blocks [rt : HasherRuntime] := rt.compress_blocks
 def incremental.stage.Stage.len [rt : HasherRuntime] := rt.stage_len
-def incremental.Hasher.assert_not_poisoned [rt : HasherRuntime] := rt.assert_not_poisoned
 
 end hasher_api

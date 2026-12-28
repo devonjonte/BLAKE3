@@ -30,7 +30,7 @@ CASES = (
         'new_with_domain_wrong_state',
         'src/incremental.rs',
         '        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::from_hint(length_hint) }\n    }\n\n    /// Keep this `Hasher`\'s updates',
-        '        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::POISONED }\n    }\n\n    /// Keep this `Hasher`\'s updates',
+        '        Self { core: HasherCore { domain: d, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new(), state: HasherState::Finishing(HintCode::NONE) }\n    }\n\n    /// Keep this `Hasher`\'s updates',
         'GroupPush',
         'dev',
     ),
@@ -107,30 +107,10 @@ CASES = (
         'release',
     ),
     (
-        'finalize_drops_poison_guard',
-        'src/incremental.rs',
-        '    pub fn finalize(&self) -> Hash {\n'
-        '        self.assert_not_poisoned();',
-        '    pub fn finalize(&self) -> Hash {\n'
-        '        let _ = self.state;',
-        'Lifecycle',
-        'dev',
-    ),
-    (
         'finalize_wrong_domain_flags',
         'src/incremental.rs',
         '            return crate::hash_serial_from(self.core.chunk_state.platform(), self.stage.as_bytes(), self.fresh_key(), self.core.domain.flags(), false);',
         '            return crate::hash_serial_from(self.core.chunk_state.platform(), self.stage.as_bytes(), self.fresh_key(), 0, false);',
-        'Lifecycle',
-        'release',
-    ),
-    (
-        'finalize_xof_drops_poison_guard',
-        'src/incremental.rs',
-        '    pub fn finalize_xof(&self) -> OutputReader {\n'
-        '        self.assert_not_poisoned();',
-        '    pub fn finalize_xof(&self) -> OutputReader {\n'
-        '        let _ = self.state;',
         'Lifecycle',
         'release',
     ),

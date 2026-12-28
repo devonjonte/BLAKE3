@@ -241,7 +241,7 @@ impl Hasher {
     /// up to `1 MiB` on AArch64). Every byte read is hashed before returning
     /// an error.
     pub fn update_reader(&mut self, reader: impl std::io::Read) -> std::io::Result<&mut Self> {
-        // Trigger poison check before touching the reader, matching `update`.
+        // Trigger core entry precondition checks before touching the reader, matching `update`.
         self.0.update(&[]);
         crate::io::copy_wide(reader, self)?;
         Ok(self)

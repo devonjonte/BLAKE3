@@ -324,7 +324,7 @@ def retain(lib, dep, work, folder, host, target):
             src.with_suffix(suffix).rename(archive.with_suffix(suffix))
     native = host == target
     client = folder/('chunk_client' if native else 'chunk_client.o')
-    run('rustc', '--edition=2024', '-O', '--target', target, '-L', f'dependency={dest}',
+    run('rustc', '--edition=2024', '-O', '-C', 'panic=abort', '--target', target, '-L', f'dependency={dest}',
         '--extern', f'blake3_servil_core={core}', '--extern', f'blake3_servil_core={core.with_suffix(".rmeta")}',
         '--emit=link' if native else '--emit=obj', '-o', client, work/'source'/check.API/'chunk_client.rs')
     if native:

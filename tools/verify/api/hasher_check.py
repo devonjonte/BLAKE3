@@ -1,5 +1,5 @@
 """Extract unmodified blake3-servil-core hasher/incremental/Hash/convenience APIs
-with Charon + Aeneas, prove 21 Lean claims against C2SP Blake3.lean, and replay
+with Charon + Aeneas, prove 20 Lean claims against C2SP Blake3.lean, and replay
 the exported proof certificate with leanchecker in both dev and release profiles.
 
 Run from the repository root:
@@ -40,8 +40,6 @@ START_FROM = (
     'crate::incremental::Hasher::clear_finishing',
     'crate::incremental::Hasher::count',
     'crate::incremental::Hasher::is_plain_single_chunk_staged',
-    'crate::incremental::HasherState::encode',
-    'crate::incremental::HasherState::decode',
     'crate::incremental::HasherState::from_hint',
 )
 
@@ -51,7 +49,6 @@ OPAQUE = (
     'crate::hasher::_::push',
     'crate::incremental::stage::Stage',
     'crate::incremental::stage::_::len',
-    'crate::incremental::_::assert_not_poisoned',
     'crate::hash_serial_cold',
     'crate::platform::_::compress_in_place',
     'crate::platform::_::compress_blocks',
@@ -72,7 +69,6 @@ CLAIMS = (
     'HasherVerify.hash_from_slice_err',
     'HasherVerify.convenience_hash_c2sp',
     'HasherVerify.hint_code_from_hint_exact',
-    'HasherVerify.hasher_state_decode_encode',
     'HasherVerify.hasher_state_from_hint_ready',
     'HasherVerify.check_input_room_ok',
     'HasherVerify.check_input_room_overflow',
@@ -95,8 +91,6 @@ DEFINITIONS = (
     'hasher_api.Hash.from_slice',
     'hasher_api.convenience.hash',
     'hasher_api.incremental.HintCode.from_hint',
-    'hasher_api.incremental.HasherState.encode',
-    'hasher_api.incremental.HasherState.decode',
     'hasher_api.incremental.HasherState.from_hint',
     'hasher_api.incremental.check_input_room',
     'hasher_api.incremental.Hasher.mark_finishing',
@@ -125,10 +119,11 @@ open Aeneas Aeneas.Std Result hasher_api HasherVerify
       ∃ c : incremental.HintCode,
         incremental.HintCode.from_hint hint = ok c ∧
         c.val = hintCodeSpec (hint.map UScalar.val) ∧ c.val ≤ 253)
-#check (hasher_state_decode_encode :
-    ∀ [HasherRuntime] (ps : incremental.PackedState),
-      (match ps with | .Ready c => c.val ≤ 253 | .Finishing c => c.val ≤ 253 | .Poisoned => True) →
-      (do let s ← incremental.HasherState.encode ps; incremental.HasherState.decode s) = ok ps)
+#check (hasher_state_from_hint_ready :
+    ∀ [HasherRuntime] (hint : Option U64),
+      ∃ c : incremental.HintCode,
+        incremental.HasherState.from_hint hint = ok (.Ready c) ∧
+        c.val = hintCodeSpec (hint.map UScalar.val) ∧ c.val ≤ 253)
 #check (check_input_room_ok :
     ∀ [HasherRuntime] (count : U64) (incoming : Usize),
       count.val + incoming.val < 2 ^ 64 → incremental.check_input_room count incoming = ok ())
@@ -136,19 +131,21 @@ open Aeneas Aeneas.Std Result hasher_api HasherVerify
     ∀ [HasherRuntime] (count : U64) (incoming : Usize),
       2 ^ 64 ≤ count.val + incoming.val → incremental.check_input_room count incoming = fail .panic)
 #check (mark_finishing_exact :
-    ∀ [rt : HasherRuntime], RuntimeContract rt → ∀ (h : incremental.Hasher),
-      (h.state = 512#u16 → incremental.Hasher.mark_finishing h = fail .panic) ∧
-      (h.state ≠ 512#u16 →
-        incremental.Hasher.mark_finishing h =
-          ok (decide ((h.state &&& 256#u16) ≠ 0#u16), { h with state := h.state ||| 256#u16 })))
+    ∀ [HasherRuntime] (h : incremental.Hasher),
+      (∀ c, h.state = .Ready c →
+        incremental.Hasher.mark_finishing h = ok (false, { h with state := .Finishing c })) ∧
+      (∀ c, h.state = .Finishing c →
+        incremental.Hasher.mark_finishing h = ok (true, h)))
 #check (clear_finishing_exact :
-    ∀ [rt : HasherRuntime], RuntimeContract rt → ∀ (h : incremental.Hasher),
-      incremental.Hasher.clear_finishing h = ok { h with state := h.state &&& ~~~256#u16 } ∧
-      ((h.state &&& 256#u16) = 0#u16 → h.state ≠ 512#u16 →
+    ∀ [HasherRuntime] (h : incremental.Hasher),
+      (∀ c, h.state = .Finishing c →
+        incremental.Hasher.clear_finishing h = ok { h with state := .Ready c }) ∧
+      (∀ c, h.state = .Ready c →
+        incremental.Hasher.clear_finishing h = ok h) ∧
+      (∀ c, h.state = .Ready c →
         (do let (was, h1) ← incremental.Hasher.mark_finishing h
             let h2 ← incremental.Hasher.clear_finishing h1
-            ok (was, h2)) = ok (false, h)) ∧
-      (h.state = 512#u16 → incremental.Hasher.clear_finishing h = ok h))
+            ok (was, h2)) = ok (false, h)))
 #check (hasher_push_exact :
     ∀ [rt : HasherRuntime], RuntimeContract rt →
       ∀ {H : Type} (hi : hasher.Hooks H) (k : hasher.Kernels H)

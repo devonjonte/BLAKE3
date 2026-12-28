@@ -29,38 +29,6 @@ from control_result import require_rejection
 # (name, rel_path, old_text, new_text, expected_module, profile)
 CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
-        'to_hex_wrong_letter_offset',
-        'src/lib.rs',
-        "        let nibble = |n: u8| b'0' + n + ((n + 6) >> 4) * 39;",
-        "        let nibble = |n: u8| b'0' + n + ((n + 6) >> 4) * 38;",
-        'HexAndHash',
-        'dev',
-    ),
-    (
-        'to_hex_wrong_shift_threshold',
-        'src/lib.rs',
-        "        let nibble = |n: u8| b'0' + n + ((n + 6) >> 4) * 39;",
-        "        let nibble = |n: u8| b'0' + n + ((n + 5) >> 4) * 39;",
-        'HexAndHash',
-        'release',
-    ),
-    (
-        'to_hex_swap_nibble_order',
-        'src/lib.rs',
-        '            bytes[2 * i] = nibble(b >> 4);\n            bytes[2 * i + 1] = nibble(b & 0xf);',
-        '            bytes[2 * i + 1] = nibble(b >> 4);\n            bytes[2 * i] = nibble(b & 0xf);',
-        'HexAndHash',
-        'dev',
-    ),
-    (
-        'to_hex_wrong_low_mask',
-        'src/lib.rs',
-        '            bytes[2 * i + 1] = nibble(b & 0xf);',
-        '            bytes[2 * i + 1] = nibble(b & 0x7);',
-        'HexAndHash',
-        'release',
-    ),
-    (
         'hash_from_slice_flip_first_byte',
         'src/lib.rs',
         '    pub fn from_slice(bytes: &[u8]) -> Result<Self, core::array::TryFromSliceError> {\n        Ok(Self::from_bytes(bytes.try_into()?))\n    }',
@@ -89,14 +57,6 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
         'src/lib.rs',
         '    pub const fn as_bytes(&self) -> &[u8; OUT_LEN] {\n        &self.0\n    }',
         '    pub const fn as_bytes(&self) -> &[u8; OUT_LEN] {\n        &[0u8; OUT_LEN]\n    }',
-        'HexAndHash',
-        'release',
-    ),
-    (
-        'hex_hash_as_bytes_return_zero',
-        'src/lib.rs',
-        '    pub fn as_bytes(&self) -> &[u8; 2 * OUT_LEN] {\n        &self.0\n    }',
-        '    pub fn as_bytes(&self) -> &[u8; 2 * OUT_LEN] {\n        &[0u8; 2 * OUT_LEN]\n    }',
         'HexAndHash',
         'release',
     ),
@@ -232,15 +192,10 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
 
 # Direct mapping from each planted control to the Rust item it mutates.
 CONTROL_ROOTS: dict[str, str] = {
-    'to_hex_wrong_letter_offset': 'crate::Hash::to_hex',
-    'to_hex_wrong_shift_threshold': 'crate::Hash::to_hex',
-    'to_hex_swap_nibble_order': 'crate::Hash::to_hex',
-    'to_hex_wrong_low_mask': 'crate::Hash::to_hex',
     'hash_from_slice_flip_first_byte': 'crate::Hash::from_slice',
     'hash_as_slice_return_empty': 'crate::Hash::as_slice',
     'hash_from_bytes_flip_first_byte': 'crate::Hash::from_bytes',
     'hash_as_bytes_return_zero': 'crate::Hash::as_bytes',
-    'hex_hash_as_bytes_return_zero': 'crate::HexHash::as_bytes',
     'context_key_as_bytes_return_zero': 'crate::ContextKey::as_bytes',
     'chunk_state_start_flag_clear_flag': 'crate::hasher::ChunkState::start_flag',
     'subtree_len_halve_leading_zeros_shift': 'crate::hasher::subtree_len',
@@ -262,15 +217,10 @@ CONTROL_ROOTS: dict[str, str] = {
 # Required case-specific tokens in Lean's proof-error output so generic shape
 # mismatches (e.g. a semantically equivalent refactor) cannot pass as a control.
 CASE_EVIDENCE: dict[str, tuple[str, ...]] = {
-    'to_hex_wrong_letter_offset': ('38#u8', 'ok (hexNibble ↑n)'),
-    'to_hex_wrong_shift_threshold': ('wrapping_add 5#u8', 'ok (hexNibble ↑n)'),
-    'to_hex_swap_nibble_order': ('bytes.update idx1 (hexNibble ↑hi_n)', 'bytes1.update idx0 (hexNibble ↑(b &&& 15#u8))'),
-    'to_hex_wrong_low_mask': ('b &&& 7#u8', 'bytes1.update idx1'),
     'hash_from_slice_flip_first_byte': ('^^^ 1#u8', 'update 0#usize'),
     'hash_as_slice_return_empty': ('Hash.from_slice (Std.Array.empty U8).to_slice = ok (core.result.Result.Ok h)',),
     'hash_from_bytes_flip_first_byte': ('^^^ 1#u8', 'update 0#usize'),
     'hash_as_bytes_return_zero': ('Array.repeat 32#usize 0#u8 = bytes',),
-    'hex_hash_as_bytes_return_zero': ('Array.repeat 64#usize 0#u8', 'ok hex'),
     'context_key_as_bytes_return_zero': ('Array.repeat 32#usize 0#u8', 'ok k'),
     'chunk_state_start_flag_clear_flag': ('h0 : self.blocks_compressed = 0#u8', '⊢ False'),
     'subtree_len_halve_leading_zeros_shift': ('sh / 2#u32', 'ok len_u'),

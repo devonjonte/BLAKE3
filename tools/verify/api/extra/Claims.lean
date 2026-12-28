@@ -2,8 +2,8 @@ import CtDesc
 import DomainMode
 import TreeAlgebra
 
-/-! Top-level claims manifest for `tools/verify/api/extra/` (27 public statements
-    across 22 unmodified `blake3-servil-core` roots, zero `src/` edits). -/
+/-! Top-level claims manifest for `tools/verify/api/extra/` (26 public statements
+    across 21 unmodified `blake3-servil-core` roots, zero `src/` edits). -/
 open ExtraVerify
 
 #print axioms ExtraVerify.runtime_consistent
@@ -11,7 +11,6 @@ open ExtraVerify
 #print axioms ExtraVerify.eq_slice_32_exact
 #print axioms ExtraVerify.context_key_roundtrip
 #print axioms ExtraVerify.hash_as_slice_exact
-#print axioms ExtraVerify.hex_hash_as_bytes_exact
 #print axioms ExtraVerify.input_new_zero_pad
 #print axioms ExtraVerify.context_key_c2sp
 #print axioms ExtraVerify.domain_plain_c2sp

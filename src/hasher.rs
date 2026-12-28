@@ -673,24 +673,6 @@ impl ChunkState {
         self.chunk_counter = counter;
     }
 
-    /// Saturate the chunk counter and in-chunk byte offset to `2^64 - 1`
-    /// bytes so any subsequent non-empty update enters `gather_part`'s
-    /// existing cold overflow branch with zero extra hot-path checks (#465).
-    /// Only the count fields are saturated; `cv`, `buf`, and the `CvStack`
-    /// beside them are never hashed while `HasherState::Poisoned` is set
-    /// because every hashing reader checks `assert_not_poisoned()` first
-    /// (`Clone` copies the fields along with the poisoned state).
-    #[cold]
-    pub(crate) fn saturate_count(&mut self) {
-        const MAX_CHUNK_COUNTER: u64 = (1u64 << 54) - 1;
-        const MAX_BLOCKS_COMPRESSED: u8 = 15;
-        const MAX_BUF_LEN: u8 = 63;
-        const _: () = assert!(MAX_CHUNK_COUNTER * CHUNK_LEN as u64 + MAX_BLOCKS_COMPRESSED as u64 * BLOCK_LEN as u64 + MAX_BUF_LEN as u64 == u64::MAX);
-        self.chunk_counter = MAX_CHUNK_COUNTER;
-        self.blocks_compressed = MAX_BLOCKS_COMPRESSED;
-        self.buf_len = MAX_BUF_LEN;
-    }
-
     /// The bytes so far.
     pub fn count(&self) -> usize {
         BLOCK_LEN * self.blocks_compressed as usize + self.buf_len as usize
@@ -1180,13 +1162,13 @@ mod test {
                 w => panic!("no fixed golden vector for width {w}"),
             };
             let asked = hooks.parents.borrow().len();
-            assert_eq!(final_node(&k, &chunk, &stack).root_bytes(), *crate::Hash::from_hex(want_64g).unwrap().as_bytes());
+            assert_eq!(final_node(&k, &chunk, &stack).root_bytes(), crate::test_support::from_hex(want_64g));
             assert_eq!(hooks.parents.borrow()[asked..], layers, "rows of {width}: the output's parents, each layer in as few calls as take it");
             // And with a hundred bytes more, in a chunk of their own after the stack's 64 groups.
             let asked = hooks.parents.borrow().len();
             let mut tail = k.new_chunk((64 * width) as u64);
             tail.update(&input[64 * group..]);
-            assert_eq!(above(&k, &stack, 1, tail.output()).root_bytes(), *crate::Hash::from_hex(want_all).unwrap().as_bytes());
+            assert_eq!(above(&k, &stack, 1, tail.output()).root_bytes(), crate::test_support::from_hex(want_all));
             assert_eq!(hooks.parents.borrow()[asked..], layers, "rows of {width}: the same layers under the bytes that follow");
         }
         // A single live row folds through `get` (ending with scalar `parent`
@@ -1226,7 +1208,7 @@ mod test {
                 hasher.update(&input[total..total + len]);
                 total += len;
             }
-            let want = *crate::Hash::from_hex(want_hex).unwrap().as_bytes();
+            let want = crate::test_support::from_hex(want_hex);
             let got = std::thread::scope(|s| {
                 std::thread::Builder::new()
                     .name(std::string::String::from("digest-reader"))
