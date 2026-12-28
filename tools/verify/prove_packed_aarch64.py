@@ -254,6 +254,60 @@ def prove_neon_x4_one_block(obj, groups, trunc16=False):
     return m.steps
 
 
+def prove_neon_x3_sha3_one_block(obj, groups):
+    """Prove `blake3_servil_neon_x3_sha3_one_block` (compact ~1.6 KiB rolled
+    FEAT_SHA3 3-lane hybrid: 1 scalar lane + 2 dup-layout `xar` NEON lanes)
+    for ALL symbolic `input` (64-byte slots), `key`, 8-bit `flags`, and 8-bit
+    `block_len` at `counter = 0` under AAPCS64."""
+    name = "blake3_servil_neon_x3_sha3_one_block"
+    n = 3 * groups
+    raw = byte_symbols("in_", max(n * 64, 1))
+    key = byte_symbols("key", 32)
+    regions = {
+        "input": Region("input", max(n * 64, 1), False, lambda o: raw[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", max(32 * n, 1), True, None),
+    }
+    real = aarch64.disassemble
+    aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
+    try:
+        s = Setup(obj, name, "blake3_servil_neon_x3_sha3_one_block_end", regions)
+    finally:
+        aarch64.disassemble = real
+
+    flags = BitVec("flags", 8)
+    blen = BitVec("blen", 8)
+    m = s.m
+    m.x[0] = Ptr("input", 0)
+    m.x[1] = BitVecVal(groups, 64)
+    m.x[2] = Ptr("key", 0)
+    m.x[3] = ZeroExt(56, flags) | (ZeroExt(56, blen) << 16)
+    m.x[4] = Ptr("out", 0)
+    s.run_and_check_abi()
+
+    out = m.regions["out"]
+    if groups == 0:
+        if out.bytes:
+            raise Unproved(f"{name}: groups=0 wrote output bytes")
+        return m.steps
+
+    if any(i not in out.bytes for i in range(32 * n)):
+        raise Unproved(f"{name}: output not wholly written")
+
+    key_words = [simplify(w) for w in spec.words(key)]
+    ctr0 = BitVecVal(0, 64)
+    bl = ZeroExt(24, blen)
+    f32 = ZeroExt(24, flags)
+    for lane in range(n):
+        blk = raw[lane * 64:(lane + 1) * 64]
+        want = spec.compress(key_words, spec.words(blk), ctr0, bl, f32)[:8]
+        got = spec.words([out.bytes[32 * lane + j] for j in range(32)])
+        for wi in range(8):
+            if not same(got[wi], want[wi]):
+                raise Unproved(f"{name}: lane {lane} word {wi} differs!")
+    return m.steps
+
+
 def setup_obj(obj, name, regions):
     real = aarch64.disassemble
     aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
@@ -947,6 +1001,7 @@ def main():
     sme2_obj = assemble("blake3_packed_sme2_aarch64.S", march="armv9-a+sme2")
     neon_obj = assemble("blake3_packed_neon_aarch64.S")
     cases = 0
+    proved_neon = set()
     if not new_only and not r3_only:
         for widths, prefix, tweak in (
             ((16, 32, 64), "blake3_servil_sme2_packed", False),
@@ -972,6 +1027,7 @@ def main():
         ):
             for nbytes in widths:
                 name = f"{prefix}{nbytes}"
+                proved_neon.add(name)
                 for trunc16 in (False, True):
                     for groups in (0, 1, 2):
                         tk = time.monotonic()
@@ -984,6 +1040,7 @@ def main():
                         )
         for nbytes in (16, 32):
             name = f"blake3_servil_aarch64_compress_at{nbytes}"
+            proved_neon.add(name)
             for trunc16 in (False, True):
                 tk = time.monotonic()
                 steps = prove_compress_at(neon_obj, name, nbytes, trunc16=trunc16)
@@ -993,6 +1050,7 @@ def main():
                     f"PROVED {name:38s} {mode} all blen/flags/ctr/key/in "
                     f"({steps:5d} steps) in {time.monotonic() - tk:.2f}s"
                 )
+        proved_neon.add("blake3_servil_neon_x4_one_block")
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
@@ -1003,6 +1061,15 @@ def main():
                     f"PROVED {'blake3_servil_neon_x4_one_block':38s} {mode} groups={groups} ({4 * groups:2d} symbolic lanes, "
                     f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
                 )
+        proved_neon.add("blake3_servil_neon_x3_sha3_one_block")
+        for groups in (0, 1, 2):
+            tk = time.monotonic()
+            steps = prove_neon_x3_sha3_one_block(neon_obj, groups)
+            cases += 1
+            print(
+                f"PROVED {'blake3_servil_neon_x3_sha3_one_block':38s} f32 groups={groups} ({3 * groups:2d} symbolic lanes, "
+                f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+            )
 
     if r3_only:
         for trunc16 in (False, True):
@@ -1018,6 +1085,8 @@ def main():
             (sme2_obj, "blake3_servil_sme2_tweak_chain16", True, 16),
             (neon_obj, "blake3_servil_neon_p11_tweak_chain16", False, 11),
         ):
+            if not is_sme2:
+                proved_neon.add(name)
             for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
                 tk = time.monotonic()
                 steps = prove_tweak_chain16(obj, name, is_sme2, lpg, groups, st)
@@ -1030,6 +1099,8 @@ def main():
     ):
         if r3_only and not is_sme2:
             continue
+        if not is_sme2:
+            proved_neon.add(name)
         for groups, st in ((0, 3), (1, 0), (1, 1), (1, 3), (2, 2)):
             tk = time.monotonic()
             steps = prove_tweak_chain16_strided(obj, name, is_sme2, lpg, groups, st)
@@ -1042,6 +1113,8 @@ def main():
     ):
         if r3_only and not is_sme2:
             continue
+        if not is_sme2:
+            proved_neon.add(name)
         for groups in (0, 1, 2):
             tk = time.monotonic()
             steps = prove_xof0(obj, name, is_sme2, lpg, groups)
@@ -1054,6 +1127,8 @@ def main():
     ):
         if r3_only and not is_sme2:
             continue
+        if not is_sme2:
+            proved_neon.add(name)
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
@@ -1068,6 +1143,8 @@ def main():
     ):
         if r3_only and not is_sme2:
             continue
+        if not is_sme2:
+            proved_neon.add(name)
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
@@ -1080,6 +1157,8 @@ def main():
         (sme2_obj, "blake3_servil_sme2_tweak_seq32", True, 16),
         (neon_obj, "blake3_servil_neon_p11_tweak_seq32", False, 11),
     ):
+        if not is_sme2:
+            proved_neon.add(name)
         for trunc16 in (False, True):
             for groups in (0, 1, 2):
                 tk = time.monotonic()
@@ -1122,16 +1201,28 @@ def main():
                 raise Unproved("swap lemma left failed")
             if not aarch64.unsatisfiable([], (_s ^ ((_c ^ _s) & _m)) != (_c if _b else _s)):
                 raise Unproved("swap lemma right failed")
+        proved_neon.add("blake3_servil_aarch64_merkle_path")
         for height, idx_val in ((0, 0), (1, 0), (1, 1), (2, 2), (2, 5)):
             tk = time.monotonic()
             steps = prove_aarch64_merkle_path(neon_obj, height, idx_val)
             cases += 1
             print(f"PROVED {'blake3_servil_aarch64_merkle_path':46s} h={height} idx={idx_val} ({steps:4d} steps) in {time.monotonic() - tk:.2f}s")
+        proved_neon.add("blake3_servil_neon_tweak_merkle8")
         for groups, height, with_leaf in ((0, 2, True), (1, 0, False), (1, 1, True), (1, 2, False), (2, 2, True)):
             tk = time.monotonic()
             steps = prove_neon_tweak_merkle8(neon_obj, groups, height, with_leaf)
             cases += 1
             print(f"PROVED {'blake3_servil_neon_tweak_merkle8':46s} g={groups} h={height} leaf={with_leaf!s:5s} ({steps:5d} steps) in {time.monotonic() - tk:.2f}s")
+
+    if not new_only and not r3_only:
+        exported_neon = {
+            sym
+            for sym in aarch64.symbols(neon_obj)
+            if sym.startswith("blake3_servil_") and not sym.endswith("_end")
+        }
+        missing = sorted(exported_neon - proved_neon)
+        if missing:
+            raise Unproved(f"unproved exported symbols in c/blake3_packed_neon_aarch64.S: {missing}")
 
     print(f"prove_packed_aarch64: all {cases} cases proved in {time.monotonic() - t0:.2f}s")
     sys.stdout.flush()

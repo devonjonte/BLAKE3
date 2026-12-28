@@ -868,19 +868,47 @@ fn hash_one_block_x4_pad3(messages: &[u8], key: &CVWords, flags_len: u32, output
     }
 }
 
-/// Hash `3..=15` contiguous 64-byte zero-padded one-block messages (`last_len`
-/// in `0..=64`, `counter = 0`) on AArch64 using the compact (~1.45 KiB) rolled
-/// 4-lane NEON kernel (`blake3_servil_neon_x4_one_block`), avoiding the
-/// 6.5–12.0 KiB unrolled `p3`..`pn10` cold L1I fetch and sub-16 SME2 wakeup
-/// (#780, #783).
+/// Out-of-line path for non-multiple-of-4 counts (`n % 4 != 0`, i.e.
+/// `n in {3, 5..=7, 9..=11, 13..=15}`) so `n in {4, 8, 12}` in
+/// [`hash_one_block_x4_aarch64`] stays a compact single-call tail jump into
+/// `blake3_servil_neon_x4_one_block` with zero stack frame and zero
+/// `sha3_detected()` load.
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
-pub(crate) fn hash_one_block_x4_aarch64(messages: &[u8], last_len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]]) {
+fn hash_one_block_non_mult4_aarch64(messages: &[u8], last_len: usize, key: &CVWords, flags: u8, flags_len: u32, outputs: &mut [[u8; OUT_LEN]]) {
     let n = outputs.len();
-    assert!((3..=15).contains(&n), "x4 one-block count must be in 3..=15, got {n}");
-    assert!(last_len <= crate::BLOCK_LEN, "one-block last_len must be <= 64, got {last_len}");
-    assert!(messages.len() >= n * crate::BLOCK_LEN, "messages must hold {n} 64-byte blocks");
-    let flags_len = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | ((last_len as u32) << 16);
+    if crate::neon_hybrid::sha3_detected() {
+        let groups = n / 3;
+        let rem = n % 3;
+        crate::ran_kernel(ffi_neon::blake3_servil_neon_x3_sha3_one_block as *const ());
+        // Sound: `sha3_detected()` verified FEAT_SHA3; `messages` and `outputs` cover `groups * 3` lanes.
+        unsafe {
+            ffi_neon::blake3_servil_neon_x3_sha3_one_block(messages.as_ptr(), groups as u64, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
+        }
+        match rem {
+            0 => {}
+            1 => {
+                let last = n - 1;
+                outputs[last] = *crate::hash_one_block_root(&messages[last * crate::BLOCK_LEN..][..last_len], key, flags).as_bytes();
+            }
+            2 => {
+                let tail = n - 3;
+                // Sound: `sha3_detected()` verified FEAT_SHA3; `n >= 5` guarantees `[n-3..n]` is in bounds
+                // and overlapping lane writes identical bytes.
+                unsafe {
+                    ffi_neon::blake3_servil_neon_x3_sha3_one_block(
+                        messages[tail * crate::BLOCK_LEN..].as_ptr(),
+                        1,
+                        key.as_ptr(),
+                        flags_len,
+                        outputs[tail..].as_mut_ptr().cast(),
+                    );
+                }
+            }
+            _ => unreachable!("n % 3 is in 0..=2"),
+        }
+        return;
+    }
     if n == 3 {
         hash_one_block_x4_pad3(messages, key, flags_len, outputs);
         return;
@@ -893,7 +921,6 @@ pub(crate) fn hash_one_block_x4_aarch64(messages: &[u8], last_len: usize, key: &
         ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), groups as u64, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
     }
     match rem {
-        0 => {}
         1 => {
             let last = n - 1;
             outputs[last] = *crate::hash_one_block_root(&messages[last * crate::BLOCK_LEN..][..last_len], key, flags).as_bytes();
@@ -912,13 +939,41 @@ pub(crate) fn hash_one_block_x4_aarch64(messages: &[u8], last_len: usize, key: &
                 );
             }
         }
-        _ => unreachable!("n % 4 is in 0..=3"),
+        _ => unreachable!("n % 4 is in 1..=3"),
+    }
+}
+
+/// Hash `3..=15` contiguous 64-byte zero-padded one-block messages (`last_len`
+/// in `0..=64`, `counter = 0`) on AArch64 using the compact (~1.45 KiB) rolled
+/// 4-lane NEON kernel (`blake3_servil_neon_x4_one_block`) for multiples of 4
+/// and the compact (~1.6 KiB) rolled `FEAT_SHA3` 3-lane hybrid
+/// (`blake3_servil_neon_x3_sha3_one_block`) for non-multiples of 4 when
+/// `FEAT_SHA3` is available (#780, #783).
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+pub(crate) fn hash_one_block_x4_aarch64(messages: &[u8], last_len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]]) {
+    let n = outputs.len();
+    assert!((3..=15).contains(&n), "x4 one-block count must be in 3..=15, got {n}");
+    assert!(last_len <= crate::BLOCK_LEN, "one-block last_len must be <= 64, got {last_len}");
+    assert!(messages.len() >= n * crate::BLOCK_LEN, "messages must hold {n} 64-byte blocks");
+    let flags_len = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | ((last_len as u32) << 16);
+    if n & 3 != 0 {
+        hash_one_block_non_mult4_aarch64(messages, last_len, key, flags, flags_len, outputs);
+        return;
+    }
+    crate::ran_kernel(ffi_neon::blake3_servil_neon_x4_one_block as *const ());
+    // Sound: AArch64 NEON is mandatory; `n % 4 == 0` so `messages` and `outputs` cover `(n / 4) * 4` contiguous lanes.
+    unsafe {
+        ffi_neon::blake3_servil_neon_x4_one_block(messages.as_ptr(), (n / 4) as u64, key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
     }
 }
 
 #[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) fn entries_neon() -> [(&'static str, *const ()); 1] {
-    [("x4_one_block", ffi_neon::blake3_servil_neon_x4_one_block as *const ())]
+pub(crate) fn entries_neon() -> [(&'static str, *const ()); 2] {
+    [
+        ("x4_one_block", ffi_neon::blake3_servil_neon_x4_one_block as *const ()),
+        ("x3_sha3_one_block", ffi_neon::blake3_servil_neon_x3_sha3_one_block as *const ()),
+    ]
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1259,6 +1314,7 @@ mod ffi_neon {
         pub fn blake3_servil_neon_x4_packed_tweak32(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_x4_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_x4_one_block(input: *const u8, groups: u64, key: *const u32, flags_len: u32, out: *mut u8);
+        pub fn blake3_servil_neon_x3_sha3_one_block(input: *const u8, groups: u64, key: *const u32, flags_len: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
     }
 }
@@ -2062,9 +2118,12 @@ pub(crate) mod tests {
 
         // 2. One-block `hash_one_block_x4_aarch64` across n=3..=15, last_len in 0..=64, modes, and guard pages.
         let x4_ob = ffi_neon::blake3_servil_neon_x4_one_block as *const () as usize;
+        let x3_ob = ffi_neon::blake3_servil_neon_x3_sha3_one_block as *const () as usize;
+        let has_sha3 = crate::neon_hybrid::sha3_detected();
         for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil x4_one_block test")] {
             let (mk, mf) = mode.key_and_flags();
             for count in 3usize..=15 {
+                let want_entry = if count % 4 != 0 && has_sha3 { x3_ob } else { x4_ob };
                 for last_len in [0usize, 1, 16, 31, 32, 48, 63, 64] {
                     for at_end in [false, true] {
                         let mut input = Guarded::new(count * crate::BLOCK_LEN, at_end);
@@ -2079,7 +2138,7 @@ pub(crate) mod tests {
                         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
                         hash_one_block_x4_aarch64(input.bytes(), last_len, &mk, mf, out_s);
                         let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
-                        assert!(ran.contains(&x4_ob), "expected x4_one_block count={count} last_len={last_len}");
+                        assert!(ran.contains(&want_entry), "expected one_block kernel count={count} last_len={last_len}");
                         for got in out_s.iter() {
                             golden.add(got);
                         }

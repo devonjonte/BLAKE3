@@ -2422,6 +2422,250 @@ def emit_neon_x4_unified():
     return "\n".join(L)
 
 
+def emit_neon_x3_sha3_one_block():
+    """Compact (~1.45 KiB) rolled 7-round 3-lane AArch64 FEAT_SHA3 hybrid engine
+    (1 zero-spill scalar lane + 2 `xar` dup-layout NEON lanes) for contiguous
+    64-byte one-block `ManyMessages` batches (`counter = 0`):
+      `blake3_servil_neon_x3_sha3_one_block(input=x0, groups=x1, key=x2, flags_len=w3, out=x4)`
+
+    Caller must verify `FEAT_SHA3` (`neon_hybrid::sha3_detected()`).
+    Zero prologue STLF stalls: NEON `IV[0..3]` and `(blen, flags)` duplicate
+    directly from scalar state registers (`w17, w19..w21, w24, w25`). All 16
+    scalar state words stay in `w9..w17, w19..w25` (zero state spills, `x18`
+    untouched); NEON keeps `m[0..14]` in `v16..v30` with only `m[15]` at
+    `[sp, #128]` and `v31` as permute/load scratch.
+    """
+    f_x19 = 0
+    f_d8 = 64
+    f_m15 = 128
+    frame = 144
+
+    sc = [
+        "w9", "w10", "w11", "w12", "w13", "w14", "w15", "w16",
+        "w17", "w19", "w20", "w21", "w22", "w23", "w24", "w25",
+    ]
+    name = "blake3_servil_neon_x3_sha3_one_block"
+    L = [
+        ".arch armv8.2-a+sha3",
+        f".globl _{name}",
+        f".globl {name}",
+        ".p2align 4",
+        f"_{name}:",
+        f"{name}:",
+    ]
+    e = lambda inst: L.append(f"    {inst}")
+
+    e("cbz x1, L_x3s_done")
+    e(f"sub sp, sp, #{frame}")
+    for i, r in enumerate(range(19, 27, 2)):
+        e(f"stp x{r}, x{r + 1}, [sp, #{f_x19 + 16 * i}]")
+    for i, r in enumerate(range(8, 16, 2)):
+        e(f"stp d{r}, d{r + 1}, [sp, #{f_d8 + 16 * i}]")
+    e("adr x6, L_x3s_sched_end")
+
+    L.append("L_x3s_loop:")
+    # Transpose lane 1 ([x0, #64..128)) and lane 2 ([x0, #128..192)) into dup layout:
+    # v_{16+w} = [lane1_w, lane1_w, lane2_w, lane2_w] for w = 0..14; m[15] at [sp, #128].
+    for q in range(4):
+        e(f"ldr q0, [x0, #{64 + 16 * q}]")
+        e(f"ldr q1, [x0, #{128 + 16 * q}]")
+        e("zip1 v2.4s, v0.4s, v1.4s")
+        e("zip2 v3.4s, v0.4s, v1.4s")
+        if q < 3:
+            dst = 16 + 4 * q
+            e(f"zip1 v{dst + 0}.4s, v2.4s, v2.4s")
+            e(f"zip2 v{dst + 1}.4s, v2.4s, v2.4s")
+            e(f"zip1 v{dst + 2}.4s, v3.4s, v3.4s")
+            e(f"zip2 v{dst + 3}.4s, v3.4s, v3.4s")
+        else:
+            e("zip1 v28.4s, v2.4s, v2.4s")
+            e("zip2 v29.4s, v2.4s, v2.4s")
+            e("zip1 v30.4s, v3.4s, v3.4s")
+            e("zip2 v31.4s, v3.4s, v3.4s")
+            e(f"str q31, [sp, #{f_m15}]")
+
+    # Initialize scalar state (lane 0) and NEON state (lanes 1, 2) with zero stack STLF.
+    e("ldp q0, q1, [x2]")
+    e("ldp w9, w10, [x2, #0]")
+    e("ldp w11, w12, [x2, #8]")
+    e("ldp w13, w14, [x2, #16]")
+    e("ldp w15, w16, [x2, #24]")
+    for k in range(3, -1, -1):
+        e(f"dup v{4 + k}.4s, v1.s[{k}]")
+    for k in range(3, -1, -1):
+        e(f"dup v{k}.4s, v0.s[{k}]")
+
+    for i in range(4):
+        reg = sc[8 + i]
+        e(f"mov {reg}, #{IV[i] & 0xffff}")
+        e(f"movk {reg}, #{IV[i] >> 16}, lsl #16")
+        e(f"dup v{8 + i}.4s, {reg}")
+
+    e("mov w22, wzr")
+    e("mov w23, wzr")
+    e("ubfx w24, w3, #16, #8")
+    e("and w25, w3, #0xff")
+    e("movi v12.4s, #0")
+    e("movi v13.4s, #0")
+    e("dup v14.4s, w24")
+    e("dup v15.4s, w25")
+
+    e("adr x5, L_x3s_sched")
+    L.append("L_x3s_rnd:")
+
+    def sc_half(quads, base):
+        out = []
+        cols = [(sc[ai], sc[bi], sc[ci], sc[di], base + 2 * k, base + 2 * k + 1)
+                for k, (ai, bi, ci, di) in enumerate(quads)]
+        tmps = ("w7", "w8")
+        for j, (a, _, _, _, mx_off, _) in enumerate(cols):
+            t = tmps[j & 1]
+            tx = "x" + t[1:]
+            out += [f"ldrb {t}, [x5, #{mx_off}]", f"ldr {t}, [x0, {tx}]", f"add {a}, {a}, {t}"]
+        for a, b, _, _, _, _ in cols:
+            out.append(f"add {a}, {a}, {b}")
+        for a, _, _, d, _, _ in cols:
+            out.append(f"eor {d}, {d}, {a}")
+        for _, _, _, d, _, _ in cols:
+            out.append(f"ror {d}, {d}, #16")
+        for _, _, c, d, _, _ in cols:
+            out.append(f"add {c}, {c}, {d}")
+        for _, b, c, _, _, _ in cols:
+            out.append(f"eor {b}, {b}, {c}")
+        for _, b, _, _, _, _ in cols:
+            out.append(f"ror {b}, {b}, #12")
+        for j, (a, _, _, _, _, my_off) in enumerate(cols):
+            t = tmps[j & 1]
+            tx = "x" + t[1:]
+            out += [f"ldrb {t}, [x5, #{my_off}]", f"ldr {t}, [x0, {tx}]", f"add {a}, {a}, {t}"]
+        for a, b, _, _, _, _ in cols:
+            out.append(f"add {a}, {a}, {b}")
+        for a, _, _, d, _, _ in cols:
+            out.append(f"eor {d}, {d}, {a}")
+        for _, _, _, d, _, _ in cols:
+            out.append(f"ror {d}, {d}, #8")
+        for _, _, c, d, _, _ in cols:
+            out.append(f"add {c}, {c}, {d}")
+        for _, b, c, _, _, _ in cols:
+            out.append(f"eor {b}, {b}, {c}")
+        for _, b, _, _, _, _ in cols:
+            out.append(f"ror {b}, {b}, #7")
+        return out
+
+    def neon_half(quads, base):
+        out = []
+        cols = [(f"v{ai}", f"v{bi}", f"v{ci}", f"v{di}", base + 2 * k, base + 2 * k + 1)
+                for k, (ai, bi, ci, di) in enumerate(quads)]
+        for a, _, _, _, mx, _ in cols:
+            out.append(f"add {a}.4s, {a}.4s, v{16 + mx}.4s")
+        for a, b, _, _, _, _ in cols:
+            out.append(f"add {a}.4s, {a}.4s, {b}.4s")
+        for a, _, _, d, _, _ in cols:
+            out.append(f"xar {d}.2d, {d}.2d, {a}.2d, #16")
+        for _, _, c, d, _, _ in cols:
+            out.append(f"add {c}.4s, {c}.4s, {d}.4s")
+        for _, b, c, _, _, _ in cols:
+            out.append(f"xar {b}.2d, {b}.2d, {c}.2d, #12")
+        for _, _, _, _, _, my in cols:
+            if my == 15:
+                out.append(f"ldr q31, [sp, #{f_m15}]")
+        for a, _, _, _, _, my in cols:
+            src = "v31" if my == 15 else f"v{16 + my}"
+            out.append(f"add {a}.4s, {a}.4s, {src}.4s")
+        for a, b, _, _, _, _ in cols:
+            out.append(f"add {a}.4s, {a}.4s, {b}.4s")
+        for a, _, _, d, _, _ in cols:
+            out.append(f"xar {d}.2d, {d}.2d, {a}.2d, #8")
+        for _, _, c, d, _, _ in cols:
+            out.append(f"add {c}.4s, {c}.4s, {d}.4s")
+        for _, b, c, _, _, _ in cols:
+            out.append(f"xar {b}.2d, {b}.2d, {c}.2d, #7")
+        return out
+
+    for inst in interleave(sc_half(COLS, 0), neon_half(COLS, 0)):
+        e(inst)
+    for inst in interleave(sc_half(DIAGS, 8), neon_half(DIAGS, 8)):
+        e(inst)
+
+    e("add x5, x5, #16")
+    e("cmp x5, x6")
+    e("b.eq L_x3s_out")
+
+    # BLAKE3 message permutation for NEON v16..v30 + [sp, #128] (two disjoint 8-cycles):
+    # Cycle 1: 0 <- 2 <- 3 <- 10 <- 12 <- 9 <- 11 <- 5 <- 0
+    e("mov v31.16b, v16.16b")
+    e("mov v16.16b, v18.16b")
+    e("mov v18.16b, v19.16b")
+    e("mov v19.16b, v26.16b")
+    e("mov v26.16b, v28.16b")
+    e("mov v28.16b, v25.16b")
+    e("mov v25.16b, v27.16b")
+    e("mov v27.16b, v21.16b")
+    e("mov v21.16b, v31.16b")
+    # Cycle 2: 15 <- 8 <- 1 <- 6 <- 4 <- 7 <- 13 <- 14 <- 15
+    e(f"ldr q31, [sp, #{f_m15}]")
+    e(f"str q24, [sp, #{f_m15}]")
+    e("mov v24.16b, v17.16b")
+    e("mov v17.16b, v22.16b")
+    e("mov v22.16b, v20.16b")
+    e("mov v20.16b, v23.16b")
+    e("mov v23.16b, v29.16b")
+    e("mov v29.16b, v30.16b")
+    e("mov v30.16b, v31.16b")
+    e("b L_x3s_rnd")
+
+    L.append("L_x3s_out:")
+    # Lane 0 (scalar): 32 bytes to [x4, #0..32)
+    for i in range(8):
+        e(f"eor {sc[i]}, {sc[i]}, {sc[8 + i]}")
+    for i in range(0, 8, 2):
+        e(f"stp {sc[i]}, {sc[i + 1]}, [x4, #{4 * i}]")
+
+    # Lanes 1 & 2 (NEON dup): 32 bytes each to [x4, #32..64) and [x4, #64..96)
+    for i in range(8):
+        e(f"eor v{i}.16b, v{i}.16b, v{8 + i}.16b")
+    e("zip1 v16.2d, v0.2d, v1.2d")
+    e("zip1 v17.2d, v2.2d, v3.2d")
+    e("zip2 v18.2d, v0.2d, v1.2d")
+    e("zip2 v19.2d, v2.2d, v3.2d")
+    e("uzp1 v16.4s, v16.4s, v17.4s")
+    e("uzp1 v18.4s, v18.4s, v19.4s")
+    e("zip1 v20.2d, v4.2d, v5.2d")
+    e("zip1 v21.2d, v6.2d, v7.2d")
+    e("zip2 v22.2d, v4.2d, v5.2d")
+    e("zip2 v23.2d, v6.2d, v7.2d")
+    e("uzp1 v20.4s, v20.4s, v21.4s")
+    e("uzp1 v22.4s, v22.4s, v23.4s")
+    e("stp q16, q20, [x4, #32]")
+    e("stp q18, q22, [x4, #64]")
+
+    e("add x0, x0, #192")
+    e("add x4, x4, #96")
+    e("subs x1, x1, #1")
+    e("b.ne L_x3s_loop")
+
+    for i, r in enumerate(range(8, 16, 2)):
+        e(f"ldp d{r}, d{r + 1}, [sp, #{f_d8 + 16 * i}]")
+    for i, r in enumerate(range(19, 27, 2)):
+        e(f"ldp x{r}, x{r + 1}, [sp, #{f_x19 + 16 * i}]")
+    e(f"add sp, sp, #{frame}")
+    L.append("L_x3s_done:")
+    e("ret")
+
+    L.append(".p2align 4")
+    L.append("L_x3s_sched:")
+    for row in SCHEDULE:
+        L.append("    .byte " + ", ".join(str(4 * w) for w in row))
+    L.append("L_x3s_sched_end:")
+    L.extend([
+        f".globl _{name}_end",
+        f".globl {name}_end",
+        f"_{name}_end:",
+        f"{name}_end:",
+    ])
+    return "\n".join(L)
+
+
 def main():
     parts = [
         "// Generated by tools/gen_packed_neon.py; direct-load NEON 8+3 Packed<16/32/64>, PackedTweak<16/32/64>, compress_at<16/32>, compact rolled x4 (PackedTweak<16/32/64> + one_block), xof0, and tweak_{chain16,chain16_strided,range0,range16,seq32,merkle8} contracts in its header.",
@@ -2442,6 +2686,7 @@ def main():
     parts.append(emit_neon_tweak_seq32("blake3_servil_neon_p11_tweak_seq32"))
     parts.append(emit_aarch64_merkle_path("blake3_servil_aarch64_merkle_path"))
     parts.append(emit_neon_tweak_merkle8("blake3_servil_neon_tweak_merkle8"))
+    parts.append(emit_neon_x3_sha3_one_block())
     parts.append('#if defined(__ELF__) && defined(__linux__)\n.section .note.GNU-stack,"",@progbits\n#endif')
     print("\n\n".join(parts))
 

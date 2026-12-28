@@ -321,6 +321,24 @@ def jobs():
         {**x4_t64, t64_sri: (m_, o_[:2] + [f"#{aarch64.imm(o_[2]) - 1}"])},
         lambda: pp.prove_neon_kernel(pobj, "blake3_servil_neon_x4_packed_tweak64", 64, 1, trunc16=False, tweak=True, lpg=4, end_name="blake3_servil_neon_x4_end"),
     ))
+    # Compact rolled FEAT_SHA3 3-lane hybrid (`x3_sha3_one_block`): planted faults
+    # in both the 2-lane `xar` NEON core and the scalar lane core.
+    x3_end = psyms["blake3_servil_neon_x3_sha3_one_block_end"]
+    x3_ob = real(pobj, psyms["blake3_servil_neon_x3_sha3_one_block"], x3_end, llvm=True)
+    x3_xar = next(a for a, (m, _) in sorted(x3_ob.items()) if m == "xar")
+    m_, o_ = x3_ob[x3_xar]
+    out.append((
+        f"x3_sha3_one_block mutant, an xar rotation one bit off at {x3_xar:#x}",
+        {**x3_ob, x3_xar: (m_, o_[:3] + [f"#{aarch64.imm(o_[3]) + 1}"])},
+        lambda: pp.prove_neon_x3_sha3_one_block(pobj, 1),
+    ))
+    x3_ror = next(a for a, (m, _) in sorted(x3_ob.items()) if m == "ror")
+    m_, o_ = x3_ob[x3_ror]
+    out.append((
+        f"x3_sha3_one_block mutant, a scalar ror rotation one bit off at {x3_ror:#x}",
+        {**x3_ob, x3_ror: (m_, o_[:2] + [f"#{aarch64.imm(o_[2]) - 1}"])},
+        lambda: pp.prove_neon_x3_sha3_one_block(pobj, 1),
+    ))
     return out
 
 
