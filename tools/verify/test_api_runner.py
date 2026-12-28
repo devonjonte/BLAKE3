@@ -591,6 +591,82 @@ class ApiRunnerTests(unittest.TestCase):
                 self.assertIn("FileExistsError", r.stderr)
                 self.assertEqual(sentinel.read_text(), "old result")
 
+    def test_merkle_drivers_fail_closed_on_optimized_python_existing_or_overlapping_dirs(self):
+        merkle_check = import_module("merkle_check")
+        # Reject repository root, parent, descendant, and alternate-case alias on case-insensitive FS.
+        for bad in (REPO, REPO.parent, REPO / "target" / "merkle-out"):
+            with self.assertRaises(SystemExit):
+                merkle_check.ensure_disjoint_from_root(bad)
+        alt = Path(str(REPO).swapcase())
+        if alt.exists() and alt.samefile(REPO):
+            with self.assertRaises(SystemExit):
+                merkle_check.ensure_disjoint_from_root(alt / "nested-out")
+        # Verify `bind_merkle` checks exact-line imports, pattern/constructor counts,
+        # release shift cast, and reversibility against raw Funs.lean.
+        sample_dev = (
+            "public import Api.Types\n"
+            "public import Api.FunsExternal\n"
+            "namespace merkle_api\n"
+            + ("| platform.Platform.NEON => 0\n" * 6)
+            + ("=> ok platform.Platform.NEON\n" * 2)
+        )
+        bound_dev = merkle_check.bind_merkle(sample_dev, "dev")
+        self.assertIn("variable [MerkleHost]\n", bound_dev)
+        sample_rel = (
+            sample_dev
+            + "\ndef throughput.parent_place (place : Std.U64) : Result Std.U64 := do\n"
+            + "  let i6 ← lift (Std.U64.wrapping_shr i5 1#i32)\n"
+            + "  ok i6\n\n"
+        )
+        bound_rel = merkle_check.bind_merkle(sample_rel, "release")
+        self.assertIn("IScalar.hcast .U32 1#i32", bound_rel)
+        # Release cast must reject shifts outside `throughput.parent_place`
+        # (including an immediately adjacent top-level def with no blank line).
+        rel_wrong_fn = sample_rel.replace("def throughput.parent_place ", "def throughput.other_fn ", 1)
+        rel_dup_outside = sample_rel + "def throughput.other_fn := do\n  let i6 ← lift (Std.U64.wrapping_shr i5 1#i32)\n"
+        rel_adjacent_fn = (
+            sample_dev
+            + "\ndef throughput.parent_place (place : Std.U64) : Result Std.U64 := do\n"
+            + "  let i6 ← i5 >>> 1#i32\n"
+            + "  ok i6\n"
+            + "def throughput.other_fn (place : Std.U64) : Result Std.U64 := do\n"
+            + "  let i6 ← lift (Std.U64.wrapping_shr i5 1#i32)\n"
+            + "  ok i6\n"
+        )
+        for bad_rel in (sample_dev, rel_wrong_fn, rel_dup_outside, rel_adjacent_fn):
+            with self.assertRaises(RuntimeError):
+                merkle_check.bind_merkle(bad_rel, "release")
+        for broken in (
+            sample_dev.replace("public import Api.Types\n", "", 1),
+            sample_dev.replace("public import Api.Types\n", "-- public import Api.Types\n", 1),
+            sample_dev + "public import Api.Types\n",
+            sample_dev.replace("public import Api.FunsExternal\n", "", 1),
+            sample_dev.replace("public import Api.FunsExternal\n", "-- public import Api.FunsExternal\n", 1),
+            sample_dev + "public import Api.FunsExternal\n",
+        ):
+            with self.assertRaises(RuntimeError):
+                merkle_check.bind_merkle(broken, "dev")
+        for driver in ("merkle_check.py", "merkle_controls.py"):
+            with self.subTest(driver=driver, mode="-O"):
+                r = subprocess.run(
+                    [sys.executable, "-O", "-I", "-B", str(API / driver)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("do not use -O", r.stderr)
+            with self.subTest(driver=driver, mode="existing"), tempfile.TemporaryDirectory() as td:
+                out = Path(td) / "previous"
+                out.mkdir()
+                sentinel = out / "keep"
+                sentinel.write_text("old result")
+                r = subprocess.run(
+                    [sys.executable, "-I", "-B", str(API / driver), str(out)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("FileExistsError", r.stderr)
+                self.assertEqual(sentinel.read_text(), "old result")
+
 
 if __name__ == "__main__":
     unittest.main()
