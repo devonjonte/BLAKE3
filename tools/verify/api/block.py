@@ -122,8 +122,8 @@ def reviewed(root, inputs, *, arm=True):
     for name, digest in NATIVE.items():
         assert inputs[name] == digest, f'review native evidence: {name}'
     startup = (root/'src/self_test.rs').read_text()
-    boundary(startup, 'fn run_checks()', '093fbd9b9628487ac8c6824dd96065f29d0738010df9a9ed85b26df09dcb529e')
-    boundary(startup, 'impl Drop for Failed {', '4072bd7d8ef838cd4f0eaffe0a0e8ebb43826896d45c69e71915a701580f7956')
+    boundary(startup, 'fn run_checks()', 'aa1a91642d21bd9f1b9f1b4c3b277880c7811c576d8903e36eb5bbd88a8d4efe')
+    boundary(startup, 'impl Drop for Failed {', '9c0ba2d56ff5b79be2fb3a3deefdef94846e44b42700d3d076b4ee14243547ed')
     src = (root/'src/ffi_neon_hybrid.rs').read_text()
     boundary(src, 'unsafe fn hash_chunk_with<', '5ed71f566c26b1361955314aa0f2a55003625deacc48c49cb47b45894eec6b77')
     boundary(src, 'pub fn hash_two_chunks_unrolled(', '96b20bb2ccfb0e26c4e58b20be5028de53ccb024a04d413f8b18a8ca1c6291c7')

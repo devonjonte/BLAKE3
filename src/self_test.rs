@@ -67,13 +67,19 @@ const KIB: usize = 1024;
 /// 64 bytes / 16 `u32` lanes (on SME2 hosts via the 17×64 B batch), tree
 /// parent folding, batch dispatch + tail, `Keyed`/`DeriveKey` domain
 /// separation, and `ChunkState` + `OutputReader` XOF seek/fill.
-pub(crate) const CASES: &[(Case, &str)] = &[
-    (Hash { offset: 1, len: 65 }, "a block and a byte, unaligned: scalar path and IV"),
-    (Hash { offset: 3, len: 4 * KIB + 65 }, "four chunks and a block, unaligned: active vector unit and tree fold"),
-    (Many { offset: 1, len: 64, count: 17 }, "seventeen 64-byte messages, unaligned: batch dispatch, vector/SME2 unit and tail"),
-    (Keyed { len: 100 }, "keyed hashing: domain flags and key loading"),
-    (Derive { len: 64 }, "key derivation: context hashing and material flags"),
-    (Xof { len: 100, skip: 37, out: 300 }, "extended output from an unaligned position"),
+pub(crate) const CASES: &[Case] = &[
+    // a block and a byte, unaligned: scalar path and IV
+    Hash { offset: 1, len: 65 },
+    // four chunks and a block, unaligned: active vector unit and tree fold
+    Hash { offset: 3, len: 4 * KIB + 65 },
+    // seventeen 64-byte messages, unaligned: batch dispatch, vector/SME2 unit and tail
+    Many { offset: 1, len: 64, count: 17 },
+    // keyed hashing: domain flags and key loading
+    Keyed { len: 100 },
+    // key derivation: context hashing and material flags
+    Derive { len: 64 },
+    // extended output from an unaligned position
+    Xof { len: 100, skip: 37, out: 300 },
 ];
 
 /// The largest input any case reads, offset included.
@@ -120,7 +126,7 @@ pub(crate) fn chain(mut outputs: impl FnMut(Case, &[u8], &[u8; 32], &mut [u8]) -
     fill(&mut input);
     let mut out = [0u8; OUTPUT_LEN];
     let mut previous = [0u8; 32];
-    for (index, &(case, _)) in CASES.iter().enumerate() {
+    for (index, &case) in CASES.iter().enumerate() {
         let (start, len, count) = match case {
             Hash { offset, len } => (offset, len, 1),
             Many { len, count, .. } => (0, len, count),
@@ -260,12 +266,7 @@ fn run_checks() -> (Platform, usize) {
         |index, folded| {
             checked += 1;
             if folded != EXPECTED[index] {
-                stop(format_args!(
-                    "blake3-servil startup self-test failed: case {index}, {} (platform {}): this build or this CPU \
-                     computes wrong BLAKE3 digests on that path",
-                    CASES[index].1,
-                    platform.name(),
-                ));
+                fail_stop();
             }
         },
     );
@@ -300,73 +301,31 @@ fn compiled_features_present() {
     {
         use core::arch::x86_64::__cpuid_count;
         let cpuid = |leaf, sub| __cpuid_count(leaf, sub);
-        let lacks = |feature: &str| -> ! {
-            stop(format_args!(
-                "blake3-servil: this binary was compiled for CPUs with {feature}, which this CPU lacks, and here it would compute wrong digests; build it for this CPU"
-            ))
-        };
         if cfg!(target_feature = "lzcnt")
             && (!crate::platform::cpuid_has_leaf(cpuid(0x8000_0000, 0).eax, 0x8000_0001) || cpuid(0x8000_0001, 0).ecx & (1 << 5) == 0)
         {
-            lacks("LZCNT");
+            fail_stop();
         }
         if cfg!(target_feature = "bmi1") && (!crate::platform::cpuid_has_leaf(cpuid(0, 0).eax, 7) || cpuid(7, 0).ebx & (1 << 3) == 0) {
-            lacks("BMI1 (TZCNT)");
+            fail_stop();
         }
     }
 }
 
-/// Stop the process: this build or this CPU computes wrong digests, and
-/// nothing may hash on. No caller can catch it; a panic can be caught
-/// (catch_unwind, a thread's join, an FFI boundary), and the program
-/// would go on hashing wrong digests (Zooko, October 24). Writes a
-/// best-effort reason to fd 2 (guarded by `poll` and `alarm(1)` under
-/// default `SIGALRM` handling), then calls `std::process::abort` (SIGABRT).
-/// The stop for a CPU this crate does not support: the same as a failed
-/// self-test's, uncatchable, the reason first.
-#[cfg(target_arch = "x86_64")]
-#[cold]
-pub(crate) fn unsupported(why: core::fmt::Arguments) -> ! {
-    stop(why)
-}
-
-/// Best-effort diagnostic directly to fd 2, then `std::process::abort()` (`SIGABRT`).
+/// Uncatchable crash-only termination: performs no diagnostic I/O, starts no
+/// threads, installs no signal handlers, and arms or disarms no timers.
 ///
-/// Bypasses Rust's stderr mutex, allocates nothing, starts no threads, and
-/// mutates no shared descriptor flags:
-/// - Arming `alarm(1)` before `poll` and `write` — and disarming it via
-///   `alarm(0)` right before `abort()` — provides a best-effort process-wide
-///   watchdog against a stalled `FUSE_POLL`, a blocking stderr pipe filled by
-///   another writer after `poll`, or stalled storage (NFS/FUSE) when `SIGALRM`
-///   is default and unblocked, without leaving a pending 1 s timer to cut off
-///   a host's `SIGABRT` handler after `write` returns (if the host ignores,
-///   catches, masks, or reschedules `SIGALRM`, `abort` can still wait on fd 2;
-///   if `SIGALRM` fires during `poll`/`write`, termination is via `SIGALRM`).
-/// - `poll(&mut pfd, 1, 0)` with exact `(ready, pfd.revents) == (1, POLLOUT)`
-///   skips already-full pipes (avoiding deadlock with a caller waiting on
-///   this thread) and already-closed pipes. It reduces rather than
-///   unconditionally ruling out `SIGPIPE`: if the last pipe reader closes
-///   between `poll` and `write`, or fd 2 is a stream socket whose peer shut
-///   down only its read half, default unblocked `SIGPIPE` can still terminate
-///   the process during `write`.
-/// - Writing directly to fd 2 preserves regular-file offsets and `O_APPEND`
-///   without reopening `/proc/self/fd/2`, and works in chroots, sandboxes,
-///   after privilege drops, and at `EMFILE`.
+/// - Unix: calls `abort()` (`SIGABRT`).
+/// - Windows: calls `TerminateProcess(GetCurrentProcess(), 0xC000_0409)`
+///   (`STATUS_STACK_BUFFER_OVERRUN`, uncatchable by unwind/SEH), falling back
+///   to a looping architectural trap.
+/// - Bare metal (`target_os = "none"`): looping architectural trap (`ud2`,
+///   `brk #1`, `ebreak`, or `udf #0`).
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 #[cold]
-pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
-    use crate::os::{POLLOUT, PollFd, abort, alarm, poll, write};
-    let mut pfd = PollFd { fd: 2, events: POLLOUT, revents: 0 };
-    // Sound: valid PollFd pointer and readable byte slice `bytes`; `abort` terminates the process.
-    unsafe {
-        let _ = alarm(1);
-        let ready = poll(&mut pfd, 1, 0);
-        if (ready, pfd.revents) == (1, POLLOUT) {
-            let _ = write(2, bytes.as_ptr().cast(), bytes.len());
-        }
-        let _ = alarm(0);
-        abort()
-    }
+pub(crate) fn fail_stop() -> ! {
+    // Sound: `abort()` does not return.
+    unsafe { crate::os::abort() }
 }
 
 #[cfg(any(target_os = "windows", target_os = "none"))]
@@ -401,120 +360,17 @@ fn arch_fail_stop() -> ! {
 
 #[cfg(target_os = "windows")]
 #[cold]
-pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
-    use core::ffi::c_void;
-    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
-    const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
-    const FILE_TYPE_CHAR: u32 = 2;
-    const FILE_TYPE_PIPE: u32 = 3;
-    const FILE_MODE_INFORMATION: u32 = 16;
-    const FILE_PIPE_LOCAL_INFORMATION: u32 = 24;
-    const FILE_SYNCHRONOUS_IO_ALERT: u32 = 0x0000_0010;
-    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
-    const FILE_PIPE_CONNECTED_STATE: u32 = 3;
+pub(crate) fn fail_stop() -> ! {
     // STATUS_STACK_BUFFER_OVERRUN: hard process termination with the Windows
     // fail-fast-style exit code (uncatchable by Rust unwind/SEH handlers).
     const EXIT_FAIL_FAST: u32 = 0xC000_0409;
-    #[repr(C)]
-    struct IoStatusBlock {
-        status_or_pointer: usize,
-        information: usize,
-    }
-    #[repr(C)]
-    struct FilePipeLocalInformation {
-        named_pipe_type: u32,
-        named_pipe_configuration: u32,
-        maximum_instances: u32,
-        current_instances: u32,
-        inbound_quota: u32,
-        read_data_available: u32,
-        outbound_quota: u32,
-        write_quota_available: u32,
-        named_pipe_state: u32,
-        named_pipe_end: u32,
-    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
-        fn GetFileType(h_file: *mut c_void) -> u32;
-        fn WriteConsoleA(
-            h_console_output: *mut c_void,
-            lp_buffer: *const c_void,
-            n_number_of_chars_to_write: u32,
-            lp_number_of_chars_written: *mut u32,
-            lp_reserved: *mut c_void,
-        ) -> i32;
-        fn WriteFile(h_file: *mut c_void, lp_buffer: *const c_void, n_bytes: u32, lp_written: *mut u32, lp_overlapped: *mut c_void) -> i32;
-        fn GetCurrentProcess() -> *mut c_void;
-        fn TerminateProcess(h_process: *mut c_void, u_exit_code: u32) -> i32;
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn TerminateProcess(h_process: *mut core::ffi::c_void, u_exit_code: u32) -> i32;
     }
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtQueryInformationFile(
-            file_handle: *mut c_void,
-            io_status_block: *mut IoStatusBlock,
-            file_information: *mut c_void,
-            length: u32,
-            file_information_class: u32,
-        ) -> i32;
-    }
-    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-    let mut written: u32 = 0;
-    // Read-only `NtQueryInformationFile` mutates no shared kernel handle state
-    // and spawns zero threads (preserving the crate's zero-thread contract and
-    // avoiding Windows loader-lock deadlocks). Console output uses
-    // `WriteConsoleA` (rejects serial ports and `NUL` immediately without
-    // blocking or taking an `OVERLAPPED` pointer); pipe output runs `WriteFile`
-    // only after verifying synchronous non-overlapped mode, connected state,
-    // and `write_quota_available >= len` (skipping sockets, overlapped handles,
-    // SMB/disk files, and full/nearly-full pipes), then calls `TerminateProcess`.
-    // Sound: all out-pointers target live stack variables of exact Win32/NT ABI
-    // sizes and `bytes` holds at least `len` readable bytes.
+    // Sound: terminates the current process unconditionally with `EXIT_FAIL_FAST`.
     unsafe {
-        let h = GetStdHandle(STD_ERROR_HANDLE);
-        if !h.is_null() && h != INVALID_HANDLE_VALUE {
-            match GetFileType(h) {
-                FILE_TYPE_CHAR => {
-                    let _ = WriteConsoleA(h, bytes.as_ptr().cast(), len, &raw mut written, core::ptr::null_mut());
-                }
-                FILE_TYPE_PIPE => {
-                    let mut iosb = IoStatusBlock { status_or_pointer: 0, information: 0 };
-                    let mut file_mode: u32 = 0;
-                    let mode_status = NtQueryInformationFile(
-                        h,
-                        &raw mut iosb,
-                        (&raw mut file_mode).cast::<c_void>(),
-                        core::mem::size_of::<u32>() as u32,
-                        FILE_MODE_INFORMATION,
-                    );
-                    if mode_status == 0 && (file_mode & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT)) != 0 {
-                        let mut pipe_info = FilePipeLocalInformation {
-                            named_pipe_type: 0,
-                            named_pipe_configuration: 0,
-                            maximum_instances: 0,
-                            current_instances: 0,
-                            inbound_quota: 0,
-                            read_data_available: 0,
-                            outbound_quota: 0,
-                            write_quota_available: 0,
-                            named_pipe_state: 0,
-                            named_pipe_end: 0,
-                        };
-                        let pipe_status = NtQueryInformationFile(
-                            h,
-                            &raw mut iosb,
-                            (&raw mut pipe_info).cast::<c_void>(),
-                            core::mem::size_of::<FilePipeLocalInformation>() as u32,
-                            FILE_PIPE_LOCAL_INFORMATION,
-                        );
-                        if pipe_status == 0 && pipe_info.named_pipe_state == FILE_PIPE_CONNECTED_STATE && pipe_info.write_quota_available >= len {
-                            let _ = WriteFile(h, bytes.as_ptr().cast(), len, &raw mut written, core::ptr::null_mut());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
         let _ = TerminateProcess(GetCurrentProcess(), EXIT_FAIL_FAST);
     }
     arch_fail_stop()
@@ -522,33 +378,8 @@ pub(crate) fn fail_stop_bytes(bytes: &[u8]) -> ! {
 
 #[cfg(target_os = "none")]
 #[cold]
-pub(crate) fn fail_stop_bytes(_bytes: &[u8]) -> ! {
+pub(crate) fn fail_stop() -> ! {
     arch_fail_stop()
-}
-
-#[cold]
-fn stop(why: core::fmt::Arguments) -> ! {
-    use core::fmt::Write as _;
-
-    struct StackBuf {
-        bytes: [u8; 320],
-        len: usize,
-    }
-    impl core::fmt::Write for StackBuf {
-        fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            for &b in s.as_bytes() {
-                if let Some(slot) = self.bytes.get_mut(self.len) {
-                    *slot = b;
-                    self.len += 1;
-                }
-            }
-            Ok(())
-        }
-    }
-    let mut buf = StackBuf { bytes: [0; 320], len: 0 };
-    let _ = buf.write_fmt(why);
-    let _ = buf.write_str("\n");
-    fail_stop_bytes(&buf.bytes[..buf.len])
 }
 
 #[cfg(unix)]
@@ -600,7 +431,7 @@ pub(crate) fn ensure() {
 struct Failed;
 impl Drop for Failed {
     fn drop(&mut self) {
-        stop(format_args!("blake3-servil startup self-test failed: a kernel panicked on this build or this CPU"));
+        fail_stop();
     }
 }
 
@@ -705,8 +536,6 @@ mod test {
             }
         }};
     }
-    #[cfg(unix)]
-    pub(super) use under_emulator;
 
     /// The startup run checks only the minimal six-case table and exercises
     /// each active hardware execution unit on this machine (#375).
@@ -719,7 +548,7 @@ mod test {
         assert_eq!(CASES.len(), 6, "startup self-test must stay at the minimal 6-case table (#375)");
         assert_eq!(checked, 6, "startup self-test must run only the 6 minimal cases, not per-kernel passes (#375)");
         assert!(
-            CASES.iter().any(|(c, _)| matches!(c, Many { count, .. } if *count >= 17)),
+            CASES.iter().any(|c| matches!(c, Many { count, .. } if *count >= 17)),
             "startup self-test must include a >=17-message batch to cross 16-lane AVX-512/SME2 thresholds"
         );
         #[cfg(target_arch = "aarch64")]
@@ -922,9 +751,12 @@ mod stops {
         use std::os::unix::process::ExitStatusExt as _;
         for (case, child) in children {
             let out = child.wait_with_output().unwrap();
-            let stderr = std::string::String::from_utf8_lossy(&out.stderr);
-            assert_eq!(out.status.signal(), Some(6), "case {case}: the child stops: {:?}\n{stderr}", out.status);
-            assert!(stderr.contains(&std::format!("self-test failed: case {case}, ")), "case {case}: it names the case: {stderr}");
+            assert_eq!(out.status.signal(), Some(6), "case {case}: the child stops: {:?}", out.status);
+            assert!(
+                out.stderr.is_empty(),
+                "case {case}: crash-only fail-stop must do zero stderr I/O, got {:?}",
+                std::string::String::from_utf8_lossy(&out.stderr)
+            );
         }
     }
 
@@ -932,9 +764,9 @@ mod stops {
     /// and go on hashing wrong digests (aborts with SIGABRT). Run in a child
     /// process of this test binary, which plants a kernel's panic and calls
     /// the self-test inside catch_unwind, as a careless caller might: the
-    /// child must die of SIGABRT, saying why. With the guard broken it
-    /// would catch the panic and exit 0 (the mutation check had the guard
-    /// OPEN: no test made the self-test fail).
+    /// child must die of SIGABRT. With the guard broken it would catch the
+    /// panic and exit 0 (the mutation check had the guard OPEN: no test made
+    /// the self-test fail).
     #[test]
     fn test_a_failing_self_test_stops_the_process() {
         use core::sync::atomic::Ordering::Relaxed;
@@ -951,177 +783,56 @@ mod stops {
             .output()
             .expect("the test binary runs again");
         use std::os::unix::process::ExitStatusExt as _;
-        let stderr = std::string::String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.signal(), Some(6), "the child aborts (SIGABRT): {:?}\n{stderr}", out.status);
-        assert!(stderr.contains("startup self-test failed"), "it says why: {stderr}");
+        assert_eq!(out.status.signal(), Some(6), "the child aborts (SIGABRT): {:?}", out.status);
     }
 
-    /// A failed self-test must still abort promptly even when stderr is a
-    /// full, undrained blocking pipe (where `eprintln!` or a blocking write
-    /// would deadlock instead of terminating).
+    /// Crash-only `fail_stop` must perform zero stderr I/O, must not clobber
+    /// any pre-existing host `alarm()`, and must abort with `SIGABRT` even
+    /// when `STDERR_FILENO` is closed.
     #[test]
-    fn test_stop_does_not_block_on_full_stderr_pipe() {
-        use std::os::unix::io::FromRawFd as _;
+    fn test_fail_stop_does_no_stderr_io_and_preserves_host_alarm() {
         use std::os::unix::process::ExitStatusExt as _;
-        const CHILD: &str = "BLAKE3_SERVIL_TEST_FULL_STDERR";
-        if std::env::var_os(CHILD).is_some() {
-            PLANTED_WRONG_CASE.store(0, core::sync::atomic::Ordering::Relaxed);
-            run();
-            std::process::exit(0);
-        }
-        let mut fds = [0i32; 2];
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe");
-        // Set write end nonblocking temporarily, fill the pipe completely,
-        // then restore blocking mode so a blocking stderr write would hang.
-        let flags = unsafe { libc::fcntl(fds[1], libc::F_GETFL) };
-        assert!(flags >= 0, "F_GETFL");
-        assert_eq!(unsafe { libc::fcntl(fds[1], libc::F_SETFL, flags | libc::O_NONBLOCK) }, 0, "set O_NONBLOCK");
-        let chunk = [b'x'; 4096];
-        loop {
-            let n = unsafe { libc::write(fds[1], chunk.as_ptr().cast(), chunk.len()) };
-            if n <= 0 {
-                break;
-            }
-        }
-        assert_eq!(unsafe { libc::fcntl(fds[1], libc::F_SETFL, flags) }, 0, "restore blocking");
-        // Keep the read end open and undrained while the child runs.
-        let _read_end = unsafe { std::fs::File::from_raw_fd(fds[0]) };
-        let write_end = unsafe { std::fs::File::from_raw_fd(fds[1]) };
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "self_test::stops::test_stop_does_not_block_on_full_stderr_pipe", "--nocapture", "--test-threads", "1"])
-            .env(CHILD, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::from(write_end))
-            .spawn()
-            .expect("spawn child");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(if super::test::under_emulator!() { 30 } else { 5 });
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("try_wait") {
-                break status;
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("child blocked on full stderr pipe instead of aborting");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        assert_eq!(status.signal(), Some(6), "child must abort (SIGABRT) on full stderr pipe: {status:?}");
-    }
-
-    /// A failed self-test must bypass Rust's stderr mutex even when a *different*
-    /// thread holds `std::io::stderr().lock()` on a writable stderr pipe, printing
-    /// its diagnostic and aborting promptly instead of deadlocking.
-    #[test]
-    fn test_stop_bypasses_stderr_lock_held_by_another_thread() {
-        use std::os::unix::process::ExitStatusExt as _;
-        const CHILD: &str = "BLAKE3_SERVIL_TEST_LOCKED_STDERR";
-        if std::env::var_os(CHILD).is_some() {
-            let locked = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
-            let locked2 = std::sync::Arc::clone(&locked);
-            std::thread::spawn(move || {
-                let _guard = std::io::stderr().lock();
-                locked2.store(true, core::sync::atomic::Ordering::Release);
-                loop {
-                    std::thread::sleep(std::time::Duration::from_secs(60));
-                }
-            });
-            while !locked.load(core::sync::atomic::Ordering::Acquire) {
-                std::thread::yield_now();
-            }
-            PLANTED_WRONG_CASE.store(0, core::sync::atomic::Ordering::Relaxed);
-            run();
-            std::process::exit(0);
-        }
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "self_test::stops::test_stop_bypasses_stderr_lock_held_by_another_thread", "--nocapture", "--test-threads", "1"])
-            .env(CHILD, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn child");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(if super::test::under_emulator!() { 30 } else { 5 });
-        loop {
-            if child.try_wait().expect("try_wait").is_some() {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("child deadlocked on stderr lock held by another thread");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let out = child.wait_with_output().expect("wait_with_output");
-        let stderr = std::string::String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.signal(), Some(6), "child must abort (SIGABRT): {:?}\n{stderr}", out.status);
-        assert!(stderr.contains("startup self-test failed"), "diagnostic missing on stderr: {stderr}");
-    }
-
-    /// On a broken stderr pipe (no reader) with default `SIGPIPE` disposition
-    /// (as in C hosts and `b3sum`), `stop()` must skip writing and terminate
-    /// with `SIGABRT` (6) rather than `SIGPIPE` (13).
-    #[test]
-    fn test_stop_aborts_on_broken_stderr_pipe_with_default_sigpipe() {
-        use std::os::unix::io::FromRawFd as _;
-        use std::os::unix::process::ExitStatusExt as _;
-        const CHILD: &str = "BLAKE3_SERVIL_TEST_BROKEN_STDERR";
-        if std::env::var_os(CHILD).is_some() {
-            // Restore default SIGPIPE disposition (Rust test binaries ignore it).
-            unsafe {
-                libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-            }
-            PLANTED_WRONG_CASE.store(0, core::sync::atomic::Ordering::Relaxed);
-            run();
-            std::process::exit(0);
-        }
-        let mut fds = [0i32; 2];
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe");
-        // Close the read end immediately so fd 2 is an empty broken pipe.
-        assert_eq!(unsafe { libc::close(fds[0]) }, 0, "close read end");
-        let write_end = unsafe { std::fs::File::from_raw_fd(fds[1]) };
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "self_test::stops::test_stop_aborts_on_broken_stderr_pipe_with_default_sigpipe", "--nocapture", "--test-threads", "1"])
-            .env(CHILD, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::from(write_end))
-            .output()
-            .expect("spawn child");
-        assert_eq!(out.status.signal(), Some(6), "broken stderr pipe must terminate by SIGABRT (6), not SIGPIPE (13): {:?}", out.status);
-    }
-
-    /// `fail_stop_bytes` must disarm its `alarm(1)` watchdog (`alarm(0)`)
-    /// before invoking `abort()` on both writable and non-writable (closed)
-    /// stderr, so a process SIGABRT handler observes zero remaining real-time
-    /// alarm even when a host alarm was previously armed.
-    #[test]
-    fn test_stop_disarms_watchdog_alarm_before_abort() {
-        const CHILD: &str = "BLAKE3_SERVIL_TEST_ALARM_DISARM";
+        const CHILD: &str = "BLAKE3_SERVIL_TEST_CRASH_ONLY_STOP";
         if let Ok(mode) = std::env::var(CHILD) {
-            extern "C" fn on_sigabrt(_sig: libc::c_int) {
-                let rem = unsafe { libc::alarm(0) };
-                let code = 100 + (rem.min(100) as libc::c_int);
-                unsafe { libc::_exit(code) };
-            }
-            unsafe {
-                if mode == "closed" {
+            if mode == "alarm" {
+                extern "C" fn on_sigabrt(_sig: libc::c_int) {
+                    let rem = unsafe { libc::alarm(0) };
+                    // Exit 100 only if the original 45 s host alarm stayed armed (>= 20 s left),
+                    // rejecting any regression that arms a short watchdog or clears it with alarm(0).
+                    unsafe { libc::_exit(if rem >= 20 { 100 } else { 101 }) };
+                }
+                unsafe {
+                    libc::signal(libc::SIGABRT, on_sigabrt as *const () as usize);
+                    libc::alarm(45);
+                }
+            } else {
+                unsafe {
                     libc::close(libc::STDERR_FILENO);
                 }
-                libc::signal(libc::SIGABRT, on_sigabrt as *const () as usize);
-                libc::alarm(45);
             }
-            fail_stop_bytes(b"blake3-servil: alarm disarm check\n");
+            PLANTED_WRONG_CASE.store(0, core::sync::atomic::Ordering::Relaxed);
+            run();
+            std::process::exit(0);
         }
-        for mode in ["writable", "closed"] {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "self_test::stops::test_stop_disarms_watchdog_alarm_before_abort", "--nocapture", "--test-threads", "1"])
-                .env(CHILD, mode)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped())
-                .output()
-                .expect("spawn child");
-            assert_eq!(out.status.code(), Some(100), "{mode}: SIGABRT handler must observe 0s remaining alarm (exit 100): {:?}", out.status);
-        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "self_test::stops::test_fail_stop_does_no_stderr_io_and_preserves_host_alarm", "--nocapture", "--test-threads", "1"])
+            .env(CHILD, "alarm")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("spawn child");
+        assert_eq!(out.status.code(), Some(100), "fail_stop must preserve host alarm(45) (>= 20s remaining): {:?}", out.status);
+        assert!(out.stderr.is_empty(), "fail_stop must write zero bytes to stderr: {:?}", std::string::String::from_utf8_lossy(&out.stderr));
+
+        let closed = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "self_test::stops::test_fail_stop_does_no_stderr_io_and_preserves_host_alarm", "--nocapture", "--test-threads", "1"])
+            .env(CHILD, "closed")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("spawn child");
+        assert_eq!(closed.status.signal(), Some(6), "closed-stderr fail_stop must SIGABRT: {:?}", closed.status);
+        assert!(closed.stderr.is_empty());
     }
 
     /// `self_test::xof` uses `ChunkState` directly across all targets and
@@ -1168,7 +879,7 @@ mod windows_stops {
     use super::*;
 
     #[test]
-    fn test_windows_fail_stop_writes_stderr_and_terminates_nonzero() {
+    fn test_windows_fail_stop_terminates_without_stderr_io() {
         const CHILD: &str = "BLAKE3_WIN_STOP_CHILD";
         if std::env::var_os(CHILD).is_some() {
             PLANTED_WRONG_CASE.store(0, core::sync::atomic::Ordering::Relaxed);
@@ -1176,248 +887,14 @@ mod windows_stops {
             std::process::exit(0);
         }
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "self_test::windows_stops::test_windows_fail_stop_writes_stderr_and_terminates_nonzero", "--nocapture", "--test-threads", "1"])
+            .args(["--exact", "self_test::windows_stops::test_windows_fail_stop_terminates_without_stderr_io", "--nocapture", "--test-threads", "1"])
             .env(CHILD, "1")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .output()
             .expect("spawn child");
         assert_eq!(out.status.code(), Some(0xC000_0409u32 as i32), "expected Windows fail-fast exit code: {:?}", out.status);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("blake3-servil startup self-test failed"), "missing diagnostic on stderr: {stderr:?}");
-    }
-
-    #[test]
-    fn test_windows_fail_stop_with_null_and_invalid_stderr_terminates_cleanly() {
-        use core::ffi::c_void;
-        const CHILD: &str = "BLAKE3_WIN_STOP_DETACHED_CHILD";
-        const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
-        const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
-        if let Ok(mode) = std::env::var(CHILD) {
-            if mode == "invalid" {
-                #[link(name = "kernel32")]
-                unsafe extern "system" {
-                    fn SetStdHandle(n_std_handle: u32, h_handle: *mut c_void) -> i32;
-                }
-                // Sound: test child clears its own standard error handle before fail-stop.
-                unsafe {
-                    let _ = SetStdHandle(STD_ERROR_HANDLE, INVALID_HANDLE_VALUE);
-                }
-            }
-            PLANTED_WRONG_CASE.store(0, core::sync::atomic::Ordering::Relaxed);
-            run();
-            std::process::exit(0);
-        }
-        for mode in ["null", "invalid"] {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "self_test::windows_stops::test_windows_fail_stop_with_null_and_invalid_stderr_terminates_cleanly",
-                    "--nocapture",
-                    "--test-threads",
-                    "1",
-                ])
-                .env(CHILD, mode)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output()
-                .expect("spawn child");
-            assert_eq!(out.status.code(), Some(0xC000_0409u32 as i32), "{mode}: expected Windows fail-fast exit code: {:?}", out.status);
-        }
-    }
-
-    #[test]
-    fn test_windows_fail_stop_with_full_stderr_pipe_terminates_bounded() {
-        use core::ffi::c_void;
-        const CHILD: &str = "BLAKE3_WIN_STOP_FULL_PIPE_CHILD";
-        const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
-        if std::env::var_os(CHILD).is_some() {
-            #[link(name = "kernel32")]
-            unsafe extern "system" {
-                fn CreatePipe(h_read: *mut *mut c_void, h_write: *mut *mut c_void, lp_sec: *mut c_void, n_size: u32) -> i32;
-                fn WriteFile(h_file: *mut c_void, lp_buffer: *const c_void, n_bytes: u32, lp_written: *mut u32, lp_overlapped: *mut c_void) -> i32;
-                fn SetStdHandle(n_std_handle: u32, h_handle: *mut c_void) -> i32;
-            }
-            let mut h_read: *mut c_void = core::ptr::null_mut();
-            let mut h_write: *mut c_void = core::ptr::null_mut();
-            // Sound: valid out-pointers for creating an anonymous test pipe of 4096 bytes.
-            assert_ne!(unsafe { CreatePipe(&raw mut h_read, &raw mut h_write, core::ptr::null_mut(), 4096) }, 0, "CreatePipe");
-            let filler = [b'X'; 4096];
-            let mut written: u32 = 0;
-            // Sound: fills the 4096-byte anonymous pipe so any subsequent `WriteFile` blocks.
-            assert_ne!(unsafe { WriteFile(h_write, filler.as_ptr().cast(), 4096, &raw mut written, core::ptr::null_mut()) }, 0, "fill pipe");
-            // Sound: redirects this test child's stderr to the full, undrained pipe write handle.
-            assert_ne!(unsafe { SetStdHandle(STD_ERROR_HANDLE, h_write) }, 0, "SetStdHandle");
-            PLANTED_WRONG_CASE.store(0, core::sync::atomic::Ordering::Relaxed);
-            run();
-            std::process::exit(0);
-        }
-        let start = std::time::Instant::now();
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "self_test::windows_stops::test_windows_fail_stop_with_full_stderr_pipe_terminates_bounded",
-                "--nocapture",
-                "--test-threads",
-                "1",
-            ])
-            .env(CHILD, "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .expect("spawn child");
-        assert_eq!(out.status.code(), Some(0xC000_0409u32 as i32), "expected Windows fail-fast exit code: {:?}", out.status);
-        assert!(start.elapsed() < std::time::Duration::from_secs(10), "fail-stop hung on full stderr pipe: {:?}", start.elapsed());
-    }
-
-    #[test]
-    fn test_windows_fail_stop_preserves_shared_pipe_mode_and_skips_overlapped_pipe() {
-        use core::ffi::c_void;
-        use std::os::windows::io::FromRawHandle;
-        const CHILD: &str = "BLAKE3_WIN_STOP_PIPE_STATE_CHILD";
-        const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
-        const PIPE_NOWAIT: u32 = 0x0000_0001;
-        const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
-        const PIPE_ACCESS_OUTBOUND: u32 = 0x0000_0002;
-        const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
-        const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
-        const GENERIC_READ: u32 = 0x8000_0000;
-        const OPEN_EXISTING: u32 = 3;
-        const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetCurrentProcess() -> *mut c_void;
-            fn CreatePipe(h_read: *mut *mut c_void, h_write: *mut *mut c_void, lp_sec: *mut c_void, n_size: u32) -> i32;
-            fn DuplicateHandle(
-                h_source_process: *mut c_void,
-                h_source_handle: *mut c_void,
-                h_target_process: *mut c_void,
-                lp_target_handle: *mut *mut c_void,
-                dw_desired_access: u32,
-                b_inherit_handle: i32,
-                dw_options: u32,
-            ) -> i32;
-            fn GetNamedPipeHandleStateW(
-                h_named_pipe: *mut c_void,
-                lp_state: *mut u32,
-                lp_cur_instances: *mut u32,
-                lp_max_collection_count: *mut u32,
-                lp_collect_data_timeout: *mut u32,
-                lp_user_name: *mut u16,
-                n_max_user_name_size: u32,
-            ) -> i32;
-            fn CreateNamedPipeA(
-                lp_name: *const u8,
-                dw_open_mode: u32,
-                dw_pipe_mode: u32,
-                n_max_instances: u32,
-                n_out_buffer_size: u32,
-                n_in_buffer_size: u32,
-                n_default_time_out: u32,
-                lp_security_attributes: *mut c_void,
-            ) -> *mut c_void;
-            fn CreateFileA(
-                lp_file_name: *const u8,
-                dw_desired_access: u32,
-                dw_share_mode: u32,
-                lp_security_attributes: *mut c_void,
-                dw_creation_disposition: u32,
-                dw_flags_and_attributes: u32,
-                h_template_file: *mut c_void,
-            ) -> *mut c_void;
-            fn SetStdHandle(n_std_handle: u32, h_handle: *mut c_void) -> i32;
-            fn CloseHandle(h_object: *mut c_void) -> i32;
-        }
-        if let Ok(mode) = std::env::var(CHILD) {
-            if mode == "overlapped" {
-                let name = format!("\\\\.\\pipe\\blake3-servil-overlapped-{}\0", std::process::id());
-                // Sound: NUL-terminated pipe name and valid Win32 creation flags for an overlapped test pipe.
-                let server = unsafe {
-                    CreateNamedPipeA(name.as_ptr(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE, 1, 4096, 4096, 0, core::ptr::null_mut())
-                };
-                assert_ne!(server, INVALID_HANDLE_VALUE, "CreateNamedPipeA");
-                // Sound: NUL-terminated pipe name; connects client end so pipe state is CONNECTED.
-                let client = unsafe { CreateFileA(name.as_ptr(), GENERIC_READ, 0, core::ptr::null_mut(), OPEN_EXISTING, 0, core::ptr::null_mut()) };
-                assert_ne!(client, INVALID_HANDLE_VALUE, "CreateFileA");
-                // Sound: redirects child stderr to the overlapped pipe handle before fail-stop.
-                assert_ne!(unsafe { SetStdHandle(STD_ERROR_HANDLE, server) }, 0, "SetStdHandle");
-            }
-            PLANTED_WRONG_CASE.store(0, core::sync::atomic::Ordering::Relaxed);
-            run();
-            std::process::exit(0);
-        }
-
-        // 1. Duplicate `h_write` so the parent keeps a handle to the exact same write endpoint
-        //    inherited by the child, then verify fail-stop does NOT flip `PIPE_NOWAIT` on it.
-        let mut h_read: *mut c_void = core::ptr::null_mut();
-        let mut h_write: *mut c_void = core::ptr::null_mut();
-        // Sound: valid out-pointers for creating an anonymous test pipe of 4096 bytes.
-        assert_ne!(unsafe { CreatePipe(&raw mut h_read, &raw mut h_write, core::ptr::null_mut(), 4096) }, 0, "CreatePipe");
-        let mut h_write_child: *mut c_void = core::ptr::null_mut();
-        // Sound: duplicates `h_write` into an inheritable handle on the same kernel write endpoint.
-        assert_ne!(
-            unsafe {
-                let proc = GetCurrentProcess();
-                DuplicateHandle(proc, h_write, proc, &raw mut h_write_child, 0, 1, DUPLICATE_SAME_ACCESS)
-            },
-            0,
-            "DuplicateHandle"
-        );
-        // Sound: `h_write_child` is a valid owned OS pipe write handle transferred to `Stdio`.
-        let child_stderr = unsafe { std::process::Stdio::from_raw_handle(h_write_child) };
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "self_test::windows_stops::test_windows_fail_stop_preserves_shared_pipe_mode_and_skips_overlapped_pipe",
-                "--nocapture",
-                "--test-threads",
-                "1",
-            ])
-            .env(CHILD, "shared")
-            .stdout(std::process::Stdio::null())
-            .stderr(child_stderr)
-            .status()
-            .expect("spawn shared-pipe child");
-        assert_eq!(status.code(), Some(0xC000_0409u32 as i32), "expected fail-fast code: {status:?}");
-        let mut state_after: u32 = 0;
-        // Sound: `h_write` is a live write-endpoint handle and `state_after` is writable stack storage.
-        assert_ne!(
-            unsafe {
-                GetNamedPipeHandleStateW(
-                    h_write,
-                    &raw mut state_after,
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    0,
-                )
-            },
-            0,
-            "GetNamedPipeHandleStateW after"
-        );
-        assert_eq!(state_after & PIPE_NOWAIT, 0, "fail-stop must not mutate shared write-endpoint PIPE_NOWAIT state");
-        // Sound: closes owned test pipe handles.
-        unsafe {
-            let _ = CloseHandle(h_write);
-            let _ = CloseHandle(h_read);
-        }
-
-        // 2. Verify an overlapped stderr pipe is skipped cleanly without passing null OVERLAPPED to WriteFile.
-        let ov = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "self_test::windows_stops::test_windows_fail_stop_preserves_shared_pipe_mode_and_skips_overlapped_pipe",
-                "--nocapture",
-                "--test-threads",
-                "1",
-            ])
-            .env(CHILD, "overlapped")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("spawn overlapped child");
-        assert_eq!(ov.code(), Some(0xC000_0409u32 as i32), "overlapped stderr fail-stop exit code: {ov:?}");
+        assert!(out.stderr.is_empty(), "crash-only fail-stop must do zero stderr I/O: {:?}", std::string::String::from_utf8_lossy(&out.stderr));
     }
 }
 

@@ -180,19 +180,9 @@ impl Drop for Lent<'_> {
     #[inline]
     fn drop(&mut self) {
         if self.completed.load(Ordering::Acquire) < self.epoch {
-            stop_process("blake3-servil: a Pipeline Lent guard was dropped before its message finished hashing\n");
+            crate::lanes::stop();
         }
     }
-}
-
-/// Say why, and end the process: a breach after which a worker would read
-/// freed memory. As the pool's own stop, the words go straight to
-/// descriptor 2: `std::io::stderr` takes a lock, and a thread that holds
-/// it while it waits for this one would wait for ever.
-#[cold]
-#[inline(never)]
-fn stop_process(why: &str) -> ! {
-    crate::lanes::stop(why)
 }
 
 use crate::waker::WakerSlot;
@@ -2549,7 +2539,7 @@ impl<T, B, P> Pipeline<T, B, P> {
 impl<T, B, P> Drop for Pipeline<T, B, P> {
     fn drop(&mut self) {
         if self.has_in_flight_work() {
-            stop_process("blake3-servil: Pipeline dropped while worker tasks are still in flight\n");
+            crate::lanes::stop();
         }
         // Release any credits held on uncommitted short rooms sitting in un-ended slots
         // (e.g. during panic unwind after a precondition check failed with zero workers running).

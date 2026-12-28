@@ -240,14 +240,13 @@
 //! official BLAKE3 1.8.7 (and checking compiled x86-64 `LZCNT`/`BMI1` features
 //! on the host CPU). Individual unrolled static assembly variants are proved by
 //! Z3 and verified by unit tests rather than exercised on every process start.
-//! A mismatch stops the process, which no caller can catch: it attempts a best-effort diagnostic
-//! directly to file descriptor 2 (bypassing Rust's stderr lock, arming a
-//! best-effort `alarm(1)` watchdog around `poll(0)` and `write`, skipping
-//! already-full or already-closed pipes, and disarming `alarm(0)` before
-//! aborting — taking over and clearing any pre-existing process real-time alarm
-//! even when the write to fd 2 is skipped) and calls `std::process::abort` when
-//! control returns. Other threads that call `initialize` meanwhile wait on a
-//! lock-free atomic barrier until verification completes.
+//! A mismatch stops the process immediately and cannot be recovered via Rust
+//! panic unwinding: the fail-stop path performs no diagnostic I/O, starts no
+//! threads, installs no signal handlers, and arms or disarms no timers —
+//! terminating via `abort()` (`SIGABRT`) on Unix or
+//! `TerminateProcess(..., 0xC000_0409)` on Windows. Other threads that call
+//! `initialize` meanwhile wait on a lock-free atomic barrier until verification
+//! completes.
 //!
 //! # Build requirements
 //!

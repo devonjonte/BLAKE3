@@ -538,58 +538,22 @@ fn cut_messages(pieces: &mut Vec<Piece>, count: usize, message_len: usize, threa
 /// published by then, and a panic on the spawning worker alone would
 /// leave calls waiting on workers that never start.
 fn started<T>(spawned: std::io::Result<T>) -> T {
-    spawned.unwrap_or_else(|error| stop(&format!("BLAKE3: start a worker thread: {error}\n")))
+    spawned.unwrap_or_else(|_| stop())
 }
 
-/// Say why, and end the process, from a thread the pool's callers may be
-/// waiting on. Delegates to `blake3_servil_core::__private::fail_stop`
-/// (see `self_test::fail_stop_bytes` for the best-effort `alarm(1)`/`poll(0)`/
-/// `write(2)`/`alarm(0)` + `abort()` sequence and its signal/socket caveats).
+/// End the process immediately with zero I/O, from a thread the pool's callers
+/// may be waiting on. Delegates to `blake3_servil_core::__private::fail_stop`.
 ///
 /// A panic is not this: it goes through the process's panic hook before
-/// anything here runs. The standard hook ordinarily writes its message to
-/// descriptor 2 without asking first, and a hook of the program's does what it
-/// does, for as long as it takes. The stops that follow a panic on a pool
-/// thread (`AbortOnUnwind`, a worker's own) say their words that way.
+/// anything here runs (`AbortOnUnwind`, a worker's own).
 #[cold]
-pub(crate) fn stop(why: &str) -> ! {
-    blake3_servil_core::__private::fail_stop(why)
+pub(crate) fn stop() -> ! {
+    blake3_servil_core::__private::fail_stop()
 }
 
 #[cfg(all(test, unix))]
 pub(crate) fn fail_worker_start_for_test() {
     started::<()>(Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)));
-}
-
-/// For the tests: descriptor 2 becomes the writing end of a pipe that is
-/// full and that nobody reads, as a caller's stderr is while its reader
-/// waits for the caller.
-#[cfg(all(test, unix))]
-pub(crate) fn fill_stderr_for_test() {
-    unsafe extern "C" {
-        fn pipe(ends: *mut i32) -> i32;
-        fn dup2(from: i32, to: i32) -> i32;
-        fn fcntl(fd: i32, command: i32, ...) -> i32;
-        fn write(fd: i32, bytes: *const core::ffi::c_void, len: usize) -> isize;
-    }
-    const F_SETFL: i32 = 4;
-    #[cfg(target_os = "linux")]
-    const O_NONBLOCK: i32 = 0o4000;
-    #[cfg(not(target_os = "linux"))]
-    const O_NONBLOCK: i32 = 4;
-    let mut ends = [0i32; 2];
-    let block = [0u8; 4096];
-    // Sound: pipe writes two descriptors, which this process then owns;
-    // each write reads bytes of `block`.
-    unsafe {
-        assert_eq!(pipe(ends.as_mut_ptr()), 0);
-        assert_eq!(fcntl(ends[1], F_SETFL, O_NONBLOCK), 0);
-        // Whole pages, then single bytes, until it takes no more.
-        while write(ends[1], block.as_ptr().cast(), block.len()) > 0 {}
-        while write(ends[1], block.as_ptr().cast(), 1) > 0 {}
-        assert_eq!(fcntl(ends[1], F_SETFL, 0), 0);
-        assert_eq!(dup2(ends[1], 2), 2);
-    }
 }
 
 /// Ends the process if dropped: held while a job is published, or while a

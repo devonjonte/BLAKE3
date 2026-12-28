@@ -182,12 +182,11 @@ shared identically across x86-64 and AArch64; `#375`) and compares each
 case's folded output with constants derived from official BLAKE3 1.8.7
 (`src/self_test.rs`), after checking that compile-time target features
 (`LZCNT`/`BMI1` on x86-64) are actually present on the host CPU. A
-mismatch attempts a best-effort diagnostic to fd 2 (bypassing Rust's stderr
-lock, arming a best-effort `alarm(1)` watchdog around `poll(0)` and `write`,
-skipping already-full or already-closed pipes, and disarming `alarm(0)` before
-aborting) and calls `std::process::abort` when control returns; a caller
-cannot catch the
-failure and keep hashing. Tests plant a wrong last output byte in each case
+mismatch stops the process immediately with no diagnostic I/O, no threads,
+no signal handlers, and no timers (`abort()` / `SIGABRT` on Unix,
+`TerminateProcess(..., 0xC000_0409)` on Windows, or a looping architectural
+trap on bare metal); a caller cannot recover via Rust panic unwinding and
+keep hashing. Tests plant a wrong last output byte in each case
 and require that stop. The fold is FNV-1a, not a
 cryptographic integrity check.
 

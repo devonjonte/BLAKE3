@@ -184,17 +184,15 @@
 //! official BLAKE3 1.8.7 (and checking compiled x86-64 `LZCNT`/`BMI1` features
 //! on the host CPU). Individual unrolled static assembly variants are proved by
 //! Z3 and verified by unit tests rather than exercised on every process start.
-//! A mismatch stops the process, which no
-//! caller can catch: on Linux and macOS it attempts a best-effort diagnostic
-//! directly to file descriptor 2 (arming a best-effort `alarm(1)` watchdog
-//! around `poll(0)` and `write`, skipping already-full or already-closed pipes,
-//! and disarming `alarm(0)` before aborting) and calls `abort()` (`SIGABRT`);
-//! on bare-metal targets (`target_os = "none"`) it executes a hardware trap
-//! (`ud2` / `brk #1`). Arming and disarming `alarm` takes over (and clears)
-//! any pre-existing process real-time alarm on Linux/macOS even when the write
-//! to fd 2 is skipped. Concurrent callers of `initialize` wait on a lock-free
-//! atomic barrier until verification completes (programs that `fork` should
-//! finish `initialize` before forking).
+//! A mismatch stops the process immediately and cannot be recovered via Rust
+//! panic unwinding: the fail-stop path performs no diagnostic I/O, starts no
+//! threads, installs no signal handlers, and arms or disarms no timers —
+//! terminating via `abort()` (`SIGABRT`) on Unix,
+//! `TerminateProcess(..., 0xC000_0409)` on Windows, or a looping architectural
+//! trap (`ud2` / `brk #1` / `ebreak` / `udf #0`) on bare-metal targets
+//! (`target_os = "none"`). Concurrent callers of `initialize` wait on a
+//! lock-free atomic barrier until verification completes (programs that `fork`
+//! should finish `initialize` before forking).
 //!
 //! # Build requirements
 //!
@@ -1319,12 +1317,15 @@ pub mod __private {
         hasher.length_hint()
     }
 
-    /// Best-effort diagnostic to fd 2 (delegates to `self_test::fail_stop_bytes`),
-    /// then `abort()` (`SIGABRT`) on Linux/macOS or a hardware trap on bare-metal.
-    /// Shared with `blake3-servil` so both crates use one fail-stop implementation.
+    /// Crash-only termination that cannot be recovered via Rust panic unwinding:
+    /// performs no diagnostic I/O, starts no threads, installs no signal
+    /// handlers, and arms or disarms no timers (`abort()` / `SIGABRT` on Unix,
+    /// `TerminateProcess(0xC000_0409)` on Windows, looping hardware trap on
+    /// bare-metal). Shared with `blake3-servil` so both crates use one
+    /// fail-stop implementation.
     #[cold]
-    pub fn fail_stop(why: &str) -> ! {
-        crate::self_test::fail_stop_bytes(why.as_bytes())
+    pub fn fail_stop() -> ! {
+        crate::self_test::fail_stop()
     }
 }
 

@@ -347,9 +347,7 @@ impl Platform {
             // an unsupported target stops (official BLAKE3 runs there).
             match x86_platform(avx512_detected(), avx2_detected(), sse41_detected()) {
                 Some(platform) => platform,
-                None => crate::self_test::unsupported(format_args!(
-                    "blake3-servil runs on x86-64 CPUs with SSSE3 and SSE4.1 (Intel since 2008, AMD since 2011); this CPU lacks them: use official BLAKE3 (https://github.com/BLAKE3-team/BLAKE3)"
-                )),
+                None => crate::self_test::fail_stop(),
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -376,32 +374,6 @@ impl Platform {
             // Tier 2 (#616): Armv8-M Mainline Thumb-2 scalar backend, plus
             // 4-lane Armv8.1-M Helium MVE when built with `blake3_cortex_m_mve`.
             Platform::CortexM
-        }
-    }
-
-    /// The selection's name, for reports.
-    pub fn name(&self) -> &'static str {
-        match self {
-            #[cfg(target_arch = "x86_64")]
-            Platform::SSE41 => "SSE4.1",
-            #[cfg(target_arch = "x86_64")]
-            Platform::AVX2 => "AVX2",
-            #[cfg(target_arch = "x86_64")]
-            Platform::AVX512 => "AVX-512",
-            #[cfg(target_arch = "aarch64")]
-            Platform::NEON => "NEON",
-            #[cfg(target_arch = "aarch64")]
-            Platform::SME2 => "SME2",
-            #[cfg(target_arch = "riscv64")]
-            Platform::RISCV => "RISC-V scalar",
-            #[cfg(target_arch = "riscv64")]
-            Platform::RiscvZve32x => "RISC-V RVV (Zve32x)",
-            #[cfg(target_arch = "riscv64")]
-            Platform::RiscvZvkb => "RISC-V RVV (Zve32x+Zvkb)",
-            #[cfg(all(target_arch = "arm", not(blake3_cortex_m_mve)))]
-            Platform::CortexM => "Cortex-M Thumb-2 scalar",
-            #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
-            Platform::CortexM => "Cortex-M Helium MVE",
         }
     }
 

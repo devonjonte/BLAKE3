@@ -986,13 +986,9 @@ fn test_pair_hash_many_blocks_every_platform() {
                     unsafe { crate::pair::hash_many_blocks(platform, &ptrs, blocks, IV, 7, increment, 0, CHUNK_START, CHUNK_END, &mut out) };
                     match &first {
                         None => first = Some(out),
-                        Some(f) => assert_eq!(
-                            &out,
-                            f,
-                            "{} against {}: {blocks} blocks, {count} inputs, increment {increment}",
-                            platform.name(),
-                            every_platform()[0].name()
-                        ),
+                        Some(f) => {
+                            assert_eq!(&out, f, "{platform:?} against {:?}: {blocks} blocks, {count} inputs, increment {increment}", every_platform()[0])
+                        }
                     }
                 }
                 let first = first.expect("a platform");

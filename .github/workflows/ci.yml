@@ -581,8 +581,6 @@ jobs:
         set -e
         echo "$out"
         test "$rc" -eq 134
-        echo "$out" | grep -q "self-test failed: case 2,"
-        echo "$out" | grep -q "(platform SME2)"
       env:
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu max,sme-default-vector-length=64
         BLAKE3_EMULATED: 1

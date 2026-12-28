@@ -6,23 +6,6 @@
 //! `self_test.rs` because `tools/verify/api/Initialize.lean` binds those exact
 //! extracted paths.
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-#[repr(C)]
-pub(crate) struct PollFd {
-    pub fd: i32,
-    pub events: i16,
-    pub revents: i16,
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-pub(crate) const POLLOUT: i16 = 0x0004;
-
-// `nfds_t`: `unsigned long` on Linux, `unsigned int` on macOS and the BSDs.
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-pub(crate) type Nfds = core::ffi::c_uint;
-#[cfg(target_os = "linux")]
-pub(crate) type Nfds = core::ffi::c_ulong;
-
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub(crate) type PthreadKey = usize;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -36,9 +19,6 @@ pub(crate) type AtomicPthreadKey = core::sync::atomic::AtomicU32;
 #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
 #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
 unsafe extern "C" {
-    pub(crate) fn alarm(seconds: u32) -> u32;
-    pub(crate) fn poll(fds: *mut PollFd, nfds: Nfds, timeout: i32) -> i32;
-    pub(crate) fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
     pub(crate) fn abort() -> !;
 
     #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "riscv64")))]

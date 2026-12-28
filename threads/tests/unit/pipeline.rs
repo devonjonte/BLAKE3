@@ -1707,88 +1707,21 @@ fn active_loan_drop_and_active_pipeline_drop_abort_the_process() {
                 // Not reached: the panic did not unwind into the catch.
                 std::process::exit(0);
             }
-            // The stop takes no lock: this thread holds stderr's and
-            // waits for the one that stops.
-            "lent_stderr_locked" => {
-                let _held = std::io::stderr().lock();
-                let breach = || {
-                    let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                    let m = block_on(p.message(1, None));
-                    let data = [1u8; 8];
-                    let guard = unsafe { p.lent(m, &data) };
-                    core::mem::forget(p);
-                    drop(guard);
-                };
-                std::thread::spawn(breach).join().unwrap();
-            }
-            // The stop does not wait for its words: stderr is a full
-            // blocking pipe here, and a blocking write would never return.
-            "lent_stderr_full" => {
-                crate::lanes::fill_stderr_for_test();
-                let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                let m = block_on(p.message(1, None));
-                let data = [1u8; 8];
-                let guard = unsafe { p.lent(m, &data) };
-                core::mem::forget(p);
-                drop(guard);
-            }
-            // Write a diagnostic line first, then trigger a stop: a regular
-            // file stderr (2>log or 2>>log) must keep earlier lines intact
-            // and append the stop message at the current offset/end.
-            "lent_stderr_after_line" => {
-                use std::io::Write as _;
-                let mut err = std::io::stderr();
-                err.write_all(b"EARLIER-DIAGNOSTIC-LINE\n").unwrap();
-                err.flush().unwrap();
-                let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                let m = block_on(p.message(1, None));
-                let data = [1u8; 8];
-                let guard = unsafe { p.lent(m, &data) };
-                core::mem::forget(p);
-                drop(guard);
-            }
-            // Restore default unblocked SIGPIPE (as in a C host or CLI) with
-            // stderr on a pipe whose read end is closed: fail-stop must still
-            // end in SIGABRT (6), never SIGPIPE (13).
-            "lent_stderr_broken_pipe" => {
-                unsafe {
-                    let _ = libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-                    let mut set: libc::sigset_t = core::mem::zeroed();
-                    let _ = libc::sigemptyset(&mut set);
-                    let _ = libc::sigaddset(&mut set, libc::SIGPIPE);
-                    let _ = libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, core::ptr::null_mut());
-                }
-                let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                let m = block_on(p.message(1, None));
-                let data = [1u8; 8];
-                let guard = unsafe { p.lent(m, &data) };
-                core::mem::forget(p);
-                drop(guard);
-            }
-            // The stop does not wait for its words: stderr is a full
-            // blocking pipe here, and a blocking write would never return.
-            "worker_start_stderr_full" => {
-                crate::lanes::fill_stderr_for_test();
-                crate::lanes::fail_worker_start_for_test();
-            }
             _ => unreachable!(),
         }
         std::process::exit(0);
     }
 
-    for (case, needle) in [
-        ("lent", "Lent guard was dropped before its message finished"),
-        ("lent_after_pipeline_drop", "Lent guard was dropped before its message finished"),
-        ("lent_stderr_locked", "Lent guard was dropped before its message finished"),
-        ("lent_stderr_full", ""),
-        ("waker_panics", "this waker panics"),
-        ("pipeline", "Pipeline dropped while worker tasks are still in flight"),
-        ("pipeline_multi", "Pipeline dropped while worker tasks are still in flight"),
-        ("pipeline_piece", "Pipeline dropped while worker tasks are still in flight"),
-        ("pipeline_batch", "Pipeline dropped while worker tasks are still in flight"),
-        ("abort_on_unwind", ""),
-        ("worker_start", "BLAKE3: start a worker thread"),
-        ("worker_start_stderr_full", ""),
+    for (case, expected_stderr) in [
+        ("lent", Some("")),
+        ("lent_after_pipeline_drop", Some("")),
+        ("waker_panics", Some("this waker panics")),
+        ("pipeline", Some("")),
+        ("pipeline_multi", Some("")),
+        ("pipeline_piece", Some("")),
+        ("pipeline_batch", Some("")),
+        ("abort_on_unwind", None),
+        ("worker_start", Some("")),
     ] {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "pipeline::test::active_loan_drop_and_active_pipeline_drop_abort_the_process", "--nocapture"])
@@ -1796,112 +1729,16 @@ fn active_loan_drop_and_active_pipeline_drop_abort_the_process() {
             .output()
             .unwrap();
         assert_eq!(out.status.signal(), Some(6), "case {case} must SIGABRT: {:?}", out.status);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains(needle), "case {case} stderr: {stderr}");
-    }
-
-    // Verify fail-stop on redirected regular files (2>>log, 2>log, and a
-    // mid-file seek offset), a broken anonymous pipe under default unblocked
-    // SIGPIPE, and a Unix socketpair, using a private 0o700 temporary
-    // directory with exclusively created files and RAII cleanup.
-    let tmp = crate::lanes::TempDir::new("stop");
-    let tmp_dir_path = tmp.path().to_path_buf();
-    {
-        use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
-        let (append_path, mut init) = tmp.create_exclusive("append.log");
-        let prior = "PRIOR-RUN-LINE-1\nPRIOR-RUN-LINE-2\n";
-        init.write_all(prior.as_bytes()).unwrap();
-        drop(init);
-        let append_file = std::fs::OpenOptions::new().append(true).open(&append_path).unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "pipeline::test::active_loan_drop_and_active_pipeline_drop_abort_the_process", "--nocapture"])
-            .env(ENV, "lent")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::from(append_file))
-            .status()
-            .unwrap();
-        assert_eq!(status.signal(), Some(6), "append-file stop must SIGABRT: {status:?}");
-        let append_body = std::fs::read_to_string(&append_path).unwrap();
-        assert!(append_body.starts_with(prior), "append-file stop overwrote prior log: {append_body:?}");
-        assert!(append_body.contains("Lent guard was dropped before its message finished"), "append-file stop missing reason: {append_body:?}");
-
-        let (trunc_path, trunc_file) = tmp.create_exclusive("trunc.log");
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "pipeline::test::active_loan_drop_and_active_pipeline_drop_abort_the_process", "--nocapture"])
-            .env(ENV, "lent_stderr_after_line")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::from(trunc_file))
-            .status()
-            .unwrap();
-        assert_eq!(status.signal(), Some(6), "trunc-file stop must SIGABRT: {status:?}");
-        let trunc_body = std::fs::read_to_string(&trunc_path).unwrap();
-        assert!(trunc_body.starts_with("EARLIER-DIAGNOSTIC-LINE\n"), "trunc-file stop overwrote earlier line: {trunc_body:?}");
-        assert!(trunc_body.contains("Lent guard was dropped before its message finished"), "trunc-file stop missing reason: {trunc_body:?}");
-
-        // Mid-file seek offset on a regular file (NOT at EOF and NOT O_APPEND):
-        // fail-stop must write at the current offset rather than offset 0 or EOF.
-        let (_mid_path, mut mid_file) = tmp.create_exclusive("mid.log");
-        let header = b"HEADER-LINE\n";
-        let padding = vec![b'X'; 256];
-        mid_file.write_all(header).unwrap();
-        mid_file.write_all(&padding).unwrap();
-        mid_file.seek(SeekFrom::Start(header.len() as u64)).unwrap();
-        let mid_child = mid_file.try_clone().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "pipeline::test::active_loan_drop_and_active_pipeline_drop_abort_the_process", "--nocapture"])
-            .env(ENV, "lent")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::from(mid_child))
-            .status()
-            .unwrap();
-        assert_eq!(status.signal(), Some(6), "mid-offset stop must SIGABRT: {status:?}");
-        mid_file.seek(SeekFrom::Start(0)).unwrap();
-        let mut mid_body = String::new();
-        mid_file.read_to_string(&mut mid_body).unwrap();
-        assert!(mid_body.starts_with("HEADER-LINE\nblake3-servil: "), "mid-offset stop did not write at seek offset: {mid_body:?}");
-        assert!(mid_body.contains("Lent guard was dropped before its message finished"), "mid-offset stop missing reason: {mid_body:?}");
-        assert!(mid_body.ends_with("XXXX"), "mid-offset stop truncated or appended past suffix: {mid_body:?}");
-    }
-    drop(tmp);
-    assert!(!tmp_dir_path.exists(), "TempDir::drop must remove {tmp_dir_path:?}");
-
-    // Broken anonymous pipe with default SIGPIPE must exit with SIGABRT (6),
-    // never SIGPIPE (13).
-    {
-        use std::os::fd::FromRawFd as _;
-        let mut pipe_fds = [0i32; 2];
-        assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
-        unsafe { libc::close(pipe_fds[0]) };
-        let broken_writer = unsafe { std::fs::File::from_raw_fd(pipe_fds[1]) };
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "pipeline::test::active_loan_drop_and_active_pipeline_drop_abort_the_process", "--nocapture"])
-            .env(ENV, "lent_stderr_broken_pipe")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::from(broken_writer))
-            .status()
-            .unwrap();
-        assert_eq!(status.signal(), Some(6), "broken-pipe stop with SIG_DFL SIGPIPE must SIGABRT, not SIGPIPE: {status:?}");
-    }
-
-    // Unix socketpair stderr delivers the message and exits with SIGABRT.
-    {
-        use std::io::Read as _;
-        use std::os::fd::FromRawFd as _;
-        let mut sock_fds = [0i32; 2];
-        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sock_fds.as_mut_ptr()) }, 0);
-        let mut reader = unsafe { std::fs::File::from_raw_fd(sock_fds[0]) };
-        let writer = unsafe { std::fs::File::from_raw_fd(sock_fds[1]) };
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "pipeline::test::active_loan_drop_and_active_pipeline_drop_abort_the_process", "--nocapture"])
-            .env(ENV, "lent")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::from(writer))
-            .status()
-            .unwrap();
-        assert_eq!(status.signal(), Some(6), "socketpair stop must SIGABRT: {status:?}");
-        let mut msg = String::new();
-        let _ = reader.read_to_string(&mut msg);
-        assert!(msg.contains("Lent guard was dropped before its message finished"), "socketpair stop missing reason: {msg:?}");
+        match expected_stderr {
+            Some("") => {
+                assert!(out.stderr.is_empty(), "case {case} fail-stop must do zero stderr I/O: {:?}", String::from_utf8_lossy(&out.stderr));
+            }
+            Some(needle) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(stderr.contains(needle), "case {case} missing expected panic output {needle:?}: {stderr:?}");
+            }
+            None => {}
+        }
     }
 }
 
@@ -1926,65 +1763,7 @@ fn active_loan_drop_aborts_on_windows() {
         .output()
         .expect("spawn child");
     assert_eq!(out.status.code(), Some(0xC000_0409u32 as i32), "expected Windows fail-fast exit code: {:?}", out.status);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("Lent guard was dropped before its message finished"), "missing reason on stderr: {stderr:?}");
-}
-
-/// A stop says why where a person reads it: on a terminal, via the shared
-/// `self_test::fail_stop_bytes` fail-stop path.
-#[test]
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn a_stop_says_why_on_a_terminal() {
-    use std::io::{Read as _, Write as _};
-    use std::os::fd::FromRawFd as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-    use std::os::unix::process::ExitStatusExt as _;
-    unsafe extern "C" {
-        fn posix_openpt(flags: i32) -> i32;
-        fn grantpt(fd: i32) -> i32;
-        fn unlockpt(fd: i32) -> i32;
-        fn ptsname(fd: i32) -> *const core::ffi::c_char;
-    }
-    const O_RDWR: i32 = 2;
-    #[cfg(target_os = "linux")]
-    const O_NOCTTY: i32 = 0o400;
-    #[cfg(target_os = "macos")]
-    const O_NOCTTY: i32 = 0x20000;
-    // Sound: the descriptor posix_openpt returns is this function's
-    // own, and ptsname's string is copied before any call that could
-    // write over it.
-    let (mut ours, name) = unsafe {
-        let fd = posix_openpt(O_RDWR | O_NOCTTY);
-        assert!(fd >= 0, "this test needs a pseudo-terminal: {}", std::io::Error::last_os_error());
-        assert_eq!((grantpt(fd), unlockpt(fd)), (0, 0), "{}", std::io::Error::last_os_error());
-        let name = ptsname(fd);
-        assert!(!name.is_null(), "{}", std::io::Error::last_os_error());
-        (std::fs::File::from_raw_fd(fd), core::ffi::CStr::from_ptr(name).to_str().unwrap().to_owned())
-    };
-    // The terminal as a program has it: the child's descriptor 2. It
-    // stays open here until the words are read: a terminal that
-    // nobody has open any more may drop what was written to it.
-    let mut terminal = std::fs::OpenOptions::new().read(true).write(true).custom_flags(O_NOCTTY).open(&name).unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "pipeline::test::active_loan_drop_and_active_pipeline_drop_abort_the_process", "--nocapture"])
-        .env("BLAKE3_PIPELINE_ABORT_CASE", "worker_start")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(terminal.try_clone().unwrap())
-        .status()
-        .unwrap();
-    assert_eq!(status.signal(), Some(6), "{status:?}");
-    // A mark after whatever the child said, so that the reading ends.
-    terminal.write_all(b"\nTHE END\n").unwrap();
-    let mut said = Vec::new();
-    let mut some = [0u8; 256];
-    while !said.windows(7).any(|bytes| bytes == b"THE END") {
-        let count = ours.read(&mut some).unwrap();
-        assert_ne!(count, 0, "the terminal closed");
-        said.extend_from_slice(&some[..count]);
-    }
-    let said = String::from_utf8_lossy(&said);
-    assert!(said.contains("BLAKE3: start a worker thread"), "the terminal got {said:?}");
+    assert!(out.stderr.is_empty(), "crash-only fail-stop must do zero stderr I/O: {:?}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]

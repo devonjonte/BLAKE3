@@ -116,7 +116,7 @@ def emit_expected_failure():
         ),
         "a loan's event comes before the loan is marked complete": (
             "shuttle_pipeline: a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly\n"
-            "blake3-servil: a Pipeline Lent guard was dropped before its message finished hashing\n"
+            "blake3-servil: fail-stop\n"
         ),
         "a batch's tasks are published done before the last has hashed": (
             "shuttle_pipeline: batches_are_whole_when_their_events_come\n"

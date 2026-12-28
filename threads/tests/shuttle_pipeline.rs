@@ -408,8 +408,11 @@ mod lanes {
         true
     }
     /// The process's end, as the pool's own: the model counts it a fault shown.
-    pub(crate) fn stop(why: &str) -> ! {
-        eprint!("{why}");
+    /// Production `lanes::stop()` does zero stderr I/O; this test-only Shuttle
+    /// mock emits one marker line so `tools/pipeline_model_controls.py`
+    /// distinguishes an intentional fail-stop from an unrelated allocator SIGABRT.
+    pub(crate) fn stop() -> ! {
+        eprintln!("blake3-servil: fail-stop");
         std::process::abort()
     }
     pub(crate) fn now() -> std::time::Instant {
