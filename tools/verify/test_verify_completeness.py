@@ -281,6 +281,237 @@ class VerifyCompletenessTests(unittest.TestCase):
             with self.assertRaises(AssertionError, msg=f"commenting out {needle!r} was not caught"):
                 assert_ci_invokes_mir_drop_audit(commented)
 
+    def test_eager_init_probe_isolation(self) -> None:
+        """All startup OS/CPU feature probing and removed POSIX scratch syscalls
+        must stay isolated from post-init production paths in `blake3-servil-core`."""
+        src_dir = REPO / "src"
+        test_only_files = {"test.rs", "test_support.rs", "ffi_avx512_32_guard_tests.rs"}
+        probe_only_tokens = (
+            "__cpuid",
+            "_xgetbv",
+            "getauxval",
+            "sysctlbyname",
+            "midr_el1",
+            "SYS_RISCV_HWPROBE",
+            "PR_RISCV_V_GET_CONTROL",
+        )
+        banned_prod_tokens = (
+            "mmap(",
+            "munmap(",
+            "pthread_key_create",
+            "pthread_getspecific",
+            "pthread_setspecific",
+        )
+        for path in sorted(src_dir.glob("*.rs")):
+            if path.name in test_only_files:
+                continue
+            prod = _strip_cfg_test_and_comments(path.read_text())
+            for tok in banned_prod_tokens:
+                self.assertNotIn(tok, prod, f"banned POSIX scratch token {tok!r} in production {path.name}")
+            if path.name not in ("platform.rs", "self_test.rs"):
+                self.assertNotIn("detect_unchecked(", prod, f"detect_unchecked() outside self_test/platform in {path.name}")
+                self.assertNotIn("compiled_features_present(", prod, f"compiled_features_present() outside self_test/platform in {path.name}")
+            if path.name != "platform.rs":
+                for tok in probe_only_tokens:
+                    self.assertNotIn(tok, prod, f"raw CPU/OS probe token {tok!r} outside platform::probe in {path.name}")
+            else:
+                before_probe, sep, probe_and_after = prod.partition("mod probe {")
+                self.assertEqual(sep, "mod probe {", "src/platform.rs must define private `mod probe`")
+                for tok in probe_only_tokens:
+                    self.assertNotIn(tok, before_probe, f"raw probe token {tok!r} before `mod probe` in platform.rs")
+                # Check nothing after `mod probe`'s closing brace uses raw probes either.
+                depth = 1
+                idx = 0
+                while idx < len(probe_and_after) and depth > 0:
+                    ch = probe_and_after[idx]
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                    idx += 1
+                self.assertEqual(depth, 0, "unbalanced braces in `mod probe`")
+                after_probe = probe_and_after[idx:]
+                outside_probe = before_probe + "\n" + after_probe
+                for tok in probe_only_tokens:
+                    self.assertNotIn(tok, after_probe, f"raw probe token {tok!r} after `mod probe` in platform.rs")
+                # In platform.rs outside `mod probe`, only the single `pub(crate) fn` wrappers may name these,
+                # and `probe::` may only be referenced by those exact two startup delegations.
+                self.assertEqual(outside_probe.count("detect_unchecked("), 1, "platform.rs must define detect_unchecked() once with no internal callers")
+                self.assertEqual(
+                    outside_probe.count("compiled_features_present("),
+                    2,
+                    "platform.rs must only define compiled_features_present() and delegate to probe::compiled_features_present()",
+                )
+                probe_refs = re.findall(r"\bprobe::[A-Za-z_][A-Za-z0-9_]*", outside_probe)
+                self.assertEqual(
+                    sorted(probe_refs),
+                    ["probe::compiled_features_present", "probe::detect_and_cache"],
+                    f"unexpected production `probe::` reference(s) in platform.rs: {probe_refs}",
+                )
+            if path.name == "self_test.rs":
+                self.assertEqual(prod.count("detect_unchecked("), 1, "self_test.rs must call detect_unchecked() once (in run_checks)")
+                self.assertEqual(
+                    prod.count("crate::platform::compiled_features_present("),
+                    1,
+                    "self_test.rs must delegate compiled_features_present() to platform once",
+                )
+
+        # Regression checks on `_strip_cfg_test_and_comments`: production-reachable
+        # `any(test, ...)`, `not(any(test, ...))`, and multiline `not(test)` must NOT be stripped.
+        self.assertIn("LEAK1", _strip_cfg_test_and_comments('#[cfg(any(test, target_arch = "x86_64"))]\nfn f() { LEAK1(); }\n'))
+        self.assertIn("LEAK2", _strip_cfg_test_and_comments('#[cfg(not(any(test, target_arch = "arm")))]\nfn f() { LEAK2(); }\n'))
+        self.assertIn("LEAK3", _strip_cfg_test_and_comments('#[cfg(not(\n    test\n))]\nfn f() { LEAK3(); }\n'))
+        self.assertNotIn("TEST_ONLY", _strip_cfg_test_and_comments('#[cfg(all(test, target_arch = "x86_64"))]\nfn f() { TEST_ONLY(); }\n'))
+
+
+def _cfg_is_false_without_test(expr: str) -> bool:
+    """Three-valued Kleene evaluation of a Rust `cfg(...)` predicate with
+    `test = False` and all other predicates unknown (`None`). Returns `True`
+    only when the item is provably excluded from all non-test builds."""
+    # Strip line and block comments before tokenizing so `/* test */` cannot fool the evaluator.
+    clean = re.sub(r"//[^\n]*", "", expr)
+    while "/*" in clean:
+        nxt = re.sub(r"/\*[^*]*(?:\*(?!/)[^*]*)*\*/", "", clean)
+        if nxt == clean:
+            break
+        clean = nxt
+    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*|\"(?:\\.|[^\"\\])*\"|[(),=]", clean)
+    pos = 0
+
+    def parse_expr() -> bool | None:
+        nonlocal pos
+        if pos >= len(tokens):
+            return None
+        tok = tokens[pos]
+        pos += 1
+        if tok == "test" and (pos >= len(tokens) or tokens[pos] not in ("(", "=")):
+            return False
+        if tok in ("not", "all", "any") and pos < len(tokens) and tokens[pos] == "(":
+            pos += 1
+            args: list[bool | None] = []
+            while pos < len(tokens) and tokens[pos] != ")":
+                args.append(parse_expr())
+                if pos < len(tokens) and tokens[pos] == ",":
+                    pos += 1
+            if pos < len(tokens) and tokens[pos] == ")":
+                pos += 1
+            if tok == "not":
+                v = args[0] if len(args) == 1 else None
+                return (not v) if isinstance(v, bool) else None
+            if tok == "all":
+                if any(a is False for a in args):
+                    return False
+                return True if all(a is True for a in args) else None
+            if tok == "any":
+                if any(a is True for a in args):
+                    return True
+                return False if all(a is False for a in args) else None
+        # Consume `key = "val"` or unknown `pred(...)` as unknown (`None`).
+        if pos < len(tokens) and tokens[pos] == "=":
+            pos += 2
+        elif pos < len(tokens) and tokens[pos] == "(":
+            depth = 1
+            pos += 1
+            while pos < len(tokens) and depth > 0:
+                if tokens[pos] == "(":
+                    depth += 1
+                elif tokens[pos] == ")":
+                    depth -= 1
+                pos += 1
+        return None
+
+    return parse_expr() is False
+
+
+def _strip_cfg_test_and_comments(src: str) -> str:
+    """Strip comments and `#[cfg(...test...)]` items from Rust source for static checks."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        if src.startswith("//", i):
+            nl = src.find("\n", i)
+            i = n if nl == -1 else nl + 1
+            out.append("\n")
+            continue
+        if src.startswith("/*", i):
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif src.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        if src.startswith("#[cfg(", i):
+            pdepth = 1
+            k = i + 6
+            while k < n and pdepth > 0:
+                if src[k] == "(":
+                    pdepth += 1
+                elif src[k] == ")":
+                    pdepth -= 1
+                k += 1
+            if pdepth == 0 and k < n and src[k] == "]":
+                attr_body = src[i + 6 : k - 1]
+                if _cfg_is_false_without_test(attr_body):
+                    # Skip the attached `#[cfg(...test...)]` item (handling chained attributes).
+                    j = k + 1
+                    while j < n:
+                        while j < n and src[j].isspace():
+                            j += 1
+                        if src.startswith("#[", j):
+                            m_end = src.find("]", j)
+                            if m_end == -1:
+                                break
+                            j = m_end + 1
+                            continue
+                        if src.startswith("//", j):
+                            nl = src.find("\n", j)
+                            j = n if nl == -1 else nl + 1
+                            continue
+                        break
+                    # Advance to opening `{` or terminating `;`
+                    while j < n and src[j] not in "{;":
+                        j += 1
+                    if j < n and src[j] == ";":
+                        i = j + 1
+                        continue
+                    if j < n and src[j] == "{":
+                        depth = 1
+                        j += 1
+                        while j < n and depth > 0:
+                            if src.startswith("//", j):
+                                nl = src.find("\n", j)
+                                j = n if nl == -1 else nl + 1
+                            elif src[j] == '"':
+                                j += 1
+                                while j < n:
+                                    if src[j] == "\\":
+                                        j += 2
+                                    elif src[j] == '"':
+                                        j += 1
+                                        break
+                                    else:
+                                        j += 1
+                            elif src[j] == "{":
+                                depth += 1
+                                j += 1
+                            elif src[j] == "}":
+                                depth -= 1
+                                j += 1
+                            else:
+                                j += 1
+                        i = j
+                        continue
+        out.append(src[i])
+        i += 1
+    return "".join(out)
+
 
 def _derive_target_meta(target: str, extra_flags: str) -> tuple[str, str, bool]:
     """Independently derive `(target_arch, target_os, cortex_m_mve)` from a Rust

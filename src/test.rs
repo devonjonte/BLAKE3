@@ -476,6 +476,7 @@ fn test_whole_chunks_round_up_to_the_lanes() {
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn test_counts_past_the_widest_kernel_split_into_groups_and_a_rounded_rest() {
+    crate::initialize();
     use crate::platform::Platform;
     use crate::{BLOCK_LEN, CHUNK_LEN, IV, IncrementCounter, OUT_LEN, PARENT, Ran};
     let Some(avx2) = Platform::avx2() else { return };
@@ -536,6 +537,7 @@ fn test_hash_std_hash_distinguishes_values() {
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn test_the_paths_chosen_exactly() {
+    crate::initialize();
     use crate::platform::Platform;
     // spare_lane(platform, whole chunks, partial bytes): the lane for the
     // partial chunk. Three whole chunks in four lanes (SSE4.1 and AVX2);
@@ -686,6 +688,7 @@ fn test_the_paths_chosen_exactly() {
 /// side of the thresholds spare_lane and pair choose by.
 #[test]
 fn test_compress_chunks_parallel_every_cpu_platform() {
+    crate::initialize();
     use crate::platform::MAX_SIMD_DEGREE;
     let mut input = vec![0u8; MAX_SIMD_DEGREE * CHUNK_LEN];
     paint_test_input(&mut input);
@@ -728,6 +731,7 @@ fn test_compress_chunks_parallel_every_cpu_platform() {
 /// test of detect()'s platform alone leaves out on an AVX-512 machine.
 #[test]
 fn test_xof_many_every_cpu_platform() {
+    crate::initialize();
     let mut block = [0; BLOCK_LEN];
     let block_len = 42;
     paint_test_input(&mut block[..block_len]);
@@ -783,6 +787,7 @@ pub(crate) fn xof_groups_sweep(xof: &mut dyn FnMut(&crate::CVWords, &[u8; BLOCK_
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn test_xof_groups_sweep_on_this_cpu() {
+    crate::initialize();
     xof_groups_sweep(&mut |cv, block, block_len, counter, flags, out| {
         let done = out.len() / (4 * BLOCK_LEN) * 4 * BLOCK_LEN;
         crate::platform::Platform::detect().xof_many(cv, block, block_len, counter, flags, &mut out[..done]);
@@ -796,6 +801,7 @@ fn test_xof_groups_sweep_on_this_cpu() {
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn test_avx2_xof_many_api() {
+    crate::initialize();
     if !crate::platform::avx2_detected() {
         return;
     }
@@ -871,6 +877,7 @@ pub fn test_xof_many_fn(xof_many_function: XofManyFunction) {
 /// moves nothing (BLAKE3 #238: no test cloned a reader or filled nothing).
 #[test]
 fn test_xof_clone_and_empty_fill() {
+    crate::initialize();
     let mut golden = Golden::new("xof_clone_and_empty_fill");
     let mut whole = [0; 400];
     let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
@@ -907,6 +914,7 @@ fn test_xof_clone_and_empty_fill() {
 /// the count is what catches a mutant of them (BLAKE3 #219, #238).
 #[test]
 fn test_fill_computes_each_block_once() {
+    crate::initialize();
     let blocks = |call: &mut dyn FnMut()| {
         crate::COUNTED.with(|c| c[crate::Counted::RootBlock as usize].set(0));
         call();
@@ -930,6 +938,7 @@ fn test_fill_computes_each_block_once() {
 /// and cloning a reader preserves both its position and its cached bytes.
 #[test]
 fn test_xof_partial_block_cache_seeks_and_clones() {
+    crate::initialize();
     for platform in every_platform() {
         let key = [0x42u8; 32];
         let mut golden = Golden::new("test_xof_partial_block_cache");
@@ -972,6 +981,7 @@ fn test_xof_partial_block_cache_seeks_and_clones() {
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn test_pair_hash_many_blocks_every_platform() {
+    crate::initialize();
     use crate::{CHUNK_END, CHUNK_START, IV};
     fn case<const N: usize>(golden: &mut Golden, input: &[u8]) {
         let blocks = N / crate::BLOCK_LEN;
@@ -1007,6 +1017,7 @@ fn test_pair_hash_many_blocks_every_platform() {
 
 #[test]
 fn test_xof_seek() {
+    crate::initialize();
     let mut out = [0; 533];
     let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
     hasher.update(b"foo");
@@ -1058,6 +1069,7 @@ fn test_xof_fill_past_its_end_panics() {
 
 #[test]
 fn test_reset() {
+    crate::initialize();
     let mut hasher = crate::Hasher::new(crate::Mode::Plain, None);
     hasher.update(&[42; 3 * CHUNK_LEN + 7]);
     hasher.reset();
@@ -1148,6 +1160,7 @@ mod unsafe_paths {
 
     #[test]
     fn test_batches_small() {
+        crate::initialize();
         for len in [0, 1, 64, 100, 128, 192, 1024, 1088, 2048, 3000] {
             for count in [0, 1, 2, 3, 4, 5, 9, 17] {
                 let slot = crate::many::slot_len(len);
@@ -1181,6 +1194,7 @@ pub(crate) mod guard_pages {
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn test_chunk_root_against_a_guard_page() {
+        crate::initialize();
         let mut variants = Vec::new();
         if let Some(p) = platform::Platform::sse41() {
             variants.push(p);
@@ -1271,6 +1285,7 @@ pub(crate) mod guard_pages {
     #[test]
     #[cfg(target_arch = "aarch64")]
     fn test_a_run_of_blocks_against_a_guard_page() {
+        crate::initialize();
         if platform::Platform::sme2().is_none() {
             return;
         }
@@ -1321,6 +1336,7 @@ pub(crate) mod guard_pages {
     #[test]
     #[cfg(target_arch = "aarch64")]
     fn test_a_table_of_blocks_of_any_count_is_copied_for_the_parent_kernel() {
+        crate::initialize();
         let Some(sme2) = platform::Platform::sme2() else { return };
         const GROUP: usize = crate::sme2::GROUP;
         let keyed: CVWords = [7, 6, 5, 4, 3, 2, 1, 0];
@@ -1360,6 +1376,7 @@ pub(crate) mod guard_pages {
     /// kernel this CPU runs.
     #[test]
     fn test_hash_many_each_input_against_a_guard_page() {
+        crate::initialize();
         fn check<const N: usize>(platforms: &[platform::Platform], increment: IncrementCounter, name: &'static str, want: u64) {
             let mut golden = crate::test::Golden::new(name);
             for count in 1..=17 {
@@ -1424,6 +1441,7 @@ pub(crate) mod guard_pages {
 
     #[test]
     fn test_hash_inside_guard_pages() {
+        crate::initialize();
         let mut lens: Vec<usize> = (0..=2 * CHUNK_LEN + 70).collect();
         for chunks in [3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 100, 128, 256, 1024, 1025] {
             for delta in [-65i64, -64, -1, 0, 1, 63, 64, 65] {
@@ -1442,6 +1460,7 @@ pub(crate) mod guard_pages {
 
     #[test]
     fn test_hash_many_inside_guard_pages() {
+        crate::initialize();
         for len in [1, 63, 64, 100, 128, 192, 200, 256, 640, 1000, 1024, 1088, 2000, 2048, 3072, 4096, 4100, 8192, 15360, 15359, 16384] {
             for count in [1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 15, 16, 17, 21, 24, 31, 33, 127, 128, 129] {
                 for at_end in [true, false] {
@@ -1472,6 +1491,7 @@ pub(crate) mod guard_pages {
     /// outside any item.
     #[test]
     fn test_each_item_against_a_guard_page() {
+        crate::initialize();
         use crate::Mode;
         let mut lens: Vec<usize> = (0..=130).collect();
         lens.extend([255, 256, 1000, 1023, 1024, 1025, 1089, 1500, 2047, 2048, 3072, 3839, 4096, 7935, 8191, 16383, 16384, 16385, 65536 + 7]);
@@ -1525,6 +1545,7 @@ pub(crate) mod guard_pages {
 
     #[test]
     fn test_xof_inside_guard_pages() {
+        crate::initialize();
         // Extended output written flush against a guard page after the
         // buffer, then before it: the wide xof_many (SME2: groups of
         // sixteen blocks) writes no byte outside it, from aligned and
@@ -1555,6 +1576,7 @@ pub(crate) mod guard_pages {
     /// (the thread crate's tests do the same for its calls).
     #[test]
     fn test_every_call_inside_guard_pages() {
+        crate::initialize();
         let lens =
             [0, 1, 63, 64, 65, 127, 128, 1023, 1024, 1025, 2047, 2048, 2049, 3839, 4470, 7935, 8192, 16383, 16384, 16385, 65543, 131073, 524291, (1 << 20) + 5];
         let mut golden = crate::test::Golden::new("every_call_inside_guard_pages");
@@ -1609,6 +1631,7 @@ pub(crate) mod guard_pages {
 /// input, and subtrees at input offsets, against one-shot hashes.
 #[test]
 fn test_hasher_gathers() {
+    crate::initialize();
     let mut input = vec![0u8; 300_000];
     paint_test_input(&mut input);
     let pieces = [1, 1448, 4096, 1448, 16384, 31, 16383, 65536, 16385, 7, 1000];
@@ -1635,6 +1658,7 @@ fn test_hasher_gathers() {
 /// length; Debug formats as Hash("hex").
 #[test]
 fn test_hash_comparisons_and_formats() {
+    crate::initialize();
     let a = crate::convenience::hash(b"a");
     let b = crate::convenience::hash(b"b");
     assert!(a == a && a != b);
@@ -1739,6 +1763,7 @@ fn test_stack_vec_holds_its_elements_and_refuses_one_too_many() {
 /// its bytes and chaining values (they may be secret).
 #[test]
 fn test_debug_leaves_out_the_bytes() {
+    crate::initialize();
     let mut hasher = crate::Hasher::new(crate::Mode::Keyed(&[0xab; 32]), None);
     hasher.update(&[0xab; 70]);
     let shown = std::format!("{hasher:?}");
@@ -1781,12 +1806,12 @@ mod dispatch {
     /// SME2, handing it out would be an illegal instruction).
     #[test]
     fn test_neon_runs_no_sme2() {
+        crate::initialize();
         if !crate::platform::sme2_detected() {
             return;
         }
         let sme2: BTreeSet<usize> = crate::sme2::entries().into_iter().map(|(_, e)| e as usize).collect();
         let neon = crate::platform::Platform::neon().expect("NEON on AArch64");
-        crate::initialize();
         RAN_ENTRIES.with(|r| r.borrow_mut().clear());
         let mut out = vec![0u8; 64 * crate::BLOCK_LEN];
         neon.xof_many(&[0; 8], &[0; crate::BLOCK_LEN], 64, 0, 0, &mut out);
@@ -1799,6 +1824,7 @@ mod dispatch {
     /// on x4 (neon_hybrid::xof_tail).
     #[test]
     fn test_xof_dispatch() {
+        crate::initialize();
         if !crate::platform::sme2_detected() {
             return;
         }
@@ -1829,6 +1855,7 @@ mod dispatch {
     /// shows which way a call went, not what the kernel read.)
     #[test]
     fn test_blocks_in_one_buffer_reach_the_parent_kernel_uncopied() {
+        crate::initialize();
         use crate::{BLOCK_LEN, IV, IncrementCounter, Mode, OUT_LEN, PARENT};
         let Some(sme2) = crate::platform::Platform::sme2() else { return };
         let golden = core::cell::RefCell::new(crate::test::Golden::new("test_sme2_blocks_in_one_buffer"));
@@ -1894,6 +1921,7 @@ mod dispatch {
     /// SME2 kernel with an integer lane from LANE_MIN_CHUNKS chunks.
     #[test]
     fn test_one_message_dispatch() {
+        crate::initialize();
         if !crate::platform::sme2_detected() {
             return;
         }
@@ -1940,6 +1968,7 @@ mod dispatch {
     /// (`SME2_TAIL_MIN`).
     #[test]
     fn test_batch_dispatch() {
+        crate::initialize();
         if !crate::platform::sme2_detected() {
             return;
         }
@@ -1988,6 +2017,7 @@ mod dispatch {
 /// merged layer by layer, against the one-shot hash.
 #[test]
 fn test_grouped_hash() {
+    crate::initialize();
     let tree = crate::throughput::TreeHasher::new(crate::Mode::Plain);
     let parent = |left: &CVBytes, right: &CVBytes| crate::hasher::parent_output(left, right, crate::IV, 0, crate::Platform::detect());
     const MAX_CHUNKS: usize = (TEST_CASES_MAX + 1) / CHUNK_LEN;
@@ -2042,6 +2072,7 @@ fn test_grouped_hash() {
 #[test]
 #[cfg(target_arch = "aarch64")]
 fn test_cold_prefetches_every_length() {
+    crate::initialize();
     for platform in every_platform() {
         for len in (0..crate::PREFETCH_BELOW).step_by(17) {
             crate::prefetch_kernels(len, platform);
@@ -2117,6 +2148,7 @@ mod prefetch_counts {
     /// checked only to prefetch something.
     #[test]
     fn test_a_cold_one_shot_hash_prefetches_what_it_runs_and_a_warm_one_nothing() {
+        crate::initialize();
         let input = painted(crate::PREFETCH_BELOW + CHUNK_LEN);
         let hash = |len: usize, cold: bool| std::hint::black_box(crate::hash_serial_from(Platform::NEON, &input[..len], IV, 0, cold));
         for len in (CHUNK_LEN + 1..=16 * CHUNK_LEN).step_by(31).chain([16 * CHUNK_LEN]) {
@@ -2147,6 +2179,7 @@ mod prefetch_counts {
     /// the cold one, throughput::hash_blocks the warm one.
     #[test]
     fn test_convenience_prefetches_and_performance_does_not() {
+        crate::initialize();
         let on_neon = matches!(Platform::detect(), Platform::NEON);
         #[cfg(target_arch = "aarch64")]
         let on_neon = on_neon || matches!(Platform::detect(), Platform::SME2);
@@ -2170,6 +2203,7 @@ mod prefetch_counts {
     /// 97 bytes; its later updates never prefetch.
     #[test]
     fn test_a_fresh_hashers_first_update_prefetches_what_it_runs() {
+        crate::initialize();
         // A Hasher on the NEON platform whatever the machine, as the other
         // tests here call hash_serial_from(Platform::NEON, ..): on an SME2
         // machine a Hasher::new would take SME2, and the test once returned

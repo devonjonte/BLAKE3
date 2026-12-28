@@ -4,6 +4,7 @@
 
 #[test]
 fn guarded_input_key_pointer_table_and_output_bounds() {
+    crate::initialize();
     if !crate::platform::avx512_detected() {
         return;
     }

@@ -1642,6 +1642,7 @@ mod test {
     /// fold.
     #[test]
     fn test_hash_each_small_items_by_blocks() {
+        crate::initialize();
         let mut golden = crate::test::Golden::new("hash_each_small_items");
         let mut x = 0x9e37_79b9u64;
         for count in [2usize, 7, 63, 64, 65, 200] {
@@ -1699,6 +1700,7 @@ mod test {
     /// digests, so only the counts tell (BLAKE3 #219).
     #[test]
     fn test_hash_each_on_counts_its_alone_messages_and_rounds() {
+        crate::initialize();
         let input = vec![5u8; (ALONE_CHUNKS + 1) * CHUNK_LEN];
         let lens = [
             0,
@@ -1768,6 +1770,7 @@ mod test {
     /// land in its own hasher.
     #[test]
     fn test_update_each_holds_groups_together() {
+        crate::initialize();
         for platform in crate::test::every_platform() {
             holds_groups_together(platform);
         }
@@ -1999,6 +2002,7 @@ mod test {
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_sized_table_of_whole_block_messages_takes_the_sme2_message_kernel() {
+        crate::initialize();
         if !crate::platform::sme2_detected() {
             return;
         }
@@ -2235,6 +2239,7 @@ mod test {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn test_held_key_groups_take_one_partition_pass() {
+        crate::initialize();
         let entry = |width: usize| if width == 8 { crate::ffi_output::entry8() } else { crate::ffi_output::entry() };
         for platform in crate::test::every_platform() {
             let width = crate::ffi_output::lanes(platform);
@@ -2373,6 +2378,7 @@ mod test {
 
     #[test]
     fn test_update_each() {
+        crate::initialize();
         let mut input = vec![0u8; 1 << 20];
         crate::test::paint_test_input(&mut input);
         let lens = [0, 1, 63, 64, 1023, 1024, 1025, 2048, 4470, 8191, 16384, 16385, 65536, 100_000, 300_000];
@@ -2413,6 +2419,7 @@ mod test {
     /// (tools/mutants/timeouts-x86_64.txt).
     #[test]
     fn test_hash_each_matches_hash_with() {
+        crate::initialize();
         let mut input = vec![0u8; 40 * CHUNK_LEN];
         crate::test::paint_test_input(&mut input);
         let mut lens = vec![

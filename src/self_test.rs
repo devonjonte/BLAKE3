@@ -297,19 +297,7 @@ fn run() -> usize {
 /// on a CPU without it (SIGILL), which already stops the program. The
 /// check reads the CPU (CPUID) only in a build that assumes them.
 fn compiled_features_present() {
-    #[cfg(target_arch = "x86_64")]
-    {
-        use core::arch::x86_64::__cpuid_count;
-        let cpuid = |leaf, sub| __cpuid_count(leaf, sub);
-        if cfg!(target_feature = "lzcnt")
-            && (!crate::platform::cpuid_has_leaf(cpuid(0x8000_0000, 0).eax, 0x8000_0001) || cpuid(0x8000_0001, 0).ecx & (1 << 5) == 0)
-        {
-            fail_stop();
-        }
-        if cfg!(target_feature = "bmi1") && (!crate::platform::cpuid_has_leaf(cpuid(0, 0).eax, 7) || cpuid(7, 0).ebx & (1 << 3) == 0) {
-            fail_stop();
-        }
-    }
+    crate::platform::compiled_features_present();
 }
 
 /// Uncatchable crash-only termination: performs no diagnostic I/O, starts no
@@ -564,7 +552,7 @@ mod test {
                 .map(|(_, p)| p as usize)
                 .collect();
             assert!(ran.iter().any(|p| neon_vec_entries.contains(p)), "startup self-test must exercise a NEON vector kernel");
-            if crate::platform::sme2_detected() {
+            if crate::platform::hardware_sme2_for_test() {
                 let sme2_entries: std::vec::Vec<usize> = crate::sme2::entries().into_iter().map(|(_, p)| p as usize).collect();
                 assert!(ran.iter().any(|p| sme2_entries.contains(p)), "startup self-test must exercise SME2 on SME2 hosts");
             }
@@ -688,7 +676,7 @@ mod test {
     #[test]
     fn test_declined_sme2_startup_publishes_neon_not_sme2() {
         use core::sync::atomic::Ordering::Relaxed;
-        if !crate::platform::sme2_detected() {
+        if !crate::platform::hardware_sme2_for_test() {
             return;
         }
         crate::sme2::PLANTED_SME2_DECLINE.store(true, Relaxed);
@@ -708,7 +696,7 @@ mod test {
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn test_accepted_sme2_startup_publishes_sme2() {
-        if !crate::platform::sme2_detected() {
+        if !crate::platform::hardware_sme2_for_test() {
             return;
         }
         crate::initialize();
@@ -840,6 +828,7 @@ mod stops {
     /// matches fixed golden BLAKE3 XOF output up to a full 1 KiB chunk.
     #[test]
     fn test_self_test_xof_matches_official_on_full_chunk() {
+        crate::initialize();
         let mut input = [0u8; crate::CHUNK_LEN];
         fill(&mut input);
         let platform = Platform::detect();

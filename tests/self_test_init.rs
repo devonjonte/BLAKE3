@@ -1,8 +1,7 @@
 //! Production-library integration tests for `initialize()` publication.
 //!
-//! Unlike crate-internal unit tests (where `Platform::detect()` auto-initializes
-//! under `cfg(test)`), this integration test links the shipped library where
-//! observing an unpublished `DETECTED == 0` panics immediately.
+//! Links the shipped library where observing an unpublished `DETECTED == 0`
+//! panics immediately.
 
 #[path = "common/golden.rs"]
 mod golden;

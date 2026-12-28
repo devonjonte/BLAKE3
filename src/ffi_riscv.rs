@@ -378,26 +378,34 @@ mod tests {
     #[test]
     fn rvv_dispatch_and_fail_closed_match_scalar() {
         crate::initialize();
-        let (has_zve32x, has_zvkb) = crate::platform::riscv_rvv_detected();
         let detected = crate::platform::Platform::detect();
-        if !has_zve32x {
+        let (reported_zve32x, has_zvkb) = crate::platform::hardware_riscv_rvv_for_test();
+        let vlenb = if reported_zve32x {
+            // Sound: `hardware_riscv_rvv_for_test()` confirmed `Zve32x` (or `V`), so `csrr vlenb` is legal.
+            unsafe { rvv_vlenb() }
+        } else {
+            0
+        };
+        let usable_zve32x = reported_zve32x && vlenb >= 16 && vlenb.is_power_of_two();
+        if !usable_zve32x {
             assert_eq!(detected, crate::platform::Platform::RISCV);
             return;
         }
+        let expected_lanes = (vlenb / 4).min(MAX_RVV_LANES);
         assert_eq!(detected, if has_zvkb { crate::platform::Platform::RiscvZvkb } else { crate::platform::Platform::RiscvZve32x });
         let lanes = rvv_lanes();
-        assert!((4..=MAX_RVV_LANES).contains(&lanes) && lanes.is_power_of_two());
-        assert_eq!(detected.simd_degree(), lanes);
+        assert_eq!(lanes, expected_lanes);
+        assert_eq!(detected.simd_degree(), expected_lanes);
 
         // Fail-closed: vl == 0 and vl > VLEN/32 return 0 without modifying cv_soa or msg_soa.
-        // Sound: `has_zve32x` verified Zve32x support above.
+        // Sound: `usable_zve32x` verified Zve32x support above.
         let vlen_lanes = unsafe { rvv_vlenb() } / 4;
         for &bad_vl in &[0usize, vlen_lanes + 1] {
             let mut cv = [[0xA5A5_5A5Au32; MAX_RVV_LANES]; 8];
             let cv_orig = cv;
             let msg = [[0x1234_5678u32; MAX_RVV_LANES]; 16];
             let meta = [[0u32; MAX_RVV_LANES]; 4];
-            // Sound: `has_zve32x` verified Zve32x support; buffers hold full 64-byte SoA rows.
+            // Sound: `usable_zve32x` verified Zve32x support; buffers hold full 64-byte SoA rows.
             let r = unsafe { asm::blake3_servil_compress_rvv_zve32x(cv.as_mut_ptr().cast(), msg.as_ptr().cast(), meta.as_ptr().cast(), bad_vl) };
             assert_eq!(r, 0, "compress_rvv_zve32x must reject bad_vl={bad_vl}");
             assert_eq!(cv, cv_orig, "compress_rvv_zve32x must not touch cv_soa on bad_vl={bad_vl}");

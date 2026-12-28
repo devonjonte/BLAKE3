@@ -134,27 +134,29 @@
 //!   Rust global allocator.
 //! - **A [`Hasher`] is 26 KiB**; place it statically or box it in an outer
 //!   crate where stack size matters.
-//! - **Every call uses bounded stack buffers only**: [`convenience::hash`],
-//!   [`throughput::hash_blocks`], [`throughput::hash_many`], [`throughput::hash_each`],
+//! - **Every call uses bounded stack buffers (plus a single static `.bss`
+//!   workspace on SME2 hosts) and makes zero OS syscalls after
+//!   [`initialize`]**: [`convenience::hash`], [`throughput::hash_blocks`],
+//!   [`throughput::hash_many`], [`throughput::hash_each`],
 //!   [`throughput::update_each`], [`throughput::finalize_each`],
 //!   [`Hasher::update`](convenience::Hasher::update),
 //!   [`Hasher::finalize`](convenience::Hasher::finalize), and [`OutputReader`].
-//!   On AArch64 Linux/macOS hosts with 512-bit SME2, the first post-init whole
-//!   32 KiB+ flat walk on a thread lazily maps a 64 KiB page-aligned anonymous
-//!   POSIX region via `mmap`/`pthread_key` and unmaps it on thread exit
-//!   (falling back to a bounded stack scratch if unavailable or on bare-metal
-//!   targets — 8 KiB up to 64 KiB inputs, 64 KiB above).
-//! - **Once per process**: the startup self-test uses stack buffers on the
-//!   calling thread while it runs (it does not touch the per-thread SME2
-//!   flat-walk scratch, which is mapped on a thread's first post-init whole
-//!   32 KiB+ walk — or when `blake3-servil`'s `initialize_multithreaded`
-//!   prepares the calling thread or starts the SME2 worker — on a 512-bit SME2
-//!   CPU).
+//!   All startup CPU feature probing runs eagerly inside [`initialize`]; after
+//!   [`initialize`] returns, hashing performs no forbidden OS syscalls
+//!   (verified under Linux `SECCOMP_MODE_STRICT`) and no re-probing (verified
+//!   by unit tests). On AArch64 hosts with 512-bit SME2, whole 32 KiB+ flat
+//!   walks lease a single 4 KiB-aligned 64 KiB `.bss` static workspace via a
+//!   non-blocking atomic flag (falling back to a ~1.5 KiB-stack NEON fold if
+//!   another thread holds the lease concurrently), requiring zero
+//!   `mmap`/`pthread` calls.
+//! - **Once per process**: [`initialize`] eagerly detects all CPU features and
+//!   runs the startup self-test using stack buffers on the calling thread while
+//!   it runs.
 //! - **Nothing is wiped**: this crate does not clear what it held from
 //!   memory, and offers no call that does. A key, the message bytes a
 //!   [`Hasher`] holds and the chaining values made from them stay in the
 //!   value, in the copies the kernels leave on the stack, and on SME2 hosts in
-//!   the thread's 64 KiB flat-walk scratch block, until something else
+//!   the static 64 KiB `.bss` flat-walk workspace, until something else
 //!   overwrites them. Official BLAKE3 offers `Zeroize` for its types.
 //!
 //! # Crash-only contract (no `catch_unwind`)
@@ -799,7 +801,7 @@ fn hash_one_chunk_root(input: &[u8], key: &CVWords, flags: u8) -> Hash {
 // slices avoid unnecessary zero-fill stores). Kept out of line as on AArch64.
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline(never)]
-fn hash_one_chunk_root(input: &[u8], key: &CVWords, flags: u8) -> Hash {
+fn hash_one_chunk_root_on(platform: Platform, input: &[u8], key: &CVWords, flags: u8) -> Hash {
     assert!(input.len() <= CHUNK_LEN, "one chunk or less");
     let blocks = cmp::max(1, input.len().div_ceil(BLOCK_LEN));
     let whole = (blocks - 1) * BLOCK_LEN;
@@ -813,7 +815,6 @@ fn hash_one_chunk_root(input: &[u8], key: &CVWords, flags: u8) -> Hash {
             &padded
         }
     };
-    let platform = crate::platform::Platform::detect_unchecked();
     let mut cv = *key;
     if blocks > 1 {
         platform.compress_blocks(&mut cv, &input[..whole], blocks - 1, 0, flags, CHUNK_START);
@@ -957,8 +958,6 @@ pub fn initialize() {
 pub mod __private {
     pub use crate::many::assert_slots;
     pub use crate::platform::Sme2Turn;
-    #[cfg(target_arch = "aarch64")]
-    pub use crate::sme2::prepare_thread_scratch as prepare_sme2_scratch;
 
     /// Unsafe supertrait guarding [`crate::throughput::Prepared`].
     ///

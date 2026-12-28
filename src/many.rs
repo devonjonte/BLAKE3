@@ -1299,6 +1299,7 @@ mod test {
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn test_hash_blocks_arrangement() {
+        crate::initialize();
         let calls = |f: &mut dyn FnMut()| -> Vec<(usize, usize)> {
             crate::KERNEL_HASH_MANY_CALLS.with(|v| v.borrow_mut().clear());
             f();
@@ -1565,6 +1566,7 @@ mod test {
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn test_hash_many_on_paths_by_count() {
+        crate::initialize();
         use crate::{IV, Ran};
         let Some(avx2) = Platform::avx2() else { return };
         let ran = |call: &mut dyn FnMut()| {
@@ -1736,6 +1738,7 @@ mod test {
     /// and leave remainders.
     #[test]
     fn test_hash_many_whole_blocks() {
+        crate::initialize();
         for blocks in 2..=16 {
             for count in [0, 1, 2, 3, 4, 5, 6, 7, 15, 16, 17, 18, 31, 32, 33, 127, 128, 129, 130, 300] {
                 check(blocks * BLOCK_LEN, count);
@@ -1749,6 +1752,7 @@ mod test {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_whole_blocks_x86_full_width() {
+        crate::initialize();
         #[allow(unused_mut)]
         let mut platforms: Vec<_> = [Platform::sse41(), Platform::avx2()].into_iter().flatten().collect();
         #[cfg(target_arch = "x86_64")]
@@ -1804,6 +1808,7 @@ mod test {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn across_partial_chunks_matches_published_vectors() {
+        crate::initialize();
         let key = b"whats the Elvish word for friend";
         let context = "BLAKE3 2019-12-27 16:29:52 test vectors context";
         let context_key = crate::throughput::context_key(context);
@@ -1863,6 +1868,7 @@ mod test {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn two_chunk_batch_matches_published_vectors() {
+        crate::initialize();
         let key = b"whats the Elvish word for friend";
         let context = "BLAKE3 2019-12-27 16:29:52 test vectors context";
         let context_key = crate::throughput::context_key(context);
@@ -1894,6 +1900,7 @@ mod test {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn four_chunk_batch_matches_published_vectors() {
+        crate::initialize();
         let key = b"whats the Elvish word for friend";
         let context = "BLAKE3 2019-12-27 16:29:52 test vectors context";
         let context_key = crate::throughput::context_key(context);
@@ -1927,6 +1934,7 @@ mod test {
     /// `hash_blocks` on AArch64), verifying digests and untouched trailing sentinels.
     #[test]
     fn test_hash_blocks_multi_count_sentinels() {
+        crate::initialize();
         let platforms = crate::test::every_platform();
         for count in 0..=40 {
             let input = messages(4 * BLOCK_LEN, count);
@@ -1954,6 +1962,7 @@ mod test {
     /// against keyed_hash() and derive_key() one message at a time.
     #[test]
     fn test_hash_many_modes_every_platform() {
+        crate::initialize();
         #[allow(unused_mut)]
         let mut platforms = vec![Platform::detect()];
         #[cfg(target_arch = "aarch64")]
@@ -1987,6 +1996,7 @@ mod test {
     /// `hash_with`.
     #[test]
     fn test_small_batches_after_a_pause() {
+        crate::initialize();
         let key = [7u8; 32];
         for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("after a pause")] {
             for len in [0, 1, 31, 63, 64] {
@@ -2030,6 +2040,7 @@ mod test {
     #[test]
     #[should_panic(expected = "input holds one slot per output")]
     fn test_hash_many_needs_the_input_it_names() {
+        crate::initialize();
         crate::throughput::hash_many(
             crate::Mode::Plain,
             &crate::throughput::Batch::from_blocks(&[crate::throughput::Block::ZERO], 64),
@@ -2108,6 +2119,7 @@ mod test {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_hash_pow2_chunks_zen5_matches_official() {
+        crate::initialize();
         if !crate::platform::avx512_detected() {
             return;
         }

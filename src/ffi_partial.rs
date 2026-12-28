@@ -394,6 +394,7 @@ mod test {
     /// word carries, against the portable chunk values.
     #[test]
     fn test_partial_kernels_against_portable() {
+        crate::initialize();
         let mut input = [0u8; 16 * CHUNK_LEN];
         crate::test::paint_test_input(&mut input);
         let kernels: &[(usize, unsafe fn(&[&[u8; CHUNK_LEN]], &[u8], &CVWords, u64, u8, &mut [u8]), bool)] = &[
@@ -439,6 +440,7 @@ mod test {
     /// live chunk counters fit in `u64` (`counter + whole <= u64::MAX`).
     #[test]
     fn test_partial_kernels_near_u64_max_no_dummy_lane_overflow() {
+        crate::initialize();
         let mut input = [0u8; 16 * CHUNK_LEN];
         crate::test::paint_test_input(&mut input);
         let kernels: &[(usize, unsafe fn(&[&[u8; CHUNK_LEN]], &[u8], &CVWords, u64, u8, &mut [u8]), bool)] = &[

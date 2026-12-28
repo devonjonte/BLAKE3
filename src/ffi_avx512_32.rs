@@ -171,6 +171,7 @@ mod tests {
 
     #[test]
     fn randomized_counters_flags_and_block_counts() {
+        crate::initialize();
         if !crate::platform::avx512_detected() {
             return;
         }
@@ -194,6 +195,7 @@ mod tests {
 
     #[test]
     fn parent16_unaligned_overlapping_output() {
+        crate::initialize();
         if !crate::platform::avx512_detected() {
             return;
         }
@@ -240,6 +242,7 @@ mod tests {
 
     #[test]
     fn short_last_blocks_unaligned_and_overlapping_output() {
+        crate::initialize();
         if !crate::platform::avx512_detected() {
             return;
         }
@@ -292,6 +295,7 @@ mod tests {
 
     #[test]
     fn k32_cross_tile_prefetch_bit_matches_reference() {
+        crate::initialize();
         if !crate::platform::avx512_detected() {
             return;
         }
@@ -334,6 +338,7 @@ mod tests {
 
     #[test]
     fn k32_mod_tables_match_reference() {
+        crate::initialize();
         if !crate::platform::avx512_detected() {
             return;
         }

@@ -835,6 +835,7 @@ mod test {
     /// counted (BLAKE3 #219, #238).
     #[test]
     fn test_feed_asks_for_a_flat_subtree_after_the_first() {
+        crate::initialize();
         let platform = Platform::detect();
         // Nine chunks and a part: from chunk 0 the subtrees are 8, then the last chunk waits.
         let input: std::vec::Vec<u8> = (0..(9 * crate::CHUNK_LEN + 100) as u32).map(|i| (i % 251) as u8).collect();
@@ -931,6 +932,7 @@ mod test {
     /// that cross subtrees of every size.
     #[test]
     fn rows_of_any_width_and_single_values_give_the_message_its_hash() {
+        crate::initialize();
         const GROUP: usize = 16 * CHUNK_LEN;
         let input: std::vec::Vec<u8> = (0..511 * GROUP + 5000).map(|i| (i % 251) as u8).collect();
         let mut lens = std::vec![
@@ -1003,6 +1005,7 @@ mod test {
     /// them rows. Without rows every group asks for its children.
     #[test]
     fn a_stream_of_groups_merges_rows_a_full_layer_at_a_time() {
+        crate::initialize();
         const GROUP: usize = 16 * CHUNK_LEN;
         let input: std::vec::Vec<u8> = (0..64 * GROUP).map(|i| (i % 251) as u8).collect();
         let width = Platform::detect().simd_degree().min(16);
@@ -1031,6 +1034,7 @@ mod test {
     /// official BLAKE3's value for the subtree.
     #[test]
     fn rows_of_a_subtree_that_begins_past_chunk_zero_merge_by_its_own_chunks() {
+        crate::initialize();
         const GROUP: usize = 16 * CHUNK_LEN;
         const FIRST: u64 = 64;
         let input: std::vec::Vec<u8> = (0..4 * GROUP).map(|i| (i % 251) as u8).collect();
@@ -1056,6 +1060,7 @@ mod test {
     /// and no row. A place without a row holds zeros.
     #[test]
     fn the_rows_values_computed_together_are_each_rows_own() {
+        crate::initialize();
         let hooks = Rows { platform: Platform::detect(), width: |_| 4, parents: Default::default(), children: Default::default() };
         let k = Kernels { key: crate::IV, flags: 0, platform: hooks.platform, hooks: &hooks };
         let value = |i: usize, j: usize| -> Cv { core::array::from_fn(|b| (31 * i + 7 * j + 3 * b + i * j) as u8) };
@@ -1137,6 +1142,7 @@ mod test {
     /// overflowed a 32 KiB reader stack). Against official BLAKE3's hashes.
     #[test]
     fn an_output_condenses_the_rows_a_full_layer_at_a_time() {
+        crate::initialize();
         let widest = ROW.min(crate::platform::MAX_SIMD_DEGREE);
         for width in [16, widest] {
             let group = width * CHUNK_LEN;
@@ -1230,6 +1236,7 @@ mod test {
     /// entries 3 to 5 in turn.
     #[test]
     fn a_row_gives_up_its_place_to_the_row_rows_above() {
+        crate::initialize();
         let hooks = Rows { platform: Platform::detect(), width: |_| 4, parents: Default::default(), children: Default::default() };
         let k = Kernels { key: crate::IV, flags: 0, platform: hooks.platform, hooks: &hooks };
         let value = |i: usize, j: usize| -> Cv { core::array::from_fn(|b| (31 * i + 7 * j + b) as u8) };
@@ -1256,6 +1263,7 @@ mod test {
     /// stack emptied between), it comes out as painted.
     #[test]
     fn a_rows_place_is_zeroed_once() {
+        crate::initialize();
         let hooks = Rows { platform: Platform::detect(), width: |_| 4, parents: Default::default(), children: Default::default() };
         let k = Kernels { key: crate::IV, flags: 0, platform: hooks.platform, hooks: &hooks };
         let mut stack = CvStack::new();
@@ -1278,6 +1286,7 @@ mod test {
     #[test]
     #[should_panic(expected = "the stack holds DEPTH entries")]
     fn push_row_with_checks_capacity() {
+        crate::initialize();
         let hooks = Rows { platform: Platform::detect(), width: |_| 4, parents: Default::default(), children: Default::default() };
         let k = Kernels { key: crate::IV, flags: 0, platform: hooks.platform, hooks: &hooks };
         let mut stack = CvStack::new();
@@ -1289,6 +1298,7 @@ mod test {
 
     #[test]
     fn push_row_with_does_not_publish_on_panic() {
+        crate::initialize();
         let hooks = Rows { platform: Platform::detect(), width: |_| 4, parents: Default::default(), children: Default::default() };
         let k = Kernels { key: crate::IV, flags: 0, platform: hooks.platform, hooks: &hooks };
         let mut stack = CvStack::new();
@@ -1303,6 +1313,7 @@ mod test {
 
     #[test]
     fn push_row_with_colliding_row_preserves_values_on_panic_or_bad_width() {
+        crate::initialize();
         let hooks = Rows { platform: Platform::detect(), width: |_| 4, parents: Default::default(), children: Default::default() };
         let k = Kernels { key: crate::IV, flags: 0, platform: hooks.platform, hooks: &hooks };
         for bad_width in [false, true] {
@@ -1327,6 +1338,7 @@ mod test {
     /// before: its own rows and values are gone, the source's are there.
     #[test]
     fn a_stack_cloned_in_place_holds_the_sources_entries() {
+        crate::initialize();
         const GROUP: usize = 16 * CHUNK_LEN;
         let input: std::vec::Vec<u8> = (0..23 * GROUP).map(|i| (i % 251) as u8).collect();
         let hooks = Rows { platform: Platform::detect(), width: |_| 8, parents: Default::default(), children: Default::default() };
@@ -1352,6 +1364,7 @@ mod test {
     #[test]
     #[should_panic(expected = "two rows merge at one width")]
     fn unequal_rows_stop_before_copying() {
+        crate::initialize();
         let hooks = Rows { platform: Platform::detect(), width: |_| 4, parents: Default::default(), children: Default::default() };
         let k = Kernels { key: crate::IV, flags: 0, platform: hooks.platform, hooks: &hooks };
         let mut stack = CvStack::new();
@@ -1370,6 +1383,7 @@ mod test {
     /// stack's.
     #[test]
     fn a_stack_keeps_rows_rows_and_condenses_the_one_below() {
+        crate::initialize();
         const GROUP: usize = 16 * CHUNK_LEN;
         let input: std::vec::Vec<u8> = (0..1023 * GROUP).map(|i| (i % 251) as u8).collect();
         let (root, stack, _, _) = fed(&input, &[GROUP], |_| 8);
@@ -1396,6 +1410,7 @@ mod test {
     /// at extra work, so the callee-side dispatch counts verify it (BLAKE3 #219).
     #[test]
     fn test_update_takes_whole_blocks_straight_from_the_input() {
+        crate::initialize();
         let input: std::vec::Vec<u8> = (0..crate::CHUNK_LEN as u32).map(|i| (i % 251) as u8).collect();
         let platform = Platform::detect();
         // Pieces updated in turn: (their lengths, single-block dispatches, multi-block dispatches).

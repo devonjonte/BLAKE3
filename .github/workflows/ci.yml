@@ -640,7 +640,9 @@ jobs:
           chmod +x /tmp/rustup-init && /tmp/rustup-init -y --profile minimal --default-toolchain "$(sed -n "s/^rustc //p" /work/tools/release.toolchain)" && rm /tmp/rustup-init
           sh tools/ci-tools.sh nextest
           export CARGO=~/.cargo/bin/cargo
-          sh tools/ci-locked.sh nextest run -p blake3-servil-core
+          # The default Docker seccomp filter disallows transitioning to SECCOMP_MODE_STRICT;
+          # native Linux jobs enforce strict seccomp, while gcc12 still runs the full deterministic smoke test.
+          sh tools/ci-locked.sh nextest run -p blake3-servil-core -E "not test(post_initialize_hashing_makes_zero_syscalls_under_seccomp_strict)"
           sh tools/ci-locked.sh test --doc -p blake3-servil-core
           sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast'
 
@@ -699,10 +701,10 @@ jobs:
     # runner's dynamic loader (chosen for the real CPU) ran an AVX
     # instruction before any test did.
     - if: matrix.cpu.suite != 'threads'
-      run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil-core -P emulated --release --lib --tests
+      run: BLAKE3_EMULATED=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil-core -P emulated --release --lib --tests
     - name: threads, emulated
       if: matrix.cpu.suite != 'core'
-      run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil -P emulated --release --lib --tests
+      run: BLAKE3_EMULATED=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil -P emulated --release --lib --tests
 
   x86_model:
     name: "the x86-64 proofs' model against the CPU"

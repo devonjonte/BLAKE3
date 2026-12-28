@@ -358,10 +358,6 @@ pub(crate) fn prepare_thread() {
         s.cvs.reserve(PREPARED_PIECES);
     });
     let _ = sources::try_job_source();
-    #[cfg(target_arch = "aarch64")]
-    if crate::has_sme2() {
-        blake3_servil_core::__private::prepare_sme2_scratch();
-    }
 }
 
 /// `cut` fills this thread's scratch with a job's pieces; `job` runs with
@@ -4445,10 +4441,6 @@ fn sme2_main() {
 
 fn sme2_serve() -> ! {
     assert!(SME2_THREAD.set(std::thread::current()).is_ok(), "one SME2 thread");
-    // Prepare the flat-walk scratch before reporting parked, so the
-    // first task on this worker allocates nothing.
-    #[cfg(target_arch = "aarch64")]
-    blake3_servil_core::__private::prepare_sme2_scratch();
     loop {
         if let Some(item) = sources::take_stream_item() {
             match item {
@@ -5768,8 +5760,8 @@ mod test {
         let ran_c = std::sync::Arc::clone(&ran);
         let ok_c = std::sync::Arc::clone(&ok);
         std::thread::spawn(move || {
-            // Initialize EARLIER first so LIFO TLS teardown destroys SCRATCH,
-            // MINE, and any SME2 scratch TLS before EARLIER's Drop runs.
+            // Initialize EARLIER first so LIFO TLS teardown destroys SCRATCH
+            // and MINE before EARLIER's Drop runs.
             EARLIER.with(|slot| *slot.borrow_mut() = Some(OnExit { ran: ran_c, ok: ok_c }));
             crate::initialize_multithreaded(None);
             let warmup = vec![crate::throughput::Block([0x11u8; 64]); (MIN_SPLIT_LEN + 1024) / 64];

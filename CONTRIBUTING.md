@@ -41,8 +41,9 @@ The README lists what BLAKE3-Servil adds for callers; the code is laid out so:
   crate): strictly `#![no_std]` with zero `alloc` and zero Cargo features.
   It starts no thread and takes no lock; what its calls share is small
   atomics that record what startup found (the platform, the CPU's features,
-  the self-test's state) and, on AArch64 Linux/macOS with 512-bit SME2, a
-  per-thread 64 KiB `mmap`/`pthread_key` flat-walk scratch mapping.
+  the self-test's state) and, on AArch64 with 512-bit SME2, a single
+  4 KiB-aligned 64 KiB `.bss` static flat-walk workspace leased via a
+  non-blocking atomic flag (zero post-init syscalls, zero `mmap`/`pthread`).
   `convenience.rs` and `throughput.rs` (the two kinds of call,
   their contracts at the top), `incremental.rs` (the `Hasher`),
   `block.rs` (`Block`, borrowed `Batch`, `Part`, `Prepared`), `lib.rs`
@@ -58,9 +59,9 @@ The README lists what BLAKE3-Servil adds for callers; the code is laid out so:
   calls: `lanes.rs` (the pool), `action_ring.rs` (the lock-free action
   ring), `waker.rs`, `park.rs`, and `finish.rs` (its wait handshakes),
   `pipeline.rs` (the shipped async/sync `Pipeline` API), and `lib.rs`.
-  It hashes through the core's checked calls, and takes its scheduling and
-  SME2 scratch setup from `thread_support`, a hidden module of the core
-  that changes with the two crates.
+  It hashes through the core's checked calls, and takes its scheduling
+  helpers from `__private`, a hidden module of the core that changes with
+  the two crates.
 - `version/`: `blake3-servil-version`, the build's version string, in a
   crate of its own so that the kernels are not rebuilt for every edit.
 - The command-line tool `b3sum` lives in its own repository:

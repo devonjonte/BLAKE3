@@ -248,6 +248,7 @@ mod test {
     /// modes, on each kernel this CPU runs, against `ChunkState` on SSE4.1.
     #[test]
     fn test_chunk_root_matches_chunk_state() {
+        crate::initialize();
         let variants = variants();
         // SSE4.1 itself, not merely some kernel: on AVX-512 machines the AVX-512
         // variant alone would keep the list nonempty (a mutant hiding SSE4.1
@@ -281,6 +282,7 @@ mod test {
     /// them), from a 64-byte-aligned buffer.
     #[test]
     fn test_chunk_root_line_placements() {
+        crate::initialize();
         #[repr(C, align(64))]
         struct Lines([u8; 2 * CHUNK_LEN]);
         let variants = variants();

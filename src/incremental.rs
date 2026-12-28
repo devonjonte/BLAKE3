@@ -1277,6 +1277,7 @@ mod test {
     /// A Hasher that one day uses the hint keeps this contract or fails here.
     #[test]
     fn test_the_length_hint_never_changes_the_digest() {
+        crate::initialize();
         let input = painted();
         let key = [3u8; 32];
         for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("hint test")] {
@@ -1356,6 +1357,7 @@ mod test {
     /// #219).
     #[test]
     fn test_update_stages_exactly_what_it_must() {
+        crate::initialize();
         let input = painted();
         let mut h = Hasher::new(Mode::Plain, None);
         for (end, staged) in [(CHUNK_LEN, CHUNK_LEN), (CHUNK_LEN + 100, CHUNK_LEN + 100), (STAGE_LEN, 0), (2 * STAGE_LEN, 0)] {
@@ -1653,6 +1655,7 @@ mod test {
     /// (BLAKE3 #393), so only `staged` tells (BLAKE3 #219).
     #[test]
     fn test_an_updates_whole_groups_skip_the_stage_and_its_end_is_staged() {
+        crate::initialize();
         let mut input = std::vec![0u8; 65536 + 6 * STAGE_LEN];
         crate::test::paint_test_input(&mut input);
         let mut h = Hasher::new(Mode::Plain, None);
@@ -1753,6 +1756,7 @@ mod test {
     /// for `update_each` to hash the group beside other hashers' groups.
     #[test]
     fn test_gather_part_holds_a_whole_group() {
+        crate::initialize();
         let input = painted();
         let mut h = Hasher::new(Mode::Plain, None);
         h.update(&input[..STAGE_LEN]);
@@ -1849,6 +1853,7 @@ mod test {
 
     #[test]
     fn length_hint_preserves_size_and_digests_across_clone_and_reset() {
+        crate::initialize();
         // Tail-padding placement keeps `Hasher` compact (no size growth on 64-bit).
         #[cfg(target_pointer_width = "64")]
         assert!(core::mem::size_of::<Hasher>() <= 26_624, "Hasher grew to {} bytes", core::mem::size_of::<Hasher>());

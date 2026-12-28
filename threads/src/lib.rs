@@ -144,11 +144,11 @@
 //! # Memory
 //!
 //! - **A [`Hasher`] is 26 KiB**; box it where that matters.
-//! - **These single-threaded calls allocate nothing** (except on 512-bit SME2
-//!   CPUs, where the first flat-walk tree of 32 KiB or more on each thread
-//!   lazily allocates one reusable 64 KiB thread-local scratch block; during
-//!   thread-local teardown after that block is destroyed, it falls back to
-//!   stack scratch): [`convenience::hash`], [`throughput::hash_blocks`],
+//! - **These single-threaded calls allocate nothing and make zero OS syscalls
+//!   after [`initialize`]** (on 512-bit SME2 CPUs, 32 KiB+ flat walks lease a
+//!   single 4 KiB-aligned 64 KiB `.bss` static workspace under a non-blocking
+//!   atomic flag and fall back to bounded NEON stack scratch under contention):
+//!   [`convenience::hash`], [`throughput::hash_blocks`],
 //!   [`throughput::hash_many`], [`throughput::hash_each`],
 //!   [`Hasher::update`](convenience::Hasher::update)
 //!   and [`Hasher::finalize`](convenience::Hasher::finalize), and
@@ -159,9 +159,7 @@
 //!   unhinted / 256 KiB hinted on non-AArch64, and up to 1 MiB on AArch64 for
 //!   SME2), freed when it returns.
 //! - **Grouped incremental calls** use bounded stack tables and tree buffers.
-//!   [`throughput::update_each`] allocates and frees nothing beyond the
-//!   one-time per-thread SME2 flat-walk scratch noted above if a fresh thread
-//!   hashes a whole 32 KiB+ piece on a 512-bit SME2 CPU.
+//!   [`throughput::update_each`] allocates and frees nothing.
 //! - **[`throughput::Pipeline`]** allocates its [`Limits`](throughput::Limits) rooms and message slots at construction, allocates nothing during steady-state message submission, hashing, and reaping on the calling thread or the workers, and frees its per-pipeline storage once the `Pipeline` and any surviving [`Room`](throughput::Room)s drop (returning only its worker-facing action ring, waker slot, and monotonic completion lines to the process free list).
 //! - **[`throughput::hash_multithreaded`]** allocates nothing below 512 KiB,
 //!   where it hashes on the calling thread. Above that length it keeps a list
@@ -175,12 +173,9 @@
 //!   A call that needs no more pieces than an earlier one on that thread
 //!   allocates nothing. The pieces follow the cut and not the length
 //!   alone: 1 GiB less one byte is cut into more pieces than 1 GiB.
-//! - **Once per process**: the core startup self-test (stack buffers only; see
-//!   `blake3-servil-core`'s memory section for the post-init per-thread 64 KiB
-//!   SME2 flat-walk scratch, which [`initialize_multithreaded`] also allocates
-//!   on the calling thread — even with `Some(1)` — and on the dedicated SME2
-//!   worker thread on a 512-bit SME2 CPU), and the pool threads started by
-//!   [`initialize_multithreaded`]: `threads - 1` ordinary workers (plus one
+//! - **Once per process**: the core startup self-test (stack buffers only;
+//!   zero post-init syscalls or heap allocations in `blake3-servil-core`), and
+//!   the pool threads started by [`initialize_multithreaded`]: `threads - 1` ordinary workers (plus one
 //!   dedicated SME2 thread when `threads > 1` on a 512-bit SME2 CPU), where
 //!   `None` picks the [`std::thread::available_parallelism`] estimate capped by
 //!   permitted CPUs on the chosen node or process (see
@@ -462,13 +457,10 @@ pub(crate) fn ran(kind: Ran) {
 /// calls including large items in [`hash_each_multithreaded`](throughput::hash_each_multithreaded),
 /// its existing chaining-value scratch) does not grow the pool's scratch.
 /// Batch jobs and the small-item pass of `hash_each_multithreaded` do not grow
-/// the pool's chaining-value vector (note that small-item / single-thread
-/// `hash_each_multithreaded` also uses `blake3-servil-core`'s own per-thread
-/// collection scratch, pre-sized to 144 middle messages / 288 chunk CVs). This
-/// call prepares the calling thread's pool storage for up to 1,024 pieces (and
-/// on a 512-bit SME2 CPU, allocates that thread's 64 KiB SME2 flat-walk
-/// scratch — even when called with `Some(1)` or on later calls from fresh
-/// threads); a call from an unprepared thread prepares its own on first use.
+/// the pool's chaining-value vector (small-item / single-thread `hash_each`
+/// uses bounded stack waves in `blake3-servil-core`). This
+/// call prepares the calling thread's pool storage for up to 1,024 pieces;
+/// a call from an unprepared thread prepares its own on first use.
 ///
 /// ```
 /// blake3_servil::initialize_multithreaded(None);

@@ -155,6 +155,7 @@ mod test {
 
     #[test]
     fn test_xof_many32_matches_reference_including_counter_wrap() {
+        crate::initialize();
         let Some(crate::platform::Platform::AVX512) = crate::platform::Platform::avx512() else {
             return;
         };
@@ -185,6 +186,7 @@ mod test {
 
     #[test]
     fn test_wide_dispatch_groups_tails_and_bounds() {
+        crate::initialize();
         if !crate::platform::avx512_detected() {
             return;
         }
@@ -261,6 +263,7 @@ mod test {
 
     #[test]
     fn test_parent16_dispatch_and_legacy_incrementing_route() {
+        crate::initialize();
         if !crate::platform::avx512_detected() {
             return;
         }
@@ -310,6 +313,7 @@ mod test {
 
     #[test]
     fn test_xof_many() {
+        crate::initialize();
         if !crate::platform::avx512_detected() {
             return;
         }

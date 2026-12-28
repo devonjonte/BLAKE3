@@ -29,12 +29,13 @@
 //! remainders' placement. Three placements put the unit there as well:
 //! 32-byte chaining-value stores off a 32-byte boundary; a deep stack frame,
 //! whose page probes land among the buffers the unit is about to use (so
-//! the flat walk's scratch is the thread's, not the stack's); and buffers at
+//! the flat walk's scratch lives in a 4 KiB-aligned static `.bss` workspace,
+//! not on the stack); and buffers at
 //! one address mod 4 KiB (so the scratch sits on a 4 KiB boundary, its
 //! buffers at 0, 1 and 3 KiB). The unit writing lines the core has just
 //! written costs too (a zeroed scratch output 46 ns a message against 38
 //! written in place), so the kernels store only the lanes asked for, and
-//! scratch stays uninitialised. Streaming mode also lowers a P-core's
+//! scratch bytes are not zeroed between calls. Streaming mode also lowers a P-core's
 //! clock: the same integer loop ran 13% longer inside it (3.93 cycles per
 //! ns against 4.51).
 //!
@@ -680,6 +681,10 @@ unsafe fn flat_walk(
     assert!(out.len() >= keep * OUT_LEN, "room for the chaining values kept");
     assert!(keep < total_len / CHUNK_LEN, "the flat walk keeps fewer chaining values than its subtree has chunks");
     let n = total_len / CHUNK_LEN;
+    let layout = scratch_layout(n, SCRATCH);
+    let lane_groups = 8 * (n / 144);
+    let plain_groups = (n - HYBRID_GROUP * lane_groups) / GROUP;
+    assert_eq!(HYBRID_GROUP * lane_groups + GROUP * plain_groups, n, "SME2 flat walk chunk partition");
     let mut line = input.as_ptr() as usize + input.len();
     let end = line + ahead.min(total_len);
     while line < end {
@@ -687,56 +692,49 @@ unsafe fn flat_walk(
         unsafe { core::arch::asm!("prfm pldl2keep, [{0}]", in(reg) line, options(nostack, readonly, preserves_flags)) };
         line += 128;
     }
-    if crate::platform::is_initialized() {
-        if let Some(base) = thread_scratch_ptr() {
-            // Sound: this thread's mapped block is 4 KiB-aligned (`SCRATCH` bytes),
-            // outlives the call, and the walk calls nothing that re-enters it.
-            return unsafe { walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SCRATCH) };
-        }
+    if WORKSPACE_BUSY.compare_exchange(false, true, core::sync::atomic::Ordering::Acquire, core::sync::atomic::Ordering::Relaxed).is_ok() {
+        let base = SME2_WORKSPACE.0.get().cast::<u8>();
+        // Sound: exclusive lease via `WORKSPACE_BUSY` (`Acquire`) on the single
+        // 4 KiB-aligned 64 KiB `.bss` static workspace; preconditions and layout
+        // were validated above and production `walk_in` invokes only leaf
+        // kernels without re-entering `flat_walk` (if a process ever aborted or
+        // forked while leased, `WORKSPACE_BUSY` stays set and callers fall back
+        // safely to `walk_neon_contended` without data race or deadlock).
+        let kept = unsafe { walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SCRATCH, layout, lane_groups, plain_groups) };
+        WORKSPACE_BUSY.store(false, core::sync::atomic::Ordering::Release);
+        return kept;
     }
-    // Sound: `Platform::SME2` was selected at process startup, `input`/`out`
-    // cover `n` chunks and `keep` digests, and every SME2 assembly entry checks
-    // the calling thread's SVL == 16 and `TPIDR2_EL0` before touching ZA (falling
-    // back to NEON otherwise); `walk_on_stack` uses a call-local stack scratch
-    // during startup self-test (avoiding heap allocation under Once::call_once)
-    // or thread teardown after `SCRATCH_BLOCK` is gone.
-    unsafe { walk_on_stack(first, input, key, chunk_counter, flags, keep, out, n) }
+    // Contended fallback (reachable when another thread holds the `.bss`
+    // workspace concurrently): bounded ~1.5 KiB-stack NEON fold.
+    walk_neon_contended(first, input, key, chunk_counter, flags, keep, out, n)
 }
 
-/// Bytes of the small flat-walk stack scratch (covers `n <= SMALL_SCRATCH_MAX_CHUNKS`
-/// = 64 chunks, i.e., up to 64 KiB, saving 56 KiB of stack frame on small
-/// stack-backed walks, #509).
-const SMALL_SCRATCH: usize = 8 * 1024;
-const SMALL_SCRATCH_MAX_CHUNKS: usize = 64;
-
-/// 4 KiB-aligned small scratch block for `walk_on_stack_small`.
+/// Single 4 KiB-aligned 64 KiB `.bss` static workspace for the SME2 flat walk.
+///
+/// Off the stack (a 64 KiB stack frame is probed page-by-page on entry, putting
+/// the SME unit into its slow state at certain stack depths) and aligned to a
+/// 4 KiB boundary so the buffer residues mod 4 KiB computed by [`scratch_layout`]
+/// (0, 1 KiB, and 3 KiB) match their actual addresses. Zero-initialized in `.bss`
+/// (zero binary bloat, zero `mmap`/`pthread` syscalls, works on every OS and
+/// bare-metal `aarch64-unknown-none`). Normal single-thread or `Sme2Turn`-advised
+/// calls acquire the workspace uncontended in a single non-blocking atomic CAS;
+/// simultaneous callers fall back safely to [`walk_neon_contended`].
 #[repr(C, align(4096))]
-struct SmallScratch([core::mem::MaybeUninit<u8>; SMALL_SCRATCH]);
+struct StaticWorkspace(core::cell::UnsafeCell<[u8; SCRATCH]>);
 
-#[cfg(test)]
-std::thread_local! {
-    /// Most recent stack scratch size used by `walk_on_stack` on this thread.
-    static LAST_STACK_SCRATCH_BYTES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
+// Sound: access to `SME2_WORKSPACE` is serialized exclusively by `WORKSPACE_BUSY`
+// (`Acquire` on lease acquisition, `Release` on release).
+unsafe impl Sync for StaticWorkspace {}
 
-/// Zero the two CV buffers (`cvs_at` and `half_at`) inside a cold stack-backed
-/// `MaybeUninit` scratch frame before calling [`walk_in`], so padded 16-parent
-/// SME2 calls (`count < 32`) never read uninitialized spare CV lanes.
-#[inline]
-unsafe fn zero_stack_cv_scratch(base: *mut u8, n: usize, scratch_len: usize) {
-    let (cvs_at, half_at) = scratch_layout(n, scratch_len);
-    // Sound: `scratch_layout` proved both CV buffers (`OUT_LEN * n.max(32)` at
-    // `cvs_at` and `16 * n.max(64)` at `half_at`) fit inside `base[..scratch_len]`.
-    unsafe {
-        core::ptr::write_bytes(base.add(cvs_at), 0, OUT_LEN * n.max(32));
-        core::ptr::write_bytes(base.add(half_at), 0, 16 * n.max(64));
-    }
-}
+static SME2_WORKSPACE: StaticWorkspace = StaticWorkspace(core::cell::UnsafeCell::new([0u8; SCRATCH]));
+static WORKSPACE_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// [`walk_in`] on an 8 KiB stack scratch for small subtrees (`n <= 64` chunks),
-/// out of line so the 64 KiB frame stays off the small-walk path.
+/// Contended fallback for [`flat_walk`] when another thread already holds
+/// `SME2_WORKSPACE`: folds the `n` chunks into `keep` subtree CVs using NEON
+/// with only ~1.5 KiB of stack storage and zero syscalls.
+#[cold]
 #[inline(never)]
-unsafe fn walk_on_stack_small(
+fn walk_neon_contended(
     first: Option<&[u8; CHUNK_LEN]>,
     input: &[u8],
     key: &CVWords,
@@ -746,203 +744,65 @@ unsafe fn walk_on_stack_small(
     out: &mut [u8],
     n: usize,
 ) -> usize {
-    #[cfg(test)]
-    LAST_STACK_SCRATCH_BYTES.with(|b| b.set(SMALL_SCRATCH));
-    let mut block = SmallScratch([core::mem::MaybeUninit::<u8>::uninit(); SMALL_SCRATCH]);
-    let base = block.0.as_mut_ptr() as *mut u8;
-    // Sound: `base` points to `SMALL_SCRATCH` writable bytes; zeroing both CV
-    // buffers ensures padded SME2 parent lanes never read uninitialized bytes.
-    unsafe {
-        zero_stack_cv_scratch(base, n, SMALL_SCRATCH);
-        walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SMALL_SCRATCH)
-    }
-}
+    let chunks = input.as_chunks::<CHUNK_LEN>().0;
+    let sub = n / keep;
+    let step = sub.min(GROUP);
+    let mut group_cvs = [0u8; GROUP * OUT_LEN];
+    let mut stack = [[0u8; OUT_LEN]; 11];
+    let mut parent_block = [0u8; crate::BLOCK_LEN];
 
-/// [`walk_in`] on the full 64 KiB stack scratch (`n > 64` chunks), out of line
-/// so small subtrees and startup self-test never reserve 64 KiB on the stack.
-#[inline(never)]
-unsafe fn walk_on_stack_large(
-    first: Option<&[u8; CHUNK_LEN]>,
-    input: &[u8],
-    key: &CVWords,
-    chunk_counter: u64,
-    flags: u8,
-    keep: usize,
-    out: &mut [u8],
-    n: usize,
-) -> usize {
-    #[cfg(test)]
-    LAST_STACK_SCRATCH_BYTES.with(|b| b.set(SCRATCH));
-    let mut block = Scratch([core::mem::MaybeUninit::<u8>::uninit(); SCRATCH]);
-    let base = block.0.as_mut_ptr() as *mut u8;
-    // Sound: `base` points to `SCRATCH` writable bytes; zeroing both CV buffers
-    // ensures padded SME2 parent lanes never read uninitialized bytes.
-    unsafe {
-        zero_stack_cv_scratch(base, n, SCRATCH);
-        walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, SCRATCH)
-    }
-}
-
-/// [`walk_in`] with the scratch on the stack, selecting the 8 KiB tier for
-/// `n <= 64` chunks and the 64 KiB tier for larger subtrees.
-unsafe fn walk_on_stack(
-    first: Option<&[u8; CHUNK_LEN]>,
-    input: &[u8],
-    key: &CVWords,
-    chunk_counter: u64,
-    flags: u8,
-    keep: usize,
-    out: &mut [u8],
-    n: usize,
-) -> usize {
-    if n <= SMALL_SCRATCH_MAX_CHUNKS {
-        // Sound: `n <= SMALL_SCRATCH_MAX_CHUNKS` satisfies `walk_on_stack_small`'s contract.
-        unsafe { walk_on_stack_small(first, input, key, chunk_counter, flags, keep, out, n) }
-    } else {
-        // Sound: caller's contract bounds `n <= FLAT_MAX_CHUNKS` for `walk_on_stack_large`.
-        unsafe { walk_on_stack_large(first, input, key, chunk_counter, flags, keep, out, n) }
-    }
-}
-
-/// The flat walk's scratch, on a 4 KiB boundary, so the residues mod 4 KiB
-/// that [`scratch_layout`] gives its buffers are their addresses' residues.
-/// On 128-byte lines alone, malloc chose the residues: VM, hash(32 KiB)
-/// 0.18 ns/B with the block at a multiple of 1 KiB mod 4 KiB and 0.22 at
-/// 0x680, 0x700, 0xe80, 0xf00, so a process's first spawned thread (its
-/// block at 0xd00) ran slow, and its main thread by chance (September 26,
-/// 2026).
-#[repr(C, align(4096))]
-struct Scratch([core::mem::MaybeUninit<u8>; SCRATCH]);
-
-#[cfg(test)]
-std::thread_local! {
-    static SCRATCH_INITIALIZED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
-// Each thread's scratch for the flat walk, prepared by the pool's SME2
-// worker at startup or mapped on the thread's first walk. Off the stack: a
-// 64 KiB stack frame is probed with a store into each page on every call, and
-// those stores, landing among the buffers the SME unit is about to use, put it
-// in its slow state at some stack depths (M4 Max, hash(32 KiB) 0.178-0.245
-// ns/B by depth with the buffers on the stack, 0.177 at every depth off it;
-// probe/stack-map, jobs 169-171). Uses POSIX `mmap` + `pthread_key_*` directly
-// so `blake3-servil-core` stays `#![no_std]` with zero heap allocator use and
-// kernel-guaranteed page alignment, freeing the mapping on thread exit.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod tls_scratch {
-    use super::SCRATCH;
-    use crate::os::{AtomicPthreadKey, PthreadKey, mmap, munmap, pthread_getspecific, pthread_key_create, pthread_setspecific};
-    use core::ffi::{c_int, c_void};
-    use core::sync::atomic::{AtomicU8, Ordering};
-
-    const PROT_READ_WRITE: c_int = 0x3;
-    #[cfg(target_os = "macos")]
-    const MAP_PRIVATE_ANON: c_int = 0x1002;
-    #[cfg(target_os = "linux")]
-    const MAP_PRIVATE_ANON: c_int = 0x22;
-    const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
-
-    // 0 = uninit, 1 = creating, 2 = ready, 3 = failed.
-    static KEY_STATE: AtomicU8 = AtomicU8::new(0);
-    static KEY_VAL: AtomicPthreadKey = AtomicPthreadKey::new(0);
-
-    unsafe extern "C" fn destroy_scratch(ptr: *mut c_void) {
-        if !ptr.is_null() {
-            // Sound: `ptr` was returned by `mmap(null, SCRATCH, ...)` in `get_or_init`.
+    for slot in 0..keep {
+        let base_idx = slot * sub;
+        let mut sp = 0usize;
+        let mut pushed = 0usize;
+        let mut local = 0usize;
+        while local < sub {
+            let mut table: crate::stack_vec::StackVec<&[u8; CHUNK_LEN], GROUP> = crate::stack_vec::StackVec::new();
+            for j in 0..step {
+                let idx = base_idx + local + j;
+                let chunk = match first {
+                    Some(c0) if idx == 0 => c0,
+                    Some(_) => &chunks[idx - 1],
+                    None => &chunks[idx],
+                };
+                table.push(chunk);
+            }
+            // Sound: NEON is baseline on AArch64; `table` has `step <= GROUP` chunks.
             unsafe {
-                let _ = munmap(ptr, SCRATCH);
+                crate::neon_hybrid::hash_many(
+                    &table,
+                    key,
+                    chunk_counter + (base_idx + local) as u64,
+                    IncrementCounter::Yes,
+                    flags,
+                    crate::CHUNK_START,
+                    crate::CHUNK_END,
+                    &mut group_cvs[..step * OUT_LEN],
+                );
             }
-        }
-    }
-
-    #[inline]
-    fn scratch_key() -> Option<PthreadKey> {
-        match KEY_STATE.load(Ordering::Acquire) {
-            2 => Some(KEY_VAL.load(Ordering::Relaxed)),
-            3 => None,
-            _ => init_key(),
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn init_key() -> Option<PthreadKey> {
-        // Non-blocking: if another thread is currently creating the key (`Err(1)`),
-        // return `None` immediately so the caller uses its stack fallback without
-        // spinning (prevents priority-inversion stalls under `SCHED_FIFO`).
-        match KEY_STATE.compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire) {
-            Ok(_) => {
-                let mut key: PthreadKey = 0;
-                // Sound: `key` is valid writable storage and `destroy_scratch` has the required C ABI.
-                let rc = unsafe { pthread_key_create(&raw mut key, Some(destroy_scratch)) };
-                if rc == 0 {
-                    KEY_VAL.store(key, Ordering::Relaxed);
-                    KEY_STATE.store(2, Ordering::Release);
-                    return Some(key);
-                }
-                KEY_STATE.store(3, Ordering::Release);
-                None
-            }
-            Err(2) => Some(KEY_VAL.load(Ordering::Relaxed)),
-            Err(_) => None,
-        }
-    }
-
-    #[inline]
-    pub(super) fn get_or_init() -> Option<*mut u8> {
-        let key = scratch_key()?;
-        // Sound: `key` was created by `pthread_key_create` and stays valid for the process lifetime.
-        let existing = unsafe { pthread_getspecific(key) };
-        if !existing.is_null() {
-            return Some(existing.cast::<u8>());
-        }
-        alloc_for_thread(key)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn alloc_for_thread(key: PthreadKey) -> Option<*mut u8> {
-        // Sound: anonymous private mapping of `SCRATCH` bytes (64 KiB, page-aligned).
-        let ptr = unsafe { mmap(core::ptr::null_mut(), SCRATCH, PROT_READ_WRITE, MAP_PRIVATE_ANON, -1, 0) };
-        if ptr.is_null() || ptr == MAP_FAILED || (ptr as usize) & 4095 != 0 {
-            if !ptr.is_null() && ptr != MAP_FAILED {
-                // Sound: unmaps the mapping just created above if alignment unexpectedly failed.
-                unsafe {
-                    let _ = munmap(ptr, SCRATCH);
+            for j in 0..step {
+                stack[sp].copy_from_slice(&group_cvs[j * OUT_LEN..][..OUT_LEN]);
+                sp += 1;
+                pushed += 1;
+                let merges = pushed.trailing_zeros();
+                for _ in 0..merges {
+                    sp -= 1;
+                    let right = stack[sp];
+                    let left = stack[sp - 1];
+                    parent_block[..OUT_LEN].copy_from_slice(&left);
+                    parent_block[OUT_LEN..].copy_from_slice(&right);
+                    let mut cv = *key;
+                    crate::platform::Platform::NEON.compress_in_place(&mut cv, &parent_block, crate::BLOCK_LEN as u8, 0, flags | crate::PARENT);
+                    stack[sp - 1] = crate::hasher::le_bytes(&cv);
                 }
             }
-            return None;
+            local += step;
         }
-        // Sound: `key` is valid and `ptr` is this thread's exclusive `SCRATCH`-byte mapping.
-        if unsafe { pthread_setspecific(key, ptr) } != 0 {
-            // Sound: undo mapping on `pthread_setspecific` failure so nothing leaks.
-            unsafe {
-                let _ = munmap(ptr, SCRATCH);
-            }
-            return None;
-        }
-        #[cfg(test)]
-        let _ = super::SCRATCH_INITIALIZED.try_with(|flag| flag.set(true));
-        Some(ptr.cast::<u8>())
+        // Debug-only: `sub_chunks` is a power of two so the stack reduces to a single root CV.
+        debug_assert_eq!(sp, 1);
+        out[slot * OUT_LEN..][..OUT_LEN].copy_from_slice(&stack[0]);
     }
-}
-
-#[inline]
-fn thread_scratch_ptr() -> Option<*mut u8> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        tls_scratch::get_or_init()
-    }
-    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-    {
-        None
-    }
-}
-
-/// Map the calling thread's SME2 flat-walk scratch before its first task. The
-/// pool's SME2 worker does this before it first parks.
-pub fn prepare_thread_scratch() {
-    let _ = thread_scratch_ptr();
+    keep
 }
 
 /// The flat walk in `block`, SCRATCH bytes on a 4 KiB boundary, which
@@ -962,8 +822,10 @@ unsafe fn walk_in(
     n: usize,
     base: *mut u8,
     scratch_len: usize,
+    (cvs_at, half_at): (usize, usize),
+    lane_groups: usize,
+    plain_groups: usize,
 ) -> usize {
-    let (cvs_at, half_at) = scratch_layout(n, scratch_len);
     let table = base as *mut *const u8;
     if let Some(c0) = first {
         // Sound: `scratch_layout` reserves `8 * n` bytes at `base`; `c0` holds `CHUNK_LEN` bytes.
@@ -983,9 +845,6 @@ unsafe fn walk_in(
     let (mut src, mut dst) = unsafe { (base.add(cvs_at), base.add(half_at)) };
 
     let chunk_flags = flags as u32 | (crate::CHUNK_START as u32) << 8 | (crate::CHUNK_END as u32) << 16;
-    let lane_groups = 8 * (n / 144);
-    let plain_groups = (n - HYBRID_GROUP * lane_groups) / GROUP;
-    assert_eq!(HYBRID_GROUP * lane_groups + GROUP * plain_groups, n, "SME2 flat walk chunk partition");
     // Sound: caller verified SME2 support; `table`, `src`, `dst`, and `out` all satisfy `scratch_layout` bounds and non-overlap.
     unsafe {
         if lane_groups > 0 {
@@ -1054,8 +913,8 @@ unsafe fn walk_in_neon(
     let (cvs_at, half_at) = scratch_layout(n, scratch_len);
     // Sound: `scratch_layout` verified `cvs_at` and `half_at` fit in `base[..scratch_len]`.
     let (mut src, mut dst) = unsafe { (base.add(cvs_at), base.add(half_at)) };
-    // Sound: `base` backs `MaybeUninit<u8>` scratch; initialize both working ranges
-    // through raw pointers before forming `&mut [u8]` slices.
+    // Sound: `base` backs the exclusively leased `[u8; SCRATCH]` workspace;
+    // zero both working ranges before forming `&mut [u8]` slices.
     unsafe {
         core::ptr::write_bytes(src, 0, n * OUT_LEN);
         core::ptr::write_bytes(dst, 0, (n / 2) * OUT_LEN);
@@ -1143,13 +1002,19 @@ mod scratch_layout_tests {
     use super::*;
 
     #[test]
-    fn startup_allocates_the_scratch_before_any_walk() {
-        // Startup self-test must use stack scratch rather than allocating TLS
-        // `SCRATCH_BLOCK` under `Once::call_once`.
+    fn static_workspace_is_page_aligned_and_releases_lease() {
         crate::initialize();
-        assert!(!SCRATCH_INITIALIZED.with(|flag| flag.get()));
-        prepare_thread_scratch();
-        assert!(SCRATCH_INITIALIZED.with(|flag| flag.get()));
+        let addr = SME2_WORKSPACE.0.get() as usize;
+        assert_eq!(addr % 4096, 0, "SME2 static .bss workspace must be 4 KiB-aligned");
+        assert!(!WORKSPACE_BUSY.load(core::sync::atomic::Ordering::Acquire));
+        if crate::platform::sme2_detected() {
+            let data = std::vec![0x5au8; 32 * CHUNK_LEN];
+            let mut out = [0u8; 2 * OUT_LEN];
+            // Sound: `sme2_detected()` verified SME2 support and `data` holds 32 chunks.
+            let kept = unsafe { flat_walk(None, &data, 0, crate::IV, 0, 0, 2, &mut out) };
+            assert_eq!(kept, 2);
+            assert!(!WORKSPACE_BUSY.load(core::sync::atomic::Ordering::Acquire), "flat_walk must release WORKSPACE_BUSY");
+        }
     }
 
     #[test]
@@ -1158,58 +1023,62 @@ mod scratch_layout_tests {
         scratch_layout(2 * FLAT_MAX_CHUNKS, SCRATCH);
     }
 
-    #[test]
-    #[should_panic(expected = "the flat walk's scratch holds its buffers")]
-    fn a_small_scratch_rejects_oversize_layout() {
-        scratch_layout(2 * SMALL_SCRATCH_MAX_CHUNKS, SMALL_SCRATCH);
-    }
-
     /// For every size the flat walk takes, its three buffers are where
     /// the comment says: the pointer table from 0, then the chaining
     /// values at 1 KiB mod 4 KiB, then the level above them at 3 KiB mod
     /// 4 KiB, each with the room of a padded group of sixteen parents'
-    /// inputs (32 values), and all inside the scratch. A layout that puts
-    /// the level above before the scratch's start is otherwise noticed
-    /// only where the write faults: on macOS the tests passed with it.
+    /// inputs (32 values), and all inside the 64 KiB static workspace.
     #[test]
     fn test_scratch_layout_keeps_the_buffers_apart_and_inside() {
         let mut n = FLAT_MIN_CHUNKS;
         while n <= FLAT_MAX_CHUNKS {
-            let limit = if n <= SMALL_SCRATCH_MAX_CHUNKS { SMALL_SCRATCH } else { SCRATCH };
-            let (cvs, half) = scratch_layout(n, limit);
+            let (cvs, half) = scratch_layout(n, SCRATCH);
             let padded = 2 * GROUP;
             assert!(8 * n <= cvs, "{n} chunks: the pointer table runs into the values");
             assert!(cvs + OUT_LEN * n.max(padded) <= half, "{n} chunks: the values run into the level above");
-            assert!(half + OUT_LEN * (n / 2).max(padded) <= limit, "{n} chunks: the level above runs past the scratch");
+            assert!(half + OUT_LEN * (n / 2).max(padded) <= SCRATCH, "{n} chunks: the level above runs past the scratch");
             assert_eq!((cvs % 4096, half % 4096), (1024, 3072), "{n} chunks: the buffers' places mod 4 KiB");
             n *= 2;
         }
     }
 
     #[test]
-    fn test_walk_on_stack_selects_small_tier_up_to_64_chunks() {
+    fn test_contended_workspace_fallback_matches_on_this_core_across_sizes() {
         crate::initialize();
-        if !matches!(crate::platform::Platform::detect(), crate::platform::Platform::SME2) {
-            return;
+        let mut data = std::vec![0u8; 1024 * CHUNK_LEN];
+        crate::test::paint_test_input(&mut data);
+        let first: &[u8; CHUNK_LEN] = data[..CHUNK_LEN].try_into().unwrap();
+        let key_bytes = [0x4bu8; 32];
+        let key_words = crate::platform::words_from_le_bytes_32(&key_bytes);
+        // Hold `WORKSPACE_BUSY` to force `flat_walk` onto `walk_neon_contended`.
+        assert!(!WORKSPACE_BUSY.swap(true, core::sync::atomic::Ordering::Acquire));
+        let cases: &[(usize, usize)] = &[(32, 1), (32, 2), (64, 2), (128, 2), (256, DEGREE), (512, 1), (1024, 1), (1024, DEGREE)];
+        let modes: &[(crate::Mode<'_>, &CVWords, u8)] = &[(crate::Mode::Plain, crate::IV, 0), (crate::Mode::Keyed(&key_bytes), &key_words, crate::KEYED_HASH)];
+        for &(mode, key, flags) in modes {
+            let tree = crate::throughput::TreeHasher::new(mode).on_this_core();
+            for &(chunks, keep) in cases {
+                let sub_chunks = chunks / keep;
+                let level = sub_chunks.trailing_zeros();
+                for chunk_counter in [0u64, 1024u64, 1u64 << 32] {
+                    let mut out = std::vec![0u8; keep * OUT_LEN];
+                    // Sound: `WORKSPACE_BUSY` is held so `flat_walk` runs safe NEON fallback without touching SME2.
+                    let kept = unsafe { flat_walk(None, &data[..chunks * CHUNK_LEN], 0, key, chunk_counter, flags, keep, &mut out) };
+                    assert_eq!(kept, keep);
+                    let mut out_first = std::vec![0u8; keep * OUT_LEN];
+                    // Sound: `WORKSPACE_BUSY` is held so `flat_walk` runs safe NEON fallback without touching SME2.
+                    let kept_first =
+                        unsafe { flat_walk(Some(first), &data[CHUNK_LEN..chunks * CHUNK_LEN], 0, key, chunk_counter, flags, keep, &mut out_first) };
+                    assert_eq!(kept_first, keep);
+                    assert_eq!(out_first, out);
+                    let base_idx = chunk_counter / (sub_chunks as u64);
+                    for i in 0..keep {
+                        let cv = tree.subtree_cv(level, base_idx + i as u64, &data[i * sub_chunks * CHUNK_LEN..][..sub_chunks * CHUNK_LEN]);
+                        assert_eq!(&out[i * OUT_LEN..][..OUT_LEN], cv.as_bytes(), "chunks={chunks} keep={keep} ctr={chunk_counter} flags={flags} idx={i}");
+                    }
+                }
+            }
         }
-        let data = std::vec![0x3cu8; 128 * CHUNK_LEN];
-        for (chunks, want_scratch, want_hex) in [
-            (32usize, SMALL_SCRATCH, "70346e44a20fd8b5c51d317c712ee30025f53e65e16501a857a74bfa441ebc9b"),
-            (64, SMALL_SCRATCH, "2a3a18fe76ae04db75dfa7f9976580a650dd2ea099ff732f721773a13af95ce2"),
-            (128, SCRATCH, "b5efc4b6fe3de6ed0b3e6bb0e0976e318c7b383d05ee579dfaec66db87ca9db5"),
-        ] {
-            let mut out = [0u8; 2 * OUT_LEN];
-            LAST_STACK_SCRATCH_BYTES.with(|b| b.set(0));
-            // Sound: SME2 was detected, `chunks` is a valid flat-walk size, and `out` holds 2 CVs.
-            let kept = unsafe { walk_on_stack(None, &data[..chunks * CHUNK_LEN], crate::IV, 0, 0, 2, &mut out, chunks) };
-            assert_eq!(kept, 2);
-            assert_eq!(LAST_STACK_SCRATCH_BYTES.with(|b| b.get()), want_scratch, "chunks={chunks}");
-            let mut block = [0u8; crate::BLOCK_LEN];
-            block.copy_from_slice(&out);
-            let mut root_cv = *crate::IV;
-            crate::platform::Platform::NEON.compress_in_place(&mut root_cv, &block, crate::BLOCK_LEN as u8, 0, crate::PARENT | crate::ROOT);
-            assert_eq!(crate::hasher::le_bytes(&root_cv), crate::test_support::from_hex(want_hex), "chunks={chunks} digest");
-        }
+        WORKSPACE_BUSY.store(false, core::sync::atomic::Ordering::Release);
     }
 }
 
@@ -1356,7 +1225,9 @@ mod test {
     #[test]
     fn neon_fallbacks_match_blake3_reference() {
         crate::initialize();
-        let mut scratch = Scratch([core::mem::MaybeUninit::uninit(); SCRATCH]);
+        #[repr(C, align(4096))]
+        struct TestScratch([core::mem::MaybeUninit<u8>; SCRATCH]);
+        let mut scratch = TestScratch([core::mem::MaybeUninit::uninit(); SCRATCH]);
         let base = scratch.0.as_mut_ptr() as *mut u8;
         let mut data = std::vec![0u8; 256 * CHUNK_LEN];
         crate::test::paint_test_input(&mut data);

@@ -723,6 +723,7 @@ mod tests {
     /// messages use the direct-load kernels instead.
     #[test]
     fn packed_groups_take_the_independent_kernel() {
+        crate::initialize();
         use crate::block::Prepared;
         use crate::throughput::hash_many;
         let platform = Platform::detect();

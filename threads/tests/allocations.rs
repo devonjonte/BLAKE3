@@ -529,8 +529,8 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
     let mut out = [0u8; 100];
     for len in [0, 1, 64, 1024, 1025, 16 * 1024, 64 * 1024] {
         // Every single-threaded core call allocates zero bytes from the Rust
-        // global allocator (on SME2 hosts, the one-time 64 KiB flat-walk
-        // scratch is mapped directly via POSIX `mmap`/`pthread_key`).
+        // global allocator (on SME2 hosts, the 64 KiB flat-walk workspace lives
+        // in static `.bss`, with zero heap or `mmap` allocations).
         let first = allocated(|| {
             std::hint::black_box(convenience::hash(&bytes[..len]));
         });

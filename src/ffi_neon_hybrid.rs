@@ -644,116 +644,17 @@ pub fn prefetch_parent_code(values: usize) {
 /// that, not Apple's.
 #[inline]
 pub fn apple_cores() -> bool {
-    // macOS runs on no other, and its code asks nothing: what Apple's
-    // cores run stays what was measured on them.
-    #[cfg(target_vendor = "apple")]
-    {
-        true
-    }
-    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-    {
-        false
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let detected = crate::platform::high_bits();
-        if detected & CORES_ASKED == 0 {
-            return ask_cores();
-        }
-        detected & APPLE_CORES != 0
-    }
-}
-
-/// High-byte cache bits stored in `platform::DETECTED` via `platform::{high_bits, set_high_bits}`.
-#[cfg(target_os = "linux")]
-const APPLE_CORES: u16 = 1 << 8;
-#[cfg(target_os = "linux")]
-const CORES_ASKED: u16 = 1 << 9;
-
-#[cfg(target_os = "linux")]
-#[cold]
-#[inline(never)]
-fn ask_cores() -> bool {
-    let apple = midr_implementer() == Some(0x61);
-    crate::platform::set_high_bits(CORES_ASKED | if apple { APPLE_CORES } else { 0 });
-    apple
-}
-
-/// The implementer byte of MIDR_EL1 (0x61 Apple, 0x41 Arm, 0xc0 Ampere),
-/// where the Linux kernel lets a program read the register.
-#[cfg(target_os = "linux")]
-fn midr_implementer() -> Option<u8> {
-    use core::ffi::c_ulong;
-    // AT_HWCAP from <elf.h>, HWCAP_CPUID from <asm/hwcap.h>.
-    const AT_HWCAP: c_ulong = 16;
-    const HWCAP_CPUID: c_ulong = 1 << 11;
-    // Sound: getauxval reads the process's own vector.
-    if unsafe { crate::os::getauxval(AT_HWCAP) } & HWCAP_CPUID == 0 {
-        return None;
-    }
-    let midr: u64;
-    // Sound: with HWCAP_CPUID the kernel answers this read at EL0.
-    unsafe { core::arch::asm!("mrs {}, midr_el1", out(reg) midr, options(nomem, nostack, preserves_flags)) };
-    Some(u8::try_from((midr >> 24) & 0xff).expect("masked to 8 bits"))
-}
-
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-const SHA3_YES: u16 = 1 << 10;
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-const SHA3_ASKED: u16 = 1 << 11;
-
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-#[cold]
-#[inline(never)]
-fn ask_sha3() -> bool {
-    let detected = sha3_detect_uncached();
-    crate::platform::set_high_bits(SHA3_ASKED | if detected { SHA3_YES } else { 0 });
-    detected
+    crate::platform::apple_cores_cached()
 }
 
 /// True when the CPU has the SHA-3 extension that provides `xar`. Every
 /// Apple M-series core and every Armv8.2+ core with `FEAT_SHA3` does. The
 /// pair kernels rotate with `xar`; the scalar and quad kernels need no
-/// extension. On bare-metal `aarch64-unknown-none`, falls back to the
-/// compile-time `target_feature = "sha3"` setting (safe default: `false`).
+/// extension. Populated eagerly during `initialize()` (zero post-init syscalls);
+/// on bare-metal/Windows/BSD targets uses compile-time `target_feature = "sha3"`.
 #[inline]
 pub fn sha3_detected() -> bool {
-    #[cfg(any(target_os = "none", target_os = "windows", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-    {
-        cfg!(target_feature = "sha3")
-    }
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-    {
-        let detected = crate::platform::high_bits();
-        if detected & SHA3_ASKED == 0 {
-            return ask_sha3();
-        }
-        detected & SHA3_YES != 0
-    }
-}
-
-#[cfg(target_vendor = "apple")]
-fn sha3_detect_uncached() -> bool {
-    use core::ffi::c_void;
-    let mut value: u32 = 0;
-    let mut size = core::mem::size_of::<u32>();
-    // Sound: `c"hw.optional.arm.FEAT_SHA3"` is NUL-terminated, `value` and
-    // `size` are live writable stack storage for a 4-byte sysctl query, and
-    // `newp` is null with length 0.
-    let rc =
-        unsafe { crate::os::sysctlbyname(c"hw.optional.arm.FEAT_SHA3".as_ptr(), (&raw mut value).cast::<c_void>(), &raw mut size, core::ptr::null_mut(), 0) };
-    rc == 0 && value != 0
-}
-
-#[cfg(target_os = "linux")]
-fn sha3_detect_uncached() -> bool {
-    use core::ffi::c_ulong;
-    // AT_HWCAP from <elf.h> and HWCAP_SHA3 from <asm/hwcap.h>.
-    const AT_HWCAP: c_ulong = 16;
-    const HWCAP_SHA3: c_ulong = 1 << 17;
-    // Sound: `getauxval` reads the immutable auxiliary vector without dereferencing caller pointers.
-    let hwcap = unsafe { crate::os::getauxval(AT_HWCAP) };
-    (hwcap & HWCAP_SHA3) != 0
+    crate::platform::sha3_cached()
 }
 
 /// Compress `count` whole 64-byte blocks of one chunk into `cv`, all with
@@ -1483,6 +1384,7 @@ mod test {
     /// the plain and keyed modes: each lane's output is hash()'s digest.
     #[test]
     fn test_hash_last_lanes_against_hash() {
+        crate::initialize();
         if !sha3_detected() {
             return;
         }
@@ -1547,6 +1449,7 @@ mod test {
     /// family, so its other tests run that one's plans and no other's.
     #[test]
     fn test_every_family_against_the_scalar_kernel() {
+        crate::initialize();
         let families: &[(&str, &Family)] =
             if sha3_detected() { &[("Apple's", &WITH_SHA3), ("other", &OTHER), ("plain", &PLAIN)] } else { &[("plain", &PLAIN)] };
         let key: CVWords = core::array::from_fn(|i| 0x9e37_79b9u32.wrapping_mul(i as u32 + 3));
@@ -1633,6 +1536,7 @@ mod test {
     #[test]
     #[cfg(target_os = "linux")]
     fn test_the_family_is_the_cpus_as_cpuinfo_has_it() {
+        crate::initialize();
         let info = std::fs::read_to_string("/proc/cpuinfo").expect("/proc/cpuinfo");
         let field =
             |name: &str| -> std::vec::Vec<&str> { info.lines().filter(|l| l.starts_with(name)).filter_map(|l| l.split(':').nth(1)).map(str::trim).collect() };
@@ -1644,16 +1548,17 @@ mod test {
         let has = |feature: &str| features.iter().all(|f| f.split_whitespace().any(|w| w == feature));
         let all_apple = implementers.iter().all(|i| i.eq_ignore_ascii_case("0x61"));
         let no_apple = implementers.iter().all(|i| !i.eq_ignore_ascii_case("0x61"));
+        let midr = crate::platform::midr_implementer_for_test();
         if has("cpuid") {
-            let got = midr_implementer().map(|byte| std::format!("{byte:#04x}")).expect("cpuid feature exposes MIDR_EL1");
+            let got = midr.map(|byte| std::format!("{byte:#04x}")).expect("cpuid feature exposes MIDR_EL1");
             assert!(implementers.iter().any(|i| i.eq_ignore_ascii_case(&got)), "the register's byte {got} is in {implementers:?}");
             if all_apple || no_apple {
-                assert_eq!(midr_implementer() == Some(0x61), all_apple, "implementers {implementers:?}");
+                assert_eq!(midr == Some(0x61), all_apple, "implementers {implementers:?}");
                 assert_eq!(apple_cores(), all_apple, "the answer, asked");
                 assert_eq!(apple_cores(), all_apple, "the answer kept");
             }
         } else {
-            assert_eq!((midr_implementer(), apple_cores()), (None, false), "no register to read: not Apple's");
+            assert_eq!((midr, apple_cores()), (None, false), "no register to read: not Apple's");
         }
         assert_eq!(sha3_detected(), has("sha3"));
         let want: &Family = if !has("sha3") {
@@ -1676,12 +1581,14 @@ mod test {
     #[test]
     #[cfg(target_vendor = "apple")]
     fn test_a_mac_runs_apples_plans() {
+        crate::initialize();
         assert!(apple_cores());
         assert!(core::ptr::eq(family(), &WITH_SHA3));
     }
 
     #[test]
     fn test_kernel_code_ranges() {
+        crate::initialize();
         // Every registered kernel across all three families (`WITH_SHA3`, `OTHER`,
         // `PLAIN`) and `PARTIAL_KERNELS` has a valid non-empty `.text` span.
         for fam in [&WITH_SHA3, &OTHER, &PLAIN] {
@@ -1804,6 +1711,7 @@ mod test {
     /// with 32-bit counter carry), verified against `ChunkState`.
     #[test]
     fn test_hash_chunks_with_partial_pair_and_q2_q9() {
+        crate::initialize();
         if !sha3_detected() {
             return;
         }
@@ -1926,6 +1834,7 @@ mod test {
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn test_hash_chunks_with_partial_guard_pages() {
+        crate::initialize();
         use crate::test::guard::Guarded;
         if !sha3_detected() {
             return;
@@ -1991,6 +1900,7 @@ mod test {
 
     #[test]
     fn prefetch_helpers_clamp_out_of_range_counts_without_panicking() {
+        crate::initialize();
         let mut count = 0usize;
         prefetch_tree_code_for(&PLAIN, GROUP + 5, 100, 99, |_| count += 1);
         assert!(count > 0);
