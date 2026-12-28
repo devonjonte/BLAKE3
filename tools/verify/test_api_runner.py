@@ -518,6 +518,27 @@ class ApiRunnerTests(unittest.TestCase):
             self.assertEqual(clean["CARGO_HOME"], str(cargo_home.resolve()))
             self.assertTrue(clean["PATH"].startswith(f"{aeneas.resolve()}:"))
 
+    def test_all_control_patterns_match_uniquely(self):
+        """Every planted-fault control snippet across tools/verify/api/*controls.py
+        must match its target source file exactly once so refactors cannot silently
+        break weekly --controls CI (caught live on tree_controls.py)."""
+        total = 0
+        for driver in sorted(API.glob("*controls.py")):
+            mod = import_module(driver.stem)
+            for case in mod.CASES:
+                name, rel, old = case[0], case[1], case[2]
+                # `controls.py` names files relative to `src/`; every other `*controls.py` uses repo-relative paths.
+                target = (REPO / "src" / rel) if driver.name == "controls.py" else (REPO / rel)
+                self.assertTrue(target.is_file(), f"{driver.name}:{name} missing target {target}")
+                count = target.read_text(encoding="utf-8").count(old)
+                self.assertEqual(
+                    count,
+                    1,
+                    f"{driver.name}:{name} expected 1 match in {target.relative_to(REPO)}, got {count}",
+                )
+                total += 1
+        self.assertGreater(total, 150)
+
 
 if __name__ == "__main__":
     unittest.main()

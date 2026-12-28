@@ -57,7 +57,13 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'tree_hasher_new_sets_on_this_core',
         'src/throughput.rs',
+        '    /// a process (a hash before initialization panics).\n'
+        '    #[inline]\n'
+        '    pub fn new(mode: Mode) -> Self {\n'
         '        Self { domain: crate::Domain::from_mode(mode), on_this_core: false }',
+        '    /// a process (a hash before initialization panics).\n'
+        '    #[inline]\n'
+        '    pub fn new(mode: Mode) -> Self {\n'
         '        Self { domain: crate::Domain::from_mode(mode), on_this_core: true }',
         'RootAndApi',
         'dev',
@@ -65,7 +71,13 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'tree_hasher_platform_inverted',
         'src/throughput.rs',
+        "    /// `on_this_core` is set, otherwise the detected platform's.\n"
+        '    #[inline]\n'
+        '    fn platform(&self) -> crate::platform::Platform {\n'
         '        if self.on_this_core { crate::platform::Platform::own_core() } else { crate::platform::Platform::detect() }',
+        "    /// `on_this_core` is set, otherwise the detected platform's.\n"
+        '    #[inline]\n'
+        '    fn platform(&self) -> crate::platform::Platform {\n'
         '        if self.on_this_core { crate::platform::Platform::detect() } else { crate::platform::Platform::own_core() }',
         'RootAndApi',
         'dev',
