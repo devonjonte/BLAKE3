@@ -227,7 +227,7 @@ fn avx2_packed_kernel(len: usize) -> PackedFn {
 #[inline(never)]
 fn packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
     kernel: PackedTweakFn,
-    input: &[u8],
+    inputs: &[[u8; N]],
     counters: &[u64],
     key: &CVWords,
     root_flags: u32,
@@ -239,12 +239,11 @@ fn packed_tweak_tail<const N: usize, const OUT: usize, const W: usize>(
     let rem = outputs.len();
     assert!(rem > 0 && rem < W, "packed tweak tail count must be in 1..{W}");
     assert_eq!(counters.len(), rem, "packed tweak tail counters size mismatch");
-    let (chunks, tail) = input.as_chunks::<N>();
-    assert!(tail.is_empty() && chunks.len() == rem, "packed tweak tail input size mismatch");
+    assert_eq!(inputs.len(), rem, "packed tweak tail input size mismatch");
     use core::mem::MaybeUninit;
     let mut pad_in = [MaybeUninit::<[u8; N]>::uninit(); W];
     let mut pad_ctrs = [MaybeUninit::<u64>::uninit(); W];
-    pad_in[..rem].write_copy_of_slice(chunks);
+    pad_in[..rem].write_copy_of_slice(inputs);
     pad_in[rem..].fill(MaybeUninit::new([0; N]));
     pad_ctrs[..rem].write_copy_of_slice(counters);
     pad_ctrs[rem..].fill(MaybeUninit::new(0));
@@ -627,40 +626,39 @@ fn cv_prefix<const OUT: usize>(cv: &CVWords) -> [u8; OUT] {
 }
 
 /// Hash full SIMD groups (and padded or overlapping remainders on x86-64
-/// AVX-512/AVX2, AArch64 SME2/NEON, and Cortex-M55 Helium MVE) of `len`-byte
-/// packed messages (`len` in `{16, 32, 64}`) with per-lane 64-bit
-/// `counters`, returning the number of messages hashed.
+/// AVX-512/AVX2, AArch64 SME2/NEON, and Cortex-M55 Helium MVE) of `N`-byte
+/// packed messages (`N` in `{16, 32, 64}`) with per-lane 64-bit `counters`,
+/// returning the number of messages hashed.
 #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(unused_variables, unused_mut))]
-pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
-    input: &[u8],
-    len: usize,
+pub(crate) fn hash_packed_tweak_groups<const N: usize, const OUT: usize>(
+    inputs: &[[u8; N]],
     counters: &[u64],
     key: &CVWords,
     flags: u8,
     outputs: &mut [[u8; OUT]],
     platform: Platform,
 ) -> usize {
+    const { assert!(N == 16 || N == 32 || N == 64, "packed tweak messages are 16, 32, or 64 bytes") };
     const { assert!(OUT == 16 || OUT == 32, "packed outputs are 16 or 32 bytes") };
-    assert!(matches!(len, 16 | 32 | 64), "packed tweak messages are 16, 32, or 64 bytes, not {len}");
+    assert_eq!(inputs.len(), outputs.len(), "inputs length must match outputs length");
     assert_eq!(counters.len(), outputs.len(), "counters length must match outputs length");
-    assert_eq!(input.len(), len.checked_mul(outputs.len()).expect("packed input size overflow"), "packed input length must equal len * outputs.len()");
     let out_bit = if OUT == 16 { PACKED_TRUNC16_BIT } else { 0 };
     let root_flags = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | out_bit;
 
     #[cfg(target_arch = "aarch64")]
     {
         if !matches!(platform, Platform::SME2) || outputs.len() < 16 {
-            return hash_packed_tweak_neon::<OUT>(input, len, counters, key, root_flags, outputs);
+            return hash_packed_tweak_neon::<N, OUT>(inputs, counters, key, root_flags, outputs);
         }
         let mut done = 0usize;
-        if matches!(platform, Platform::SME2) && len == 64 {
+        if matches!(platform, Platform::SME2) && N == 64 {
             let g19 = outputs.len() / 19;
             if g19 >= 4 {
                 // Sound: `Platform::SME2` verified SME2; slices cover `19 * g19` lanes.
                 // Kernel verifies SVL == 16 and TPIDR2_EL0 before entering streaming mode.
                 let svl = unsafe {
                     ffi_sme2::blake3_servil_sme2_packed_tweak64_h19(
-                        input.as_ptr(),
+                        inputs.as_ptr().cast(),
                         key.as_ptr(),
                         root_flags,
                         outputs.as_mut_ptr().cast(),
@@ -678,7 +676,7 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
                         // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
                         let svl = unsafe {
                             ffi_sme2::blake3_servil_sme2_packed_tweak64(
-                                input[start * 64..].as_ptr(),
+                                inputs[start..].as_ptr().cast(),
                                 key.as_ptr(),
                                 root_flags,
                                 outputs[start..].as_mut_ptr().cast(),
@@ -697,27 +695,27 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
                 }
             }
         }
-        let rem_in = &input[done * len..];
+        let rem_in = &inputs[done..];
         let rem_ctrs = &counters[done..];
         let rem_out = &mut outputs[done..];
-        let sme2_overlap_min = if OUT == 16 || (len != 64 && rem_out.len() >= 44) { NEON_TWEAK_PAD_MIN } else { SME2_SEQ_OVERLAP_MIN };
+        let sme2_overlap_min = if OUT == 16 || (N != 64 && rem_out.len() >= 44) { NEON_TWEAK_PAD_MIN } else { SME2_SEQ_OVERLAP_MIN };
         done + run_packed_aarch64(
             rem_out,
             platform,
             NEON_TWEAK_PAD_MIN,
             sme2_overlap_min,
             |outputs, start, groups| {
-                let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64, *const u64) -> u64 = match len {
+                let kernel: unsafe extern "C" fn(*const u8, *const u32, u32, *mut u8, u64, *const u64) -> u64 = match N {
                     16 => ffi_sme2::blake3_servil_sme2_packed_tweak16,
                     32 => ffi_sme2::blake3_servil_sme2_packed_tweak32,
                     64 => ffi_sme2::blake3_servil_sme2_packed_tweak64,
-                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
+                    _ => unreachable!("const-checked N in {{16, 32, 64}}"),
                 };
                 // Sound: `Platform::SME2` verified SME2; slices cover `16 * groups` lanes from `start`.
                 // The kernel verifies SVL == 16 via `rdsvl` before touching ZA/streaming state.
                 let svl = unsafe {
                     kernel(
-                        rem_in[start * len..].as_ptr(),
+                        rem_in[start..].as_ptr().cast(),
                         key.as_ptr(),
                         root_flags,
                         outputs[start..].as_mut_ptr().cast(),
@@ -733,12 +731,12 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
                 }
             },
             |outputs, start, groups| {
-                let kernel = neon_packed_tweak_kernel(len);
+                let kernel = neon_packed_tweak_kernel(N);
                 crate::ran_kernel(kernel as *const ());
                 // Sound: AArch64 NEON is mandatory on `Platform::NEON`/`SME2`; slices cover `11 * groups` lanes from `start`.
                 unsafe {
                     kernel(
-                        rem_in[start * len..].as_ptr(),
+                        rem_in[start..].as_ptr().cast(),
                         groups as u64,
                         key.as_ptr(),
                         root_flags,
@@ -748,13 +746,8 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
                 }
             },
             |outputs| {
-                let kernel = neon_packed_tweak_kernel(len);
-                match len {
-                    16 => packed_tweak_tail::<16, OUT, 11>(kernel, rem_in, rem_ctrs, key, root_flags, outputs),
-                    32 => packed_tweak_tail::<32, OUT, 11>(kernel, rem_in, rem_ctrs, key, root_flags, outputs),
-                    64 => packed_tweak_tail::<64, OUT, 11>(kernel, rem_in, rem_ctrs, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
-                }
+                let kernel = neon_packed_tweak_kernel(N);
+                packed_tweak_tail::<N, OUT, 11>(kernel, rem_in, rem_ctrs, key, root_flags, outputs);
             },
         )
     }
@@ -765,12 +758,12 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
 
         #[cfg(target_arch = "x86_64")]
         {
-            done += hash_packed_tweak_groups_x86::<OUT>(input, len, counters, key, root_flags, outputs, platform, crate::platform::wide_avx512());
+            done += hash_packed_tweak_groups_x86::<N, OUT>(inputs, counters, key, root_flags, outputs, platform, crate::platform::wide_avx512());
         }
 
         #[cfg(all(target_arch = "arm", blake3_cortex_m_mve))]
         if OUT <= 32 {
-            done += crate::cortex_m::hash_packed_tweak_mve::<OUT>(input, len, counters, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs);
+            done += crate::cortex_m::hash_packed_tweak_mve::<OUT>(inputs.as_flattened(), N, counters, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs);
         }
 
         done
@@ -779,16 +772,22 @@ pub(crate) fn hash_packed_tweak_groups<const OUT: usize>(
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
-fn hash_packed_tweak_neon<const OUT: usize>(input: &[u8], len: usize, counters: &[u64], key: &CVWords, root_flags: u32, outputs: &mut [[u8; OUT]]) -> usize {
+fn hash_packed_tweak_neon<const N: usize, const OUT: usize>(
+    inputs: &[[u8; N]],
+    counters: &[u64],
+    key: &CVWords,
+    root_flags: u32,
+    outputs: &mut [[u8; OUT]],
+) -> usize {
     let total = outputs.len();
     let mut done = 0usize;
     let g11 = total / 11;
     if g11 > 0 {
-        let k11 = neon_packed_tweak_kernel(len);
+        let k11 = neon_packed_tweak_kernel(N);
         crate::ran_kernel(k11 as *const ());
-        // Sound: AArch64 NEON is mandatory; `input`, `counters`, and `outputs` cover `11 * g11` lanes.
+        // Sound: AArch64 NEON is mandatory; `inputs`, `counters`, and `outputs` cover `11 * g11` lanes.
         unsafe {
-            k11(input.as_ptr(), g11 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), counters.as_ptr());
+            k11(inputs.as_ptr().cast(), g11 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), counters.as_ptr());
         }
         done = g11 * 11;
     }
@@ -796,54 +795,44 @@ fn hash_packed_tweak_neon<const OUT: usize>(input: &[u8], len: usize, counters: 
     match rem {
         0..=2 => done,
         3 => {
-            let k4 = neon_x4_packed_tweak_kernel(len);
+            let k4 = neon_x4_packed_tweak_kernel(N);
             if done > 0 {
                 let start = total - 4;
                 crate::ran_kernel(k4 as *const ());
                 // Sound: AArch64 NEON is mandatory; `done >= 11` guarantees `total >= 14 >= 4`,
                 // so slices cover 4 contiguous lanes from `start`; overlapping lane writes identical bytes.
                 unsafe {
-                    k4(input[start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), counters[start..].as_ptr());
+                    k4(inputs[start..].as_ptr().cast(), 1, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), counters[start..].as_ptr());
                 }
             } else {
-                match len {
-                    16 => packed_tweak_tail::<16, OUT, 4>(k4, input, counters, key, root_flags, outputs),
-                    32 => packed_tweak_tail::<32, OUT, 4>(k4, input, counters, key, root_flags, outputs),
-                    64 => packed_tweak_tail::<64, OUT, 4>(k4, input, counters, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
-                }
+                packed_tweak_tail::<N, OUT, 4>(k4, inputs, counters, key, root_flags, outputs);
             }
             total
         }
         4 | 5 => {
-            let k4 = neon_x4_packed_tweak_kernel(len);
+            let k4 = neon_x4_packed_tweak_kernel(N);
             crate::ran_kernel(k4 as *const ());
-            // Sound: AArch64 NEON is mandatory; `rem >= 4` guarantees `input`, `counters`, and
+            // Sound: AArch64 NEON is mandatory; `rem >= 4` guarantees `inputs`, `counters`, and
             // `outputs` cover 4 contiguous lanes starting at `done`.
             unsafe {
-                k4(input[done * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast(), counters[done..].as_ptr());
+                k4(inputs[done..].as_ptr().cast(), 1, key.as_ptr(), root_flags, outputs[done..].as_mut_ptr().cast(), counters[done..].as_ptr());
             }
             // At `rem == 5`, leave the 5th lane for scalar `compress_one_at` (overlaps on
             // out-of-order integer units beside NEON `x4`, beating `p11` padding by -20..-22%).
             done + 4
         }
         _ => {
-            let k11 = neon_packed_tweak_kernel(len);
+            let k11 = neon_packed_tweak_kernel(N);
             if done > 0 {
                 let start = total - 11;
                 crate::ran_kernel(k11 as *const ());
                 // Sound: AArch64 NEON is mandatory; `done >= 11` guarantees `total >= 11`,
                 // so slices cover 11 contiguous lanes from `start`; overlapping lanes write identical bytes.
                 unsafe {
-                    k11(input[start * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), counters[start..].as_ptr());
+                    k11(inputs[start..].as_ptr().cast(), 1, key.as_ptr(), root_flags, outputs[start..].as_mut_ptr().cast(), counters[start..].as_ptr());
                 }
             } else {
-                match len {
-                    16 => packed_tweak_tail::<16, OUT, 11>(k11, input, counters, key, root_flags, outputs),
-                    32 => packed_tweak_tail::<32, OUT, 11>(k11, input, counters, key, root_flags, outputs),
-                    64 => packed_tweak_tail::<64, OUT, 11>(k11, input, counters, key, root_flags, outputs),
-                    _ => unreachable!("asserted len in {{16, 32, 64}}"),
-                }
+                packed_tweak_tail::<N, OUT, 11>(k11, inputs, counters, key, root_flags, outputs);
             }
             total
         }
@@ -996,29 +985,9 @@ pub(crate) fn entries_neon() -> [(&'static str, *const ()); 3] {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn dispatch_tweak_tail<const OUT: usize, const W: usize>(
-    kernel: PackedTweakFn,
-    len: usize,
-    input: &[u8],
-    counters: &[u64],
-    key: &CVWords,
-    root_flags: u32,
-    outputs: &mut [[u8; OUT]],
-) {
-    match len {
-        16 => packed_tweak_tail::<16, OUT, W>(kernel, input, counters, key, root_flags, outputs),
-        32 => packed_tweak_tail::<32, OUT, W>(kernel, input, counters, key, root_flags, outputs),
-        64 => packed_tweak_tail::<64, OUT, W>(kernel, input, counters, key, root_flags, outputs),
-        _ => unreachable!("asserted len in {{16, 32, 64}}"),
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
 #[inline]
-fn hash_packed_tweak_groups_x86<const OUT: usize>(
-    input: &[u8],
-    len: usize,
+fn hash_packed_tweak_groups_x86<const N: usize, const OUT: usize>(
+    inputs: &[[u8; N]],
     counters: &[u64],
     key: &CVWords,
     root_flags: u32,
@@ -1030,44 +999,45 @@ fn hash_packed_tweak_groups_x86<const OUT: usize>(
     if matches!(platform, Platform::AVX2) {
         let g9 = avx2_p9_groups(outputs.len());
         if g9 > 0 {
-            let kernel = avx2_packed_tweak_p9_kernel(len);
+            let kernel = avx2_packed_tweak_p9_kernel(N);
             crate::ran_kernel(kernel as *const ());
             // Sound: `Platform::AVX2` verified AVX2; slices cover `9 * g9` lanes.
             unsafe {
-                kernel(input.as_ptr(), g9 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), counters.as_ptr());
+                kernel(inputs.as_ptr().cast(), g9 as u64, key.as_ptr(), root_flags, outputs.as_mut_ptr().cast(), counters.as_ptr());
             }
             pre_done = g9 * 9;
             let rem = outputs.len() - pre_done;
             if rem == 0 {
                 return pre_done;
             }
-            // When `p9` leaves `2..=7` lanes (e.g. `n = 11` for Option 3 FORS),
-            // finish in place with one overlapping 8-lane AVX2 call over the final
-            // 8 slots (`total >= 9 >= 8`) rather than stranding `rem < 3` lanes
-            // in scalar fallback.
+            // When `p9` leaves `2..=7` lanes, finish in place with one
+            // overlapping 8-lane AVX2 call over the final 8 slots (`total >= 9`)
+            // rather than stranding `rem < 3` lanes in scalar fallback.
             if rem >= X86_PACKED_OVERLAP_MIN && rem < 8 {
                 let tail = outputs.len() - 8;
-                let k8 = avx2_packed_tweak_kernel(len);
+                let k8 = avx2_packed_tweak_kernel(N);
                 crate::ran_kernel(k8 as *const ());
                 // Sound: `Platform::AVX2` verified AVX2; `pre_done >= 9` guarantees
                 // `outputs.len() >= 9 >= 8`; overlapping lanes write identical bytes.
                 unsafe {
-                    k8(input[tail * len..].as_ptr(), 1, key.as_ptr(), root_flags, outputs[tail..].as_mut_ptr().cast(), counters[tail..].as_ptr());
+                    k8(inputs[tail..].as_ptr().cast(), 1, key.as_ptr(), root_flags, outputs[tail..].as_mut_ptr().cast(), counters[tail..].as_ptr());
                 }
                 return outputs.len();
             }
         }
     }
-    let input = &input[pre_done * len..];
+    let inputs = &inputs[pre_done..];
     let counters = &counters[pre_done..];
     let outputs = &mut outputs[pre_done..];
-    let k32 = avx512_packed_tweak_x32_kernel(len);
-    let k16 = avx512_packed_tweak_kernel(len);
-    let k8 = avx2_packed_tweak_kernel(len);
+    let k32 = avx512_packed_tweak_x32_kernel(N);
+    let k16 = avx512_packed_tweak_kernel(N);
+    let k8 = avx2_packed_tweak_kernel(N);
     let call_tweak = |kernel: PackedTweakFn, out: &mut [[u8; OUT]], start: usize, groups: usize| {
         crate::ran_kernel(kernel as *const ());
         // Sound: caller verified CPU ISA (`AVX512`/`AVX2`); slices cover `W * groups` lanes from `start`.
-        unsafe { kernel(input[start * len..].as_ptr(), groups as u64, key.as_ptr(), root_flags, out[start..].as_mut_ptr().cast(), counters[start..].as_ptr()) };
+        unsafe {
+            kernel(inputs[start..].as_ptr().cast(), groups as u64, key.as_ptr(), root_flags, out[start..].as_mut_ptr().cast(), counters[start..].as_ptr())
+        };
     };
     pre_done
         + run_packed_x86(
@@ -1076,11 +1046,11 @@ fn hash_packed_tweak_groups_x86<const OUT: usize>(
             wide,
             true,
             |o, s, g| call_tweak(k32, o, s, g),
-            Some(|o: &mut [[u8; OUT]]| dispatch_tweak_tail::<OUT, 32>(k32, len, input, counters, key, root_flags, o)),
+            Some(|o: &mut [[u8; OUT]]| packed_tweak_tail::<N, OUT, 32>(k32, inputs, counters, key, root_flags, o)),
             |o, s, g| call_tweak(k16, o, s, g),
-            |o| dispatch_tweak_tail::<OUT, 16>(k16, len, input, counters, key, root_flags, o),
+            |o| packed_tweak_tail::<N, OUT, 16>(k16, inputs, counters, key, root_flags, o),
             |o, s, g| call_tweak(k8, o, s, g),
-            |o| dispatch_tweak_tail::<OUT, 8>(k8, len, input, counters, key, root_flags, o),
+            |o| packed_tweak_tail::<N, OUT, 8>(k8, inputs, counters, key, root_flags, o),
         )
 }
 
@@ -1102,7 +1072,7 @@ pub(crate) fn compress_many_at_on<const N: usize, const OUT: usize>(
     if outputs.is_empty() {
         return;
     }
-    let done = hash_packed_tweak_groups::<OUT>(inputs.as_flattened(), N, counters, key, flags, outputs, platform);
+    let done = hash_packed_tweak_groups::<N, OUT>(inputs, counters, key, flags, outputs, platform);
     for i in done..outputs.len() {
         outputs[i] = compress_one_at::<OUT>(&inputs[i], counters[i], key, flags, platform);
     }
@@ -1718,10 +1688,10 @@ pub(crate) mod tests {
                 };
             }
             let mut first = std::vec![[0u8; 16]; count];
-            th.compress_many_at_trunc16(&inputs, &counters, &mut first);
+            th.compress_many_at(&inputs, &counters, &mut first);
             let mut second = std::vec![[0u8; 16]; count];
-            th_core.compress_many_at_trunc16(&inputs, &counters, &mut second);
-            assert_eq!(second, first, "compress_many_at_trunc16<{N}> count={count} on_this_core mismatch");
+            th_core.compress_many_at(&inputs, &counters, &mut second);
+            assert_eq!(second, first, "compress_many_at<{N}, 16> count={count} on_this_core mismatch");
             for i in 0..count {
                 golden.add(&first[i]);
                 if counters[i] < (1u64 << 58) {
@@ -1923,8 +1893,14 @@ pub(crate) mod tests {
                 let ctrs: std::vec::Vec<u64> = (0..count).map(|i| 0x0002_0000_0000_0300u64 + (i as u64) * 5).collect();
                 let mut out16 = std::vec![[0u8; 16]; count];
 
+                let run_tweak = |len: usize, input: &[u8], ctrs: &[u64], out16: &mut [[u8; 16]]| match len {
+                    16 => hash_packed_tweak_groups::<16, 16>(input.as_chunks::<16>().0, ctrs, &key, flags, out16, sme2),
+                    32 => hash_packed_tweak_groups::<32, 16>(input.as_chunks::<32>().0, ctrs, &key, flags, out16, sme2),
+                    64 => hash_packed_tweak_groups::<64, 16>(input.as_chunks::<64>().0, ctrs, &key, flags, out16, sme2),
+                    _ => unreachable!(),
+                };
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                let done16 = hash_packed_tweak_groups::<16>(&input, len, &ctrs, &key, flags, &mut out16, sme2);
+                let done16 = run_tweak(len, &input, &ctrs, &mut out16);
                 let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert_eq!(done16, count, "SME2 overlap tweak16 len={len} count={count}");
                 assert!(ran16.contains(&sme2_tweak[idx]), "expected SME2 tweak len={len} count={count}");
@@ -1941,8 +1917,14 @@ pub(crate) mod tests {
                 let ctrs: std::vec::Vec<u64> = (0..count).map(|i| 0x0002_0000_0000_0300u64 + (i as u64) * 5).collect();
                 let mut out32 = std::vec![[0u8; OUT_LEN]; count];
 
+                let run_tweak32 = |len: usize, input: &[u8], ctrs: &[u64], out32: &mut [[u8; OUT_LEN]]| match len {
+                    16 => hash_packed_tweak_groups::<16, OUT_LEN>(input.as_chunks::<16>().0, ctrs, &key, flags, out32, sme2),
+                    32 => hash_packed_tweak_groups::<32, OUT_LEN>(input.as_chunks::<32>().0, ctrs, &key, flags, out32, sme2),
+                    64 => hash_packed_tweak_groups::<64, OUT_LEN>(input.as_chunks::<64>().0, ctrs, &key, flags, out32, sme2),
+                    _ => unreachable!(),
+                };
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                let done32 = hash_packed_tweak_groups::<OUT_LEN>(&input, len, &ctrs, &key, flags, &mut out32, sme2);
+                let done32 = run_tweak32(len, &input, &ctrs, &mut out32);
                 let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert_eq!(done32, count, "SME2 overlap tweak32 len={len} count={count}");
                 assert!(ran32.contains(&sme2_tweak[idx]), "expected SME2 tweak32 len={len} count={count}");
@@ -1968,7 +1950,7 @@ pub(crate) mod tests {
                 assert!(pfx.is_empty() && sfx.is_empty() && ctrs_guarded.len() == count, "guarded counter buffer alignment");
                 let mut out = Guarded::new(count * 16, at_end);
                 let out_slice = out.bytes().as_chunks_mut::<16>().0;
-                let done = hash_packed_tweak_groups::<16>(input.bytes(), 64, ctrs_guarded, &key, flags, out_slice, sme2);
+                let done = hash_packed_tweak_groups::<64, 16>(input.bytes().as_chunks::<64>().0, ctrs_guarded, &key, flags, out_slice, sme2);
                 assert_eq!(done, count);
                 for i in 0..count {
                     golden.add(&out_slice[i]);
@@ -2083,7 +2065,12 @@ pub(crate) mod tests {
                 for plat in plats {
                     let mut out16 = std::vec![[0u8; 16]; count];
                     crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                    let done16 = hash_packed_tweak_groups::<16>(&input, len, &ctrs, &key, flags, &mut out16, plat);
+                    let done16 = match len {
+                        16 => hash_packed_tweak_groups::<16, 16>(input.as_chunks::<16>().0, &ctrs, &key, flags, &mut out16, plat),
+                        32 => hash_packed_tweak_groups::<32, 16>(input.as_chunks::<32>().0, &ctrs, &key, flags, &mut out16, plat),
+                        64 => hash_packed_tweak_groups::<64, 16>(input.as_chunks::<64>().0, &ctrs, &key, flags, &mut out16, plat),
+                        _ => unreachable!(),
+                    };
                     let ran16 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                     assert_eq!(done16, want_done, "x4 t16 len={len} count={count} plat={plat:?}");
                     assert_eq!(ran16.contains(&x4_entries[idx]), want_x4, "x4 t16 ran len={len} count={count}");
@@ -2099,7 +2086,12 @@ pub(crate) mod tests {
 
                     let mut out32 = std::vec![[0u8; OUT_LEN]; count];
                     crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                    let done32 = hash_packed_tweak_groups::<OUT_LEN>(&input, len, &ctrs, &key, flags, &mut out32, plat);
+                    let done32 = match len {
+                        16 => hash_packed_tweak_groups::<16, OUT_LEN>(input.as_chunks::<16>().0, &ctrs, &key, flags, &mut out32, plat),
+                        32 => hash_packed_tweak_groups::<32, OUT_LEN>(input.as_chunks::<32>().0, &ctrs, &key, flags, &mut out32, plat),
+                        64 => hash_packed_tweak_groups::<64, OUT_LEN>(input.as_chunks::<64>().0, &ctrs, &key, flags, &mut out32, plat),
+                        _ => unreachable!(),
+                    };
                     let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                     assert_eq!(done32, want_done, "x4 f32 len={len} count={count} plat={plat:?}");
                     assert_eq!(ran32.contains(&x4_entries[idx]), want_x4, "x4 f32 ran len={len} count={count}");
@@ -2122,13 +2114,23 @@ pub(crate) mod tests {
                     let ctrs: std::vec::Vec<u64> = (0..count).map(|i| 7000u64 + i as u64).collect();
                     let mut out16 = Guarded::new(count * 16, at_end);
                     let out16_s = out16.bytes().as_chunks_mut::<16>().0;
-                    let done16 = hash_packed_tweak_groups::<16>(input.bytes(), len, &ctrs, &key, flags, out16_s, Platform::NEON);
+                    let done16 = match len {
+                        16 => hash_packed_tweak_groups::<16, 16>(input.bytes().as_chunks::<16>().0, &ctrs, &key, flags, out16_s, Platform::NEON),
+                        32 => hash_packed_tweak_groups::<32, 16>(input.bytes().as_chunks::<32>().0, &ctrs, &key, flags, out16_s, Platform::NEON),
+                        64 => hash_packed_tweak_groups::<64, 16>(input.bytes().as_chunks::<64>().0, &ctrs, &key, flags, out16_s, Platform::NEON),
+                        _ => unreachable!(),
+                    };
                     for i in 0..done16 {
                         golden.add(&out16_s[i]);
                     }
                     let mut out32 = Guarded::new(count * OUT_LEN, at_end);
                     let out32_s = out32.bytes().as_chunks_mut::<OUT_LEN>().0;
-                    let done32 = hash_packed_tweak_groups::<OUT_LEN>(input.bytes(), len, &ctrs, &key, flags, out32_s, Platform::NEON);
+                    let done32 = match len {
+                        16 => hash_packed_tweak_groups::<16, OUT_LEN>(input.bytes().as_chunks::<16>().0, &ctrs, &key, flags, out32_s, Platform::NEON),
+                        32 => hash_packed_tweak_groups::<32, OUT_LEN>(input.bytes().as_chunks::<32>().0, &ctrs, &key, flags, out32_s, Platform::NEON),
+                        64 => hash_packed_tweak_groups::<64, OUT_LEN>(input.bytes().as_chunks::<64>().0, &ctrs, &key, flags, out32_s, Platform::NEON),
+                        _ => unreachable!(),
+                    };
                     for i in 0..done32 {
                         golden.add(&out32_s[i]);
                     }

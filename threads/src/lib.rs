@@ -81,7 +81,7 @@
 //! | Your data | Call |
 //! |---|---|
 //! | One message in memory (now and then) | [`convenience::hash`], or for large inputs across cores [`throughput::hash_multithreaded`] |
-//! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] (on aligned [`Block`](throughput::Block)s), or on one thread [`throughput::TreeHasher`] (`.hash(..)`) directly on caller-owned `&[u8]` slices without copying into aligned blocks (use [`throughput::update_multithreaded`] for large unaligned slices across cores) |
+//! | One message in memory, repeated call after call | [`throughput::hash_multithreaded`] across cores (on any `&[u8]` slice), or on one thread [`throughput::TreeHasher`] (`.hash(..)`) or [`throughput::hash_blocks`] |
 //! | One message arriving in pieces | [`convenience::Hasher`], or for speed [`throughput::update_multithreaded`] |
 //! | Many messages of one length, in one buffer | [`throughput::hash_many_multithreaded`] over a [`throughput::Batch`] |
 //! | Many 16-, 32-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many_multithreaded`] over [`throughput::Packed`] / `&[[u8; N]]` (compact storage; avoids refill copies in chains; full groups loaded directly on AVX-512, AVX2 [16/32 B], NEON, and SME2; short tails and SSE4.1 expand on the stack) or an owned [`throughput::OwnedBatch::new`] (note [`Batch::from_blocks`](throughput::Batch::from_blocks) requires whole-block lengths) |
@@ -464,9 +464,9 @@ pub(crate) fn ran(kind: Ran) {
 ///
 /// ```
 /// blake3_servil::initialize_multithreaded(None);
-/// let message = vec![blake3_servil::throughput::Block::ZERO; (1 << 20) / 64];
-/// let hash = blake3_servil::throughput::hash_multithreaded(blake3_servil::Mode::Plain, blake3_servil::throughput::Blocks::from(&message[..]));
-/// assert_eq!(hash, blake3_servil::convenience::hash(&[0u8; 1 << 20]));
+/// let message = vec![0u8; 1 << 20];
+/// let hash = blake3_servil::throughput::hash_multithreaded(blake3_servil::Mode::Plain, &message);
+/// assert_eq!(hash, blake3_servil::convenience::hash(&message));
 /// ```
 pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
     static STARTED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -554,7 +554,7 @@ pub mod __private {
 
 /// The throughput API: the core's, the owning batch helpers, and the calls that use other cores.
 pub mod throughput {
-    pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, Part, Prepared};
+    pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, Part, PipelineBatch, Prepared};
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
     pub use blake3_servil_core::throughput::{
         Compressor, Cv, LastCv, TreeHasher, context_key, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
@@ -629,6 +629,7 @@ pub mod throughput {
     #[inline(always)]
     pub fn hash_many_multithreaded<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; OUT_LEN]]) {
         crate::lanes::require();
+        let batch = batch.as_part();
         // The short path first and inline, so a small batch costs what
         // hash_many costs (which checks its length against the digests);
         // everything the pool needs is behind the call after. The admission
@@ -636,7 +637,7 @@ pub mod throughput {
         // Packed<16>/Packed<32> enter the pool at 8,192 messages like Batch;
         // once admitted, hash_many_over_pool keeps its storage-based piece cut.
         if out.len() < 2 || out.len().saturating_mul(batch.slot().max(crate::BLOCK_LEN)) < crate::lanes::MIN_SPLIT_LEN {
-            return hash_many(mode, batch, out);
+            return hash_many(mode, &batch, out);
         }
         // Check the output count against the whole batch before taking
         // `batch.part(0..out.len())`, which would otherwise silently hash a
@@ -646,23 +647,23 @@ pub mod throughput {
         crate::lanes::hash_many_in(kind, key, ctx_key, context, batch.part(0..out.len()), out);
     }
 
-    /// [`hash_blocks`], eligible to use other CPU cores above the split threshold:
-    /// always the same [`Hash`](struct@Hash) as single-threaded `hash_blocks`. For a
-    /// message whose bytes are not in blocks (a mapped file, say),
-    /// [`update_multithreaded`] into a [`Hasher`] takes any slice, at the same
-    /// speed on the i7-12700K from 512 KiB to 1 GiB (about 1% slower at 1 MiB).
+    /// [`convenience::hash_with`](crate::convenience::hash_with), eligible to
+    /// use other CPU cores above the split threshold: always the same
+    /// [`Hash`](struct@Hash) as single-threaded hashing, accepting any `&[u8]`
+    /// slice directly without block alignment or padding.
     ///
     /// ```
     /// # blake3_servil::initialize_multithreaded(None);
-    /// use blake3_servil::{Mode, throughput::{self, Block, Blocks}};
-    /// let message = vec![Block::ZERO; 1 << 14];
-    /// let hash = throughput::hash_multithreaded(Mode::Plain, Blocks::from(&message[..]));
-    /// assert_eq!(hash, blake3_servil::convenience::hash(&[0u8; 1 << 20]));
+    /// use blake3_servil::{Mode, throughput};
+    /// let message = vec![0u8; 1 << 20];
+    /// let hash = throughput::hash_multithreaded(Mode::Plain, &message);
+    /// assert_eq!(hash, blake3_servil::convenience::hash(&message));
     /// ```
     ///
     /// **Speed**, on an Apple M4 Max (16 cores): below 512 KiB (an
     /// implementation heuristic, not a frozen contract) it hashes on the
-    /// calling thread, at [`hash_blocks`]'s speed; from 512 KiB it is eligible to
+    /// calling thread, at [`convenience::hash_with`](crate::convenience::hash_with)'s
+    /// speed; from 512 KiB it is eligible to
     /// use available worker threads too: about 14 GB/s at 1 MiB, 21 GB/s
     /// at 4 MiB, and 26 to 29 GB/s from 16 MiB, 2 to 5 times
     /// [`hash`](crate::convenience::hash). Idle workers park between calls
@@ -689,23 +690,24 @@ pub mod throughput {
     // Inlined, so a constant mode folds to its constants (as
     // convenience::hash is: no mode stored for the call to read).
     #[inline]
-    pub fn hash_multithreaded(mode: Mode, input: Blocks<'_>) -> Hash {
+    pub fn hash_multithreaded(mode: Mode, input: &[u8]) -> Hash {
         crate::lanes::require();
         // The short path first and inline, so a small input costs what
         // hash costs; everything the pool needs is behind the call after.
         if input.len() < crate::lanes::MIN_SPLIT_LEN {
-            // On AArch64, multi-chunk inputs below 32 KiB suffer 30-50% cold
-            // I-cache misses across the NEON hybrid / SME2 kernels on
-            // occasional calls (`OneMessage`); route them through
-            // `convenience::hash_with` to reuse its kernel-code prefetch.
+            // On AArch64, inputs below 32 KiB route through
+            // `convenience::hash_with`, using its compact rolled single-chunk
+            // path (avoiding cold L1I cache misses on `<= 1 KiB` `OneMessage` /
+            // `IdleOneMessage`) and kernel-code prefetch for `1..32 KiB`, while
+            // keeping `>= 32 KiB` and x86-64 short paths warm.
             #[cfg(target_arch = "aarch64")]
-            if (blake3_servil_core::CHUNK_LEN + 1..32 * 1024).contains(&input.len()) {
-                return blake3_servil_core::convenience::hash_with(mode, input.as_bytes());
+            if input.len() < 32 * 1024 {
+                return blake3_servil_core::convenience::hash_with(mode, input);
             }
-            return hash_blocks(mode, input);
+            return TreeHasher::new(mode).hash(input);
         }
         let (kind, key, ctx_key, context) = crate::lanes::parts(mode);
-        crate::lanes::hash_in(kind, key, ctx_key, context, input.as_bytes())
+        crate::lanes::hash_in(kind, key, ctx_key, context, input)
     }
 
     /// [`hash_each`], using other CPU cores for collections whose small items

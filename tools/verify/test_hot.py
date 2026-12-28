@@ -157,7 +157,7 @@ class HotPaths(unittest.TestCase):
             (src / name).write_bytes((API.parents[2] / 'src' / name).read_bytes())
         block.reviewed(src.parent, block.NATIVE)
         for file, snippet in (('platform.rs', 'impl Drop for Sme2Turn {'), ('self_test.rs', 'impl Drop for Failed {'),
-                              ('self_test.rs', 'fn run_checks()'), ('ffi_neon_hybrid.rs', 'pub fn hash_two_chunks_unrolled(')):
+                              ('self_test.rs', 'fn run_checks()'), ('ffi_neon_hybrid.rs', 'unsafe fn hash_whole_and_partial_k2<'), ('ffi_neon_hybrid.rs', 'pub fn hash_two_chunks_unrolled(')):
             path = src / file
             original = path.read_text()
             path.write_text(original.replace(snippet, snippet + ' '))

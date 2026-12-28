@@ -21,7 +21,7 @@ use crate::lanes::{MEMBERS, Member, TASK_LEN, Task};
 #[cfg(target_arch = "aarch64")]
 use crate::pipeline_wire::ACTION_SME2;
 use crate::pipeline_wire::{ActionArg, ActionExec, EventRing, IndexRing, ROOM_CLOSING_BIT, RoomRefword};
-use crate::throughput::{Cv, LastCv, OwnedBatch, Prepared, TreeHasher, level_of};
+use crate::throughput::{Cv, LastCv, OwnedBatch, PipelineBatch, TreeHasher, level_of};
 use crate::{CHUNK_LEN, Hash, Mode, OUT_LEN};
 use core::future::Future;
 use core::marker::PhantomData;
@@ -1298,16 +1298,16 @@ struct PipelineBufs {
 // good (BLAKE3 #417: a `&[u8]` was an owner, and safe code could free the
 // bytes under the workers). Borrowed bytes are [`Pipeline::lent`]'s, which
 // is unsafe for that reason.
-// `P: Prepared + 'static`: prepared batches passed to [`Pipeline::batch`]
-// (`OwnedBatch` by default, or `Packed<16>`, `Packed<32>`, `Packed<64>`)
-// must likewise outlive any forgotten pipeline.
-impl<T, B: 'static, P: Prepared + 'static> Pipeline<T, B, P> {
+// `P: PipelineBatch`: crate-sealed `'static` move-stable prepared batches
+// passed to [`Pipeline::batch`] (`OwnedBatch` by default, or `Packed<16>`,
+// `Packed<32>`, `Packed<64>`) must likewise outlive any forgotten pipeline.
+impl<T, B: 'static, P: PipelineBatch> Pipeline<T, B, P> {
     /// Create a pipeline in `mode` with fixed memory `limits`.
     ///
     /// Type parameters default to `B = ()` (rooms/loans only) and
     /// `P = OwnedBatch`. Specify `B` (e.g. `Pipeline::<T, Vec<u8>>::new`) to
     /// submit owned message buffers via [`Pipeline::owned`], and/or `P` (e.g.
-    /// `Pipeline::<T, (), Packed<32>>::new`) to submit a specific [`Prepared`]
+    /// `Pipeline::<T, (), Packed<32>>::new`) to submit a specific [`PipelineBatch`]
     /// batch type via [`Pipeline::batch`].
     ///
     /// ```
@@ -1398,10 +1398,10 @@ impl<T, B: AsRef<[u8]> + 'static, P> Pipeline<T, B, P> {
     }
 }
 
-impl<T, B, P: Prepared + 'static> Pipeline<T, B, P> {
+impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
     /// Hash `batch` into `digests` and return both in [`Event::Batch`].
     ///
-    /// Accepts any `'static` [`Prepared`] batch type `P` chosen when the
+    /// Accepts any [`PipelineBatch`] type `P` chosen when the
     /// pipeline was constructed ([`OwnedBatch`] by default, or
     /// [`Packed<N>`](crate::throughput::Packed) via [`Pipeline::new`]).
     ///
@@ -1423,7 +1423,8 @@ impl<T, B, P: Prepared + 'static> Pipeline<T, B, P> {
             }
         }
         let guard = AbortSlotOnUnwind { pipe: self, s };
-        crate::assert_slots(batch.bytes(), batch.message_len(), batch.slot(), digests.len());
+        let checked = batch.as_part();
+        crate::assert_slots(checked.bytes(), checked.message_len(), checked.slot(), digests.len());
         core::mem::forget(guard);
         self.open_messages -= 1;
 
@@ -1431,9 +1432,10 @@ impl<T, B, P: Prepared + 'static> Pipeline<T, B, P> {
         // batch and digests stay in the move-insensitive raw slot until its
         // event reads them out or the Pipeline's drop drops them.
         let hold = unsafe { (*self.batches.slot(s)).write((batch, digests)) };
-        let msg_len = hold.0.message_len();
-        let slot_len = hold.0.slot();
-        let bytes = hold.0.bytes();
+        let part = hold.0.as_part();
+        let msg_len = part.message_len();
+        let slot_len = part.slot();
+        let bytes = part.bytes();
         let count = hold.1.len();
         let digests_ptr = hold.1.as_mut_ptr();
         let work_slot = slot_len.max(crate::BLOCK_LEN);

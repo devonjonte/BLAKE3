@@ -35,6 +35,9 @@ class TreeRuntime where
       Result (Std.Array (Std.Array U8 32#usize) 2#usize)
   hash_serial_on :
     Slice U8 → Std.Array U32 8#usize → U8 → platform.Platform → Result Hash
+  prefetch_cold : Usize → platform.Platform → Bool → Result Unit
+  subtree_output :
+    Slice U8 → Std.Array U32 8#usize → U64 → U8 → platform.Platform → Result hasher.Output
   hasher_new : Mode → Option U64 → Result incremental.Hasher
   hasher_new_with_domain : domain.Domain → platform.Platform → Option U64 → Result incremental.Hasher
   hasher_update :
@@ -47,6 +50,13 @@ class TreeRuntime where
 def toStr (s : String) : Str :=
   let bs := s.toUTF8.data.toList.map fun b => (⟨b.toBitVec⟩ : U8)
   if h : bs.length ≤ Usize.max then Slice.from bs h else Slice.from [] (Nat.zero_le _)
+
+def core.mem.maybe_uninit.MaybeUninit.uninit (T : Type _) :
+    Result (core.mem.maybe_uninit.MaybeUninit T) := ok none
+
+def core.mem.maybe_uninit.MaybeUninit.write {T : Type _}
+    (_ : core.mem.maybe_uninit.MaybeUninit T) (v : T) :
+    Result (T × (T → core.mem.maybe_uninit.MaybeUninit T)) := ok (v, some)
 
 def core.num.U64.trailing_zeros (n : U64) : Result U32 :=
   ok ⟨.ofNat _ n.bv.ctz.toNat⟩
@@ -91,6 +101,8 @@ def hash_one_block_root [rt : TreeRuntime] := rt.hash_one_block_root
 def neon_hybrid.hash_chunk_slice_unrolled [rt : TreeRuntime] := rt.hash_chunk_slice_unrolled
 def neon_hybrid.hash_two_chunks_unrolled [rt : TreeRuntime] := rt.hash_two_chunks_unrolled
 def hash_serial_on [rt : TreeRuntime] := rt.hash_serial_on
+def prefetch_cold [rt : TreeRuntime] := rt.prefetch_cold
+def subtree_output [rt : TreeRuntime] := rt.subtree_output
 def incremental.Hasher.new [rt : TreeRuntime] := rt.hasher_new
 def incremental.Hasher.new_with_domain [rt : TreeRuntime] := rt.hasher_new_with_domain
 def incremental.Hasher.update [rt : TreeRuntime] := rt.hasher_update

@@ -566,60 +566,33 @@ theorem compress_counter_range_on_refuses_bad_width [host : CounterRangeHost]
   unfold ffi_tweak.compress_counter_range_on
   simp only [massert, hwidth, Bool.false_eq_true, ↓reduceIte, bind_fail]
 
-/-- Public `Compressor::compress_counter_range` (`OUT = 32`) end-to-end exactness. -/
+/-- Public `Compressor::compress_counter_range<OUT>` (`OUT = 16` or `32`) end-to-end exactness. -/
 theorem compressor_compress_counter_range_exact [host : CounterRangeHost] (spec : Spec)
+    {OUT : Usize} (hout : OUT = 16#usize ∨ OUT = 32#usize)
     (self : throughput.Compressor) (input : Slice U8) (hlen_in : input.val.length ≤ 64)
-    (start_counter : U64) (out : Slice (Array U8 32#usize))
+    (start_counter : U64) (out : Slice (Array U8 OUT))
     (turn : platform.Sme2Turn)
     (hturn : host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn)
     (hrange0 : input.val.length = 0 → ∃ out',
       host.compress_range0_on start_counter self.domain.key self.domain.flags out turn.platform = ok out' ∧
       out'.val.length = out.val.length ∧
-      ∀ j, j < out.val.length → out'.val[j]? = some (spec 32#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags))
+      ∀ j, j < out.val.length → out'.val[j]? = some (spec OUT input.val (ctrAt start_counter j) self.domain.key self.domain.flags))
     (hrange16 : input.val.length = 16 → ∃ out',
       host.compress_range16_on input start_counter self.domain.key self.domain.flags out turn.platform = ok out' ∧
       out'.val.length = out.val.length ∧
-      ∀ j, j < out.val.length → out'.val[j]? = some (spec 32#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags))
-    (hmany32 : input.val.length = 32 → ManySpec spec 32#usize 32#usize self.domain.key self.domain.flags turn.platform)
-    (hmany64 : input.val.length = 64 → ManySpec spec 64#usize 32#usize self.domain.key self.domain.flags turn.platform)
-    (hone : ∀ c : U64, host.compress_one_at 32#usize input c self.domain.key self.domain.flags turn.platform =
-      ok (spec 32#usize input.val c self.domain.key self.domain.flags)) :
+      ∀ j, j < out.val.length → out'.val[j]? = some (spec OUT input.val (ctrAt start_counter j) self.domain.key self.domain.flags))
+    (hmany32 : input.val.length = 32 → ManySpec spec 32#usize OUT self.domain.key self.domain.flags turn.platform)
+    (hmany64 : input.val.length = 64 → ManySpec spec 64#usize OUT self.domain.key self.domain.flags turn.platform)
+    (hone : ∀ c : U64, host.compress_one_at OUT input c self.domain.key self.domain.flags turn.platform =
+      ok (spec OUT input.val c self.domain.key self.domain.flags)) :
     ∃ out', throughput.Compressor.compress_counter_range self input start_counter out = ok out' ∧
       out'.val.length = out.val.length ∧
       ∀ j, j < out.val.length →
-        out'.val[j]? = some (spec 32#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags) := by
+        out'.val[j]? = some (spec OUT input.val (ctrAt start_counter j) self.domain.key self.domain.flags) := by
   unfold throughput.Compressor.compress_counter_range
   simp only [Slice.len, throughput.Compressor.turn_if, hturn, domain.Domain.impl.key,
              domain.Domain.impl.flags, platform.Sme2Turn.impl.platform, bind_ok]
-  exact compress_counter_range_on_exact spec (Or.inr rfl) input hlen_in start_counter
-    self.domain.key self.domain.flags out turn.platform hrange0 hrange16 hmany32 hmany64 hone
-
-/-- Public `Compressor::compress_counter_range_trunc16` (`OUT = 16`) end-to-end exactness. -/
-theorem compressor_compress_counter_range_trunc16_exact [host : CounterRangeHost] (spec : Spec)
-    (self : throughput.Compressor) (input : Slice U8) (hlen_in : input.val.length ≤ 64)
-    (start_counter : U64) (out : Slice (Array U8 16#usize))
-    (turn : platform.Sme2Turn)
-    (hturn : host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn)
-    (hrange0 : input.val.length = 0 → ∃ out',
-      host.compress_range0_on start_counter self.domain.key self.domain.flags out turn.platform = ok out' ∧
-      out'.val.length = out.val.length ∧
-      ∀ j, j < out.val.length → out'.val[j]? = some (spec 16#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags))
-    (hrange16 : input.val.length = 16 → ∃ out',
-      host.compress_range16_on input start_counter self.domain.key self.domain.flags out turn.platform = ok out' ∧
-      out'.val.length = out.val.length ∧
-      ∀ j, j < out.val.length → out'.val[j]? = some (spec 16#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags))
-    (hmany32 : input.val.length = 32 → ManySpec spec 32#usize 16#usize self.domain.key self.domain.flags turn.platform)
-    (hmany64 : input.val.length = 64 → ManySpec spec 64#usize 16#usize self.domain.key self.domain.flags turn.platform)
-    (hone : ∀ c : U64, host.compress_one_at 16#usize input c self.domain.key self.domain.flags turn.platform =
-      ok (spec 16#usize input.val c self.domain.key self.domain.flags)) :
-    ∃ out', throughput.Compressor.compress_counter_range_trunc16 self input start_counter out = ok out' ∧
-      out'.val.length = out.val.length ∧
-      ∀ j, j < out.val.length →
-        out'.val[j]? = some (spec 16#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags) := by
-  unfold throughput.Compressor.compress_counter_range_trunc16
-  simp only [Slice.len, throughput.Compressor.turn_if, hturn, domain.Domain.impl.key,
-             domain.Domain.impl.flags, platform.Sme2Turn.impl.platform, bind_ok]
-  exact compress_counter_range_on_exact spec (Or.inl rfl) input hlen_in start_counter
+  exact compress_counter_range_on_exact spec hout input hlen_in start_counter
     self.domain.key self.domain.flags out turn.platform hrange0 hrange16 hmany32 hmany64 hone
 
 end RangeVerify

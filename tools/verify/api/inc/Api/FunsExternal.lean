@@ -25,8 +25,6 @@ class IncRuntime where
   cvstack_push : hasher.CvStack → Std.Array U8 32#usize → Result hasher.CvStack
   cvstack_clear : hasher.CvStack → Result hasher.CvStack
   cvstack_merge : hasher.CvStack → hasher.Kernels incremental.HasherHooks → Usize → Result hasher.CvStack
-  hasher_feed : hasher.Kernels incremental.HasherHooks → hasher.ChunkState → hasher.CvStack →
-    U64 → Slice U8 → Result (hasher.ChunkState × hasher.CvStack)
   hasher_final_node : hasher.Kernels incremental.HasherHooks → hasher.ChunkState → hasher.CvStack →
     Result hasher.Output
   hasher_above : hasher.Kernels incremental.HasherHooks → hasher.CvStack → Usize → hasher.Output →
@@ -57,6 +55,7 @@ class IncRuntime where
   core_kernels : incremental.HasherCore → Result (hasher.Kernels incremental.HasherHooks)
   prefetch_cold : Usize → platform.Platform → Bool → Result Unit
   hash_serial_from : platform.Platform → Slice U8 → Std.Array U32 8#usize → U8 → Bool → Result inc_api.Hash
+  subtree_output : Slice U8 → Std.Array U32 8#usize → U64 → U8 → platform.Platform → Result hasher.Output
   output_reader_new : hasher.Output → Result OutputReader
 
 namespace inc_api
@@ -97,12 +96,6 @@ def hasher.CvStack.merge [rt : IncRuntime]
     {H : Type _} (_ : hasher.Hooks H)
     (s : hasher.CvStack) (k : hasher.Kernels H) (target : Usize) : Result hasher.CvStack :=
   rt.cvstack_merge s ⟨k.key, k.flags, k.platform⟩ target
-
-def hasher.feed [rt : IncRuntime]
-    {H : Type _} (_ : hasher.Hooks H)
-    (k : hasher.Kernels H) (ch : hasher.ChunkState) (st : hasher.CvStack)
-    (initial : U64) (inp : Slice U8) : Result (hasher.ChunkState × hasher.CvStack) :=
-  rt.hasher_feed ⟨k.key, k.flags, k.platform⟩ ch st initial inp
 
 def hasher.final_node [rt : IncRuntime]
     {H : Type _} (_ : hasher.Hooks H)
@@ -165,6 +158,7 @@ def incremental.HasherCore.update_pooled [rt : IncRuntime] := rt.core_update_poo
 def incremental.HasherCore.kernels [rt : IncRuntime] := rt.core_kernels
 def prefetch_cold [rt : IncRuntime] := rt.prefetch_cold
 def hash_serial_from [rt : IncRuntime] := rt.hash_serial_from
+def subtree_output [rt : IncRuntime] := rt.subtree_output
 def OutputReader.new [rt : IncRuntime] := rt.output_reader_new
 
 /-- Local UTF-8 string-to-slice helper (avoids `by decide` string reduction in `leanchecker`). -/

@@ -1,6 +1,6 @@
 """Extract unmodified blake3-servil-core parallel Merkle-path, remaining public
 `Compressor`, `Platform::own_core`, and `TreeHasher::{parent_cv, last_parent_cv}`
-APIs with Charon + Aeneas, prove 20 zero-runtime-axiom Lean claims, and replay
+APIs with Charon + Aeneas, prove 18 zero-runtime-axiom Lean claims, and replay
 the exported proof certificate with leanchecker in both dev and release profiles.
 
 Run from the repository root:
@@ -36,13 +36,11 @@ NS = 'merkle_api'
 START_FROM = (
     'crate::ffi_tweak::compress_merkle_paths_on',
     'crate::throughput::Compressor::compress_many_at',
-    'crate::throughput::Compressor::compress_many_at_trunc16',
     'crate::throughput::Compressor::compress_many_32_sequential',
-    'crate::throughput::Compressor::compress_many_32_sequential_trunc16',
-    'crate::throughput::Compressor::compress_chains_16_trunc16',
-    'crate::throughput::Compressor::compress_chains_16_strided_trunc16',
-    'crate::throughput::Compressor::compress_merkle_path_trunc16',
-    'crate::throughput::Compressor::compress_merkle_paths_trunc16',
+    'crate::throughput::Compressor::compress_chains_16',
+    'crate::throughput::Compressor::compress_chains_16_strided',
+    'crate::throughput::Compressor::compress_merkle_path_16',
+    'crate::throughput::Compressor::compress_merkle_paths_16',
     'crate::platform::Platform::own_core',
     'crate::throughput::TreeHasher::parent_cv',
     'crate::throughput::TreeHasher::last_parent_cv',
@@ -74,13 +72,11 @@ CLAIMS = (
     'MerkleVerify.compress_merkle_paths_on_refuses_short_stride',
     'MerkleVerify.compress_merkle_paths_on_refuses_short_records',
     'MerkleVerify.compressor_compress_many_at_exact',
-    'MerkleVerify.compressor_compress_many_at_trunc16_exact',
     'MerkleVerify.compressor_compress_many_32_sequential_exact',
-    'MerkleVerify.compressor_compress_many_32_sequential_trunc16_exact',
-    'MerkleVerify.compressor_compress_chains_16_trunc16_exact',
-    'MerkleVerify.compressor_compress_chains_16_strided_trunc16_exact',
-    'MerkleVerify.compressor_compress_merkle_path_trunc16_exact',
-    'MerkleVerify.compressor_compress_merkle_paths_trunc16_exact',
+    'MerkleVerify.compressor_compress_chains_16_exact',
+    'MerkleVerify.compressor_compress_chains_16_strided_exact',
+    'MerkleVerify.compressor_compress_merkle_path_16_exact',
+    'MerkleVerify.compressor_compress_merkle_paths_16_exact',
     'MerkleVerify.platform_own_core_exact',
     'MerkleVerify.tree_hasher_parent_cv_exact',
     'MerkleVerify.tree_hasher_parent_cv_refuses_non_siblings',
@@ -91,13 +87,11 @@ CLAIMS = (
 DEFINITIONS = (
     'merkle_api.ffi_tweak.compress_merkle_paths_on',
     'merkle_api.throughput.Compressor.compress_many_at',
-    'merkle_api.throughput.Compressor.compress_many_at_trunc16',
     'merkle_api.throughput.Compressor.compress_many_32_sequential',
-    'merkle_api.throughput.Compressor.compress_many_32_sequential_trunc16',
-    'merkle_api.throughput.Compressor.compress_chains_16_trunc16',
-    'merkle_api.throughput.Compressor.compress_chains_16_strided_trunc16',
-    'merkle_api.throughput.Compressor.compress_merkle_path_trunc16',
-    'merkle_api.throughput.Compressor.compress_merkle_paths_trunc16',
+    'merkle_api.throughput.Compressor.compress_chains_16',
+    'merkle_api.throughput.Compressor.compress_chains_16_strided',
+    'merkle_api.throughput.Compressor.compress_merkle_path_16',
+    'merkle_api.throughput.Compressor.compress_merkle_paths_16',
     'merkle_api.platform.Platform.own_core',
     'merkle_api.throughput.TreeHasher.parent_cv',
     'merkle_api.throughput.TreeHasher.last_parent_cv',
@@ -230,63 +224,47 @@ open Aeneas Aeneas.Std Result merkle_api MerkleVerify
         leaf_counters node_base_counters level_stride key flags out platform = fail .panic)
 
 #check (@compressor_compress_many_at_exact :
-    ∀ [host : MerkleHost] {N : Usize} (self : throughput.Compressor)
+    ∀ [host : MerkleHost] {N OUT : Usize} (self : throughput.Compressor)
       (inputs : Slice (Array U8 N)) (counters : Slice U64)
-      (out : Slice (Array U8 32#usize)) (turn : platform.Sme2Turn),
+      (out : Slice (Array U8 OUT)) (turn : platform.Sme2Turn),
       host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn →
       throughput.Compressor.compress_many_at self inputs counters out =
         host.compress_many_at_on inputs counters self.domain.key self.domain.flags out turn.platform)
 
-#check (@compressor_compress_many_at_trunc16_exact :
-    ∀ [host : MerkleHost] {N : Usize} (self : throughput.Compressor)
-      (inputs : Slice (Array U8 N)) (counters : Slice U64)
-      (out : Slice (Array U8 16#usize)) (turn : platform.Sme2Turn),
-      host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn →
-      throughput.Compressor.compress_many_at_trunc16 self inputs counters out =
-        host.compress_many_at_on inputs counters self.domain.key self.domain.flags out turn.platform)
-
 #check (@compressor_compress_many_32_sequential_exact :
-    ∀ [host : MerkleHost] (self : throughput.Compressor)
+    ∀ [host : MerkleHost] {OUT : Usize} (self : throughput.Compressor)
       (inputs : Slice (Array U8 32#usize)) (start_counter : U64)
-      (out : Slice (Array U8 32#usize)) (turn : platform.Sme2Turn),
+      (out : Slice (Array U8 OUT)) (turn : platform.Sme2Turn),
       host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn →
       throughput.Compressor.compress_many_32_sequential self inputs start_counter out =
         host.compress_many_32_seq_on inputs start_counter self.domain.key self.domain.flags out turn.platform)
 
-#check (@compressor_compress_many_32_sequential_trunc16_exact :
-    ∀ [host : MerkleHost] (self : throughput.Compressor)
-      (inputs : Slice (Array U8 32#usize)) (start_counter : U64)
-      (out : Slice (Array U8 16#usize)) (turn : platform.Sme2Turn),
-      host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn →
-      throughput.Compressor.compress_many_32_sequential_trunc16 self inputs start_counter out =
-        host.compress_many_32_seq_on inputs start_counter self.domain.key self.domain.flags out turn.platform)
-
-#check (@compressor_compress_chains_16_trunc16_exact :
+#check (@compressor_compress_chains_16_exact :
     ∀ [host : MerkleHost] (self : throughput.Compressor)
       (init : Slice (Array U8 16#usize)) (base_counters : Slice U64)
       (steps : U32) (out : Slice (Array U8 16#usize)) (turn : platform.Sme2Turn),
       host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn →
-      throughput.Compressor.compress_chains_16_trunc16 self init base_counters steps out =
+      throughput.Compressor.compress_chains_16 self init base_counters steps out =
         host.compress_chains_16_on init base_counters steps self.domain.key self.domain.flags out turn.platform)
 
-#check (@compressor_compress_chains_16_strided_trunc16_exact :
+#check (@compressor_compress_chains_16_strided_exact :
     ∀ [host : MerkleHost] (self : throughput.Compressor)
       (init : Slice (Array U8 16#usize)) (start_counter : U64)
       (lane_stride steps : U32) (out : Slice (Array U8 16#usize)) (turn : platform.Sme2Turn),
       host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn →
-      throughput.Compressor.compress_chains_16_strided_trunc16 self init start_counter lane_stride steps out =
+      throughput.Compressor.compress_chains_16_strided self init start_counter lane_stride steps out =
         host.compress_chains_16_strided_on init start_counter lane_stride steps self.domain.key self.domain.flags out turn.platform)
 
-#check (@compressor_compress_merkle_path_trunc16_exact :
+#check (@compressor_compress_merkle_path_16_exact :
     ∀ [host : MerkleHost] (self : throughput.Compressor)
       (leaf : Array U8 16#usize) (auth_path : Slice (Array U8 16#usize))
       (leaf_index : U32) (base_counter level_stride : U64) (p : platform.Platform),
       host.detect = ok p →
-      throughput.Compressor.compress_merkle_path_trunc16 self leaf auth_path leaf_index base_counter level_stride =
+      throughput.Compressor.compress_merkle_path_16 self leaf auth_path leaf_index base_counter level_stride =
         host.compress_merkle_path_on leaf auth_path leaf_index base_counter level_stride
           self.domain.key self.domain.flags (if self.on_this_core then platform.Platform.NEON else p))
 
-#check (@compressor_compress_merkle_paths_trunc16_exact :
+#check (@compressor_compress_merkle_paths_16_exact :
     ∀ [host : MerkleHost] (leafSpec : LeafOracle) (pathSpec : PathOracle)
       (self : throughput.Compressor)
       (records : Slice (Array U8 16#usize)) (record_stride height : Usize)
@@ -319,7 +297,7 @@ open Aeneas Aeneas.Std Result merkle_api MerkleVerify
         host.compress_merkle_path_on leaf sibs idx bctr level_stride self.domain.key self.domain.flags turn.platform =
           ok (pathSpec leaf sibs.val idx bctr level_stride self.domain.key self.domain.flags)) →
       ∃ out',
-        throughput.Compressor.compress_merkle_paths_trunc16 self records record_stride height indices
+        throughput.Compressor.compress_merkle_paths_16 self records record_stride height indices
           leaf_counters node_base_counters level_stride out = ok out' ∧
         out'.val.length = out.val.length ∧
         ∀ j, j < out.val.length →

@@ -159,29 +159,29 @@ fn run_all_core_apis_digest(s: &mut Scratch) -> Hash {
     // 4. throughput::Compressor (full & trunc16, chains & Merkle paths)
     let comp = Compressor::new(Mode::Keyed(&key));
     acc.update(comp.compress_at(&s.in64[0], 9).as_bytes());
-    acc.update(&comp.compress_at_trunc16(&s.in64[0], 9));
+    acc.update(&comp.compress_at_16(&s.in64[0], 9));
     let mut comp_many = [[0u8; 32]; 17];
     let mut comp_many16 = [[0u8; 16]; 17];
     comp.compress_many_at(&s.in64, &s.counters, &mut comp_many);
     acc.update(comp_many.as_flattened());
-    comp.compress_many_at_trunc16(&s.in64, &s.counters, &mut comp_many16);
+    comp.compress_many_at(&s.in64, &s.counters, &mut comp_many16);
     acc.update(comp_many16.as_flattened());
     comp.compress_many_32_sequential(&s.keys_seq, 100, &mut comp_many);
     acc.update(comp_many.as_flattened());
-    comp.compress_many_32_sequential_trunc16(&s.keys_seq, 100, &mut comp_many16);
+    comp.compress_many_32_sequential(&s.keys_seq, 100, &mut comp_many16);
     acc.update(comp_many16.as_flattened());
     comp.compress_counter_range(&s.in32[0], 40, &mut comp_many);
     acc.update(comp_many.as_flattened());
-    comp.compress_counter_range_trunc16(&s.in32[0], 40, &mut comp_many16);
+    comp.compress_counter_range(&s.in32[0], 40, &mut comp_many16);
     acc.update(comp_many16.as_flattened());
     let mut chain_out = [[0u8; 16]; 16];
-    comp.compress_chains_16_trunc16(&s.chain_leaves, &s.counters[..16], 4, &mut chain_out);
+    comp.compress_chains_16(&s.chain_leaves, &s.counters[..16], 4, &mut chain_out);
     acc.update(chain_out.as_flattened());
-    comp.compress_chains_16_strided_trunc16(&s.chain_leaves, 5, 2, 4, &mut chain_out);
+    comp.compress_chains_16_strided(&s.chain_leaves, 5, 2, 4, &mut chain_out);
     acc.update(chain_out.as_flattened());
-    acc.update(&comp.compress_merkle_path_trunc16(&s.merkle_records[0], &s.merkle_records[1..4], 3, 7, 1));
+    acc.update(&comp.compress_merkle_path_16(&s.merkle_records[0], &s.merkle_records[1..4], 3, 7, 1));
     let mut merkle_out = [[0u8; 16]; 8];
-    comp.on_this_core().compress_merkle_paths_trunc16(&s.merkle_records, 4, 3, &s.merkle_indices, None, &s.merkle_bases, 1, &mut merkle_out);
+    comp.on_this_core().compress_merkle_paths_16(&s.merkle_records, 4, 3, &s.merkle_indices, None, &s.merkle_bases, 1, &mut merkle_out);
     acc.update(merkle_out.as_flattened());
 
     // 5. throughput::TreeHasher

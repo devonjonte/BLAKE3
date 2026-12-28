@@ -9,7 +9,7 @@ import BlockSlots
       plus `PACKED_TRUNC16_BIT` iff `OUT = 16`.
     - `ffi_tweak::merkle_batch_no_u32_wrap`: exact iff characterization and soundness
       theorem proving every lane and every Merkle level keeps `t_hi` invariant inside
-      SIMD Merkle path kernels (`compress_merkle_paths_trunc16`). -/
+      SIMD Merkle path kernels (`compress_merkle_paths_16`). -/
 open Aeneas Aeneas.Std Result batch_api Checked
 namespace BatchVerify
 

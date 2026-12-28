@@ -404,67 +404,66 @@ theorem part_from_checked_slots_refuses_overflow (bytes : Slice U8) (message_len
   · simp only [massert, hs0, ↓reduceIte, bind_fail]
 
 /-- **Theorem (`BatchVerify.prepared_part_exact`):** For any `Prepared` batch
-    with `slot > 0` and `start ≤ end_ ≤ bytes.len / slot`, `Prepared::part`
-    slices `[start * slot .. end_ * slot]` without overflow or OOB access in
-    both `dev` and `release`. -/
+    whose checked `Part` has `slot > 0` and `start ≤ end_ ≤ bytes.len / slot`,
+    `Prepared::part` (via `Part::part`) slices `[start * slot .. end_ * slot]`
+    without overflow or OOB access in both `dev` and `release`. -/
 theorem prepared_part_exact {S : Type _} (inst : block.Prepared S) (self : S)
-    (b : Slice U8) (msg_len slot start end_ : Usize)
-    (hslot : inst.slot self = ok slot) (hbytes : inst.bytes self = ok b)
-    (hml : inst.message_len self = ok msg_len)
-    (hpos : 0 < slot.val) (hord : start.val ≤ end_.val)
-    (hin : end_.val ≤ b.val.length / slot.val) :
+    (p0 : block.Part) (start end_ : Usize)
+    (has : inst.as_part self = ok p0)
+    (hpos : 0 < p0.slot.val) (hord : start.val ≤ end_.val)
+    (hin : end_.val ≤ p0.bytes.val.length / p0.slot.val) :
     ∃ p : block.Part,
       block.Prepared.part.default inst self { start, «end» := end_ } = ok p ∧
-      p.bytes.val = b.val.slice (start.val * slot.val) (end_.val * slot.val) ∧
-      p.message_len = msg_len ∧ p.slot = slot := by
+      p.bytes.val = p0.bytes.val.slice (start.val * p0.slot.val) (end_.val * p0.slot.val) ∧
+      p.message_len = p0.message_len ∧ p.slot = p0.slot := by
   have hle1 : start <= end_ := (UScalar.le_equiv ..).mpr hord
-  obtain ⟨cap, hcap, hcapv⟩ := UScalar.div_spec (Slice.len b) (by omega : slot.val ≠ 0)
-  have hcap_eq : cap.val = b.val.length / slot.val := hcapv
+  obtain ⟨cap, hcap, hcapv⟩ := UScalar.div_spec (Slice.len p0.bytes) (by omega : p0.slot.val ≠ 0)
+  have hcap_eq : cap.val = p0.bytes.val.length / p0.slot.val := hcapv
   have hle2 : end_ <= cap := (UScalar.le_equiv ..).mpr (by rw [hcap_eq]; exact hin)
-  have hmul_end_le : end_.val * slot.val ≤ b.val.length := by
-    have h1 := Nat.mul_le_mul_right slot.val hin
-    exact le_trans h1 (Nat.div_mul_le_self b.val.length slot.val)
-  have hblen_le : b.val.length ≤ UScalar.max .Usize := by
-    have h := b.property; rw [UScalar.max, Usize.max, Usize.numBits] at *; exact h
-  obtain ⟨i2, hi2, hi2v⟩ := mul_usize_both start slot
-    (le_trans (Nat.mul_le_mul_right slot.val hord) (le_trans hmul_end_le hblen_le))
-  obtain ⟨i3, hi3, hi3v⟩ := mul_usize_both end_ slot (le_trans hmul_end_le hblen_le)
-  have hi23 : i2.val ≤ i3.val := by rw [hi2v, hi3v]; exact Nat.mul_le_mul_right slot.val hord
-  have hi3b : i3.val ≤ b.length := by rw [hi3v]; exact hmul_end_le
+  have hmul_end_le : end_.val * p0.slot.val ≤ p0.bytes.val.length := by
+    have h1 := Nat.mul_le_mul_right p0.slot.val hin
+    exact le_trans h1 (Nat.div_mul_le_self p0.bytes.val.length p0.slot.val)
+  have hblen_le : p0.bytes.val.length ≤ UScalar.max .Usize := by
+    have h := p0.bytes.property; rw [UScalar.max, Usize.max, Usize.numBits] at *; exact h
+  obtain ⟨i2, hi2, hi2v⟩ := mul_usize_both start p0.slot
+    (le_trans (Nat.mul_le_mul_right p0.slot.val hord) (le_trans hmul_end_le hblen_le))
+  obtain ⟨i3, hi3, hi3v⟩ := mul_usize_both end_ p0.slot (le_trans hmul_end_le hblen_le)
+  have hi23 : i2.val ≤ i3.val := by rw [hi2v, hi3v]; exact Nat.mul_le_mul_right p0.slot.val hord
+  have hi3b : i3.val ≤ p0.bytes.length := by rw [hi3v]; exact hmul_end_le
   obtain ⟨s1, hs1, hs1v, _⟩ := Checked.succeeds
     (core.slice.index.SliceIndexRangeUsizeSlice.index.step_spec
-      { start := i2, «end» := i3 } b (by exact hi23) (by exact hi3b))
-  refine ⟨{ bytes := s1, message_len := msg_len, slot }, ?_, by rw [hs1v, hi2v, hi3v], rfl, rfl⟩
-  unfold block.Prepared.part.default
-  simp only [hslot, bind_ok, hle1, ↓reduceIte, hbytes, hcap, hle2, hi2, hi3,
-             Slice.index_SliceIndexRangeUsizeSliceInst, hs1, hml]
+      { start := i2, «end» := i3 } p0.bytes (by exact hi23) (by exact hi3b))
+  refine ⟨{ bytes := s1, message_len := p0.message_len, slot := p0.slot }, ?_, by rw [hs1v, hi2v, hi3v], rfl, rfl⟩
+  unfold block.Prepared.part.default block.Part.part
+  simp only [has, bind_ok, hle1, ↓reduceIte, hcap, hle2, hi2, hi3,
+             Slice.index_SliceIndexRangeUsizeSliceInst, hs1]
 
 /-- **Theorem (`BatchVerify.prepared_part_refuses_inverted`):** `Prepared::part`
     panics whenever `end_ < start`. -/
 theorem prepared_part_refuses_inverted {S : Type _} (inst : block.Prepared S) (self : S)
-    (slot start end_ : Usize) (hslot : inst.slot self = ok slot) (hbad : end_.val < start.val) :
+    (p0 : block.Part) (start end_ : Usize) (has : inst.as_part self = ok p0) (hbad : end_.val < start.val) :
     block.Prepared.part.default inst self { start, «end» := end_ } = fail .panic := by
   have hnle : ¬ (start <= end_) := by
     intro h; have := (UScalar.le_equiv ..).mp h; omega
-  unfold block.Prepared.part.default
-  simp only [hslot, bind_ok, hnle, ↓reduceIte,
+  unfold block.Prepared.part.default block.Part.part
+  simp only [has, bind_ok, hnle, ↓reduceIte,
              batch_api.core.fmt.rt.Argument.new_debug, batch_api.core.fmt.Arguments.new]
 
 /-- **Theorem (`BatchVerify.prepared_part_refuses_oob`):** `Prepared::part`
     panics whenever `end_ > bytes.len / slot`. -/
 theorem prepared_part_refuses_oob {S : Type _} (inst : block.Prepared S) (self : S)
-    (b : Slice U8) (slot start end_ : Usize)
-    (hslot : inst.slot self = ok slot) (hbytes : inst.bytes self = ok b)
-    (hpos : 0 < slot.val) (hord : start.val ≤ end_.val)
-    (hoob : b.val.length / slot.val < end_.val) :
+    (p0 : block.Part) (start end_ : Usize)
+    (has : inst.as_part self = ok p0)
+    (hpos : 0 < p0.slot.val) (hord : start.val ≤ end_.val)
+    (hoob : p0.bytes.val.length / p0.slot.val < end_.val) :
     block.Prepared.part.default inst self { start, «end» := end_ } = fail .panic := by
   have hle1 : start <= end_ := (UScalar.le_equiv ..).mpr hord
-  obtain ⟨cap, hcap, hcapv⟩ := UScalar.div_spec (Slice.len b) (by omega : slot.val ≠ 0)
-  have hcap_eq : cap.val = b.val.length / slot.val := hcapv
+  obtain ⟨cap, hcap, hcapv⟩ := UScalar.div_spec (Slice.len p0.bytes) (by omega : p0.slot.val ≠ 0)
+  have hcap_eq : cap.val = p0.bytes.val.length / p0.slot.val := hcapv
   have hnle2 : ¬ (end_ <= cap) := by
     intro h; have := (UScalar.le_equiv ..).mp h; rw [hcap_eq] at this; omega
-  unfold block.Prepared.part.default
-  simp only [hslot, bind_ok, hle1, ↓reduceIte, hbytes, hcap, hnle2,
+  unfold block.Prepared.part.default block.Part.part
+  simp only [has, bind_ok, hle1, ↓reduceIte, hcap, hnle2,
              batch_api.core.fmt.rt.Argument.new_debug, batch_api.core.fmt.Arguments.new]
 
 end BatchVerify

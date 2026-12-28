@@ -25,6 +25,15 @@ private theorem sme2_sized_len_const : SME2_SIZED_LEN = ok 16384#usize := by
   have hceq : c = 16384#usize := UScalar.eq_of_val_eq (by simpa using hcv)
   simp only [hc, hceq]
 
+private theorem prefetch_below_const : PREFETCH_BELOW = ok 65536#usize := by
+  unfold PREFETCH_BELOW
+  have hle : (64#usize).val * (1024#usize).val ≤ UScalar.max .Usize := by
+    rw [UScalar.max]
+    rcases System.Platform.numBits_eq with e | e <;> rw [UScalarTy.Usize_numBits_eq, e] <;> decide
+  obtain ⟨c, hc, hcv⟩ := mul_usize_both 64#usize 1024#usize hle
+  have hceq : c = 65536#usize := UScalar.eq_of_val_eq (by simpa using hcv)
+  simp only [hc, hceq]
+
 private theorem u8ToWord_or (a b : U8) :
     u8ToWord (a ||| b) = (u8ToWord a ||| u8ToWord b) := by
   apply UInt32.eq_of_toBitVec_eq
@@ -541,21 +550,63 @@ theorem hash_xof_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
     (mode : Mode) (input : Slice U8) :
     ∃ r : OutputReader,
       convenience.hash_xof mode input = ok r ∧
+      r.inner.counter = 0#u64 ∧
+      r.inner.platform = .detected ∧
       r.position_within_block = 0#u8 ∧
       r.cache_valid = false ∧
       ∀ outLen : Nat,
         Blake3.output (outputToNode r.inner) outLen =
           Blake3.blake3 (modeKey mode) (modeFlags mode) (bytes input.val) outLen := by
-  obtain ⟨h0, hh0, hk0, hf0, hab0⟩ := hc.hasher_new_exact mode none
-  obtain ⟨h1, back, hh1, hbk, hbf, _, _, hba⟩ := hc.hasher_update_exact h0 input
-  obtain ⟨r, hr, hpos, hcache, hxof⟩ := hc.hasher_finalize_xof_exact (back h1)
-  refine ⟨r, ?_, hpos, hcache, ?_⟩
-  · unfold convenience.hash_xof incremental.Hasher.new incremental.Hasher.update
-           incremental.Hasher.finalize_xof
-    simp only [hh0, bind_ok, hh1]
-    exact hr
+  have hmk : ∃ (k : CV) (f : U8) (r : Option CV),
+      Mode.key mode none = ok ((k, f), r) ∧ cvWords k = modeKey mode ∧ u8ToWord f = modeFlags mode := by
+    cases mode with
+    | Plain => exact ⟨IV, 0#u8, none, rfl, by unfold IV; decide, by decide⟩
+    | Keyed k =>
+      obtain ⟨d, hd, hdk, hdf⟩ := hc.domain_from_mode_exact (.Keyed k)
+      exact ⟨d.key, d.flags, some d.key, by
+        unfold Mode.key Mode.key_and_flags core.mem.maybe_uninit.MaybeUninit.write domain.Domain.from_mode
+        simp only [hd, domain.Domain.impl.key, domain.Domain.impl.flags, bind_ok]; rfl, hdk, hdf⟩
+    | DeriveKey ctx =>
+      obtain ⟨d, hd, hdk, hdf⟩ := hc.domain_from_mode_exact (.DeriveKey ctx)
+      exact ⟨d.key, d.flags, some d.key, by
+        unfold Mode.key Mode.key_and_flags core.mem.maybe_uninit.MaybeUninit.write domain.Domain.from_mode
+        simp only [hd, domain.Domain.impl.key, domain.Domain.impl.flags, bind_ok]; rfl, hdk, hdf⟩
+    | DeriveKeyWith ck =>
+      obtain ⟨d, hd, hdk, hdf⟩ := hc.domain_from_mode_exact (.DeriveKeyWith ck)
+      exact ⟨d.key, d.flags, some d.key, by
+        unfold Mode.key Mode.key_and_flags core.mem.maybe_uninit.MaybeUninit.write domain.Domain.from_mode
+        simp only [hd, domain.Domain.impl.key, domain.Domain.impl.flags, bind_ok]; rfl, hdk, hdf⟩
+  obtain ⟨k, f, r, hkey, hkv, hfv⟩ := hmk
+  have hge : (input.len >= 16384#usize) ↔ 16384 ≤ input.val.length := by
+    change (16384#usize).val ≤ (Slice.len input).val ↔ 16384 ≤ input.val.length; rfl
+  have hdec : (decide (input.len ≥ 16384#usize)) = decide (16384 ≤ input.val.length) :=
+    decide_eq_decide.mpr hge
+  have hturn : rt.sme2_turn_take .detected (decide (16384 ≤ input.val.length)) =
+      ok { plat := if decide (16384 ≤ input.val.length) then .sme2 else .detected
+           granted_sme2 := decide (16384 ≤ input.val.length) } := by
+    have h := hc.sme2_turn_take_exact .detected (decide (16384 ≤ input.val.length))
+    have hne : (platform.Platform.detected != platform.Platform.ownCore) = true := rfl
+    simpa [hne] using h
+  have hplat : rt.sme2_turn_platform
+      { plat := if decide (16384 ≤ input.val.length) then .sme2 else .detected
+        granted_sme2 := decide (16384 ≤ input.val.length) } =
+      ok (if decide (16384 ≤ input.val.length) then .sme2 else .detected) :=
+    hc.sme2_turn_platform_exact _
+  obtain ⟨o, ho, ho_ctr, hoxof⟩ := hc.subtree_output_exact input k 0#u64 f
+    (if decide (16384 ≤ input.val.length) then .sme2 else .detected)
+  have ho_ctr0 : o.counter = 0#u64 := ho_ctr rfl
+  refine ⟨{ inner := { o with platform := .detected }, position_within_block := 0#u8, cached_block := Std.Array.repeat 64#usize 0#u8, cache_valid := false }, ?_, ho_ctr0, rfl, rfl, rfl, ?_⟩
+  · unfold convenience.hash_xof core.mem.maybe_uninit.MaybeUninit.uninit
+           platform.Platform.detect platform.Sme2Turn.take platform.Sme2Turn.platform
+           prefetch_cold subtree_output OutputReader.new
+    simp only [bind_ok, hkey, uncurry_apply_pair, hc.platform_detect_exact, sme2_sized_len_const,
+               prefetch_below_const, hdec, hturn, hplat, hc.prefetch_cold_total, ho, ite_self]
   · intro outLen
-    rw [hxof outLen, hbk, hbf, hba, hab0, List.nil_append, hk0, hf0]
+    have hzero : (0#u64).val = 0 := rfl
+    have hnode : outputToNode { o with platform := .detected } = outputToNode o := rfl
+    rw [hnode, hoxof outLen, hkv, hfv, hzero]
+    unfold c2spSubtreeNode Blake3.blake3
+    simp only [Nat.zero_add]
 
 /-- **Theorem (`TreeVerify.tree_hasher_hasher_exact`):** `TreeHasher::hasher`
     constructs an `incremental::Hasher` directly from `th.domain` (no `DeriveKey`

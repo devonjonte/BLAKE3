@@ -144,7 +144,7 @@ pub(crate) fn hash_many_keyed_one_block(
 /// threads with small stacks (e.g. 24 KiB on AArch64) never overflow; larger
 /// turns process in 16-stage L1D-hot blocks (`HeldWorkspace<16>`, 12 KiB).
 /// Holds `Sme2Turn` only during leaf hashing so the shared SME unit is free
-/// while NEON `output8` reduces the 4 parent levels.
+/// while NEON `output8` reduces the 3 (all-first-group) or 4 parent levels.
 pub(crate) fn held_groups(hashers: &mut [Hasher], held: &[usize], platform: Platform) {
     if held.len() <= 4 {
         held_groups_in::<4, 32>(hashers, held, platform);
@@ -210,7 +210,7 @@ fn held_groups_in<const S: usize, const MAX_PARENTS: usize>(hashers: &mut [Hashe
         crate::each::hash_held_leaves_serial(hashers, held, Platform::NEON, level);
     }
 
-    // 2. Four parent levels across all `n` stages (<= 128 parents per level) on NEON output8.
+    // 2. Three (all-first-group) or four parent levels across all `n` stages (<= 128 parents per level) on NEON output8.
     crate::output_common::reduce_held_parents(hashers, held, level, next, Platform::NEON, |parents, out| {
         let mut inputs = crate::stack_vec::StackVec::<Input<'_>, MAX_PARENTS>::new();
         for j in 0..parents.len() {
@@ -226,14 +226,17 @@ fn held_groups_in<const S: usize, const MAX_PARENTS: usize>(hashers: &mut [Hashe
 #[inline(never)]
 pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [[u8; OUT_LEN]]) {
     use crate::output_common::FINALIZE_BATCH;
-    let platform = Platform::detect();
     for (w_chunk, o_chunk) in which.chunks(FINALIZE_BATCH).zip(out.chunks_mut(FINALIZE_BATCH)) {
         let mut plain = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
         let mut keyed = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
         let mut rest = crate::stack_vec::StackVec::<u8, FINALIZE_BATCH>::new();
+        let mut plain_allows_sme2 = matches!(Platform::detect(), Platform::SME2);
         for (k, &i) in w_chunk.iter().enumerate() {
             let k = u8::try_from(k).expect("window index < TABLE (128)");
             if hashers[i].is_plain_single_chunk_staged() {
+                if !matches!(hashers[i].platform(), Platform::SME2) {
+                    plain_allows_sme2 = false;
+                }
                 plain.push(k);
             } else if input(&hashers[i]).is_some() {
                 keyed.push(k);
@@ -241,8 +244,9 @@ pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [
                 rest.push(k);
             }
         }
+        let plain_platform = if plain_allows_sme2 { Platform::SME2 } else { Platform::NEON };
         if plain.len() >= 2 {
-            crate::output_common::finalize_staged_plain_by_blocks(hashers, w_chunk, plain.as_slice(), o_chunk, platform);
+            crate::output_common::finalize_staged_plain_by_blocks(hashers, w_chunk, plain.as_slice(), o_chunk, plain_platform);
         } else {
             crate::each::finalize_indices_serial(hashers, w_chunk, plain.as_slice(), o_chunk);
         }

@@ -231,7 +231,7 @@ byte-for-byte inverse and checks both external signatures under that same
 model. The kernel result can depend on only the first `64 * (blocks - 1)`
 bytes via that argument. This says nothing about actual addresses read,
 prefetch, alias safety, ABI, implicit cleanup, or code generation. The
-`hash_chunk_with` and `hash_two_chunks_unrolled` bodies are fingerprinted
+`hash_chunk_with`, `hash_whole_and_partial_k2`, and `hash_two_chunks_unrolled` bodies are fingerprinted
 review boundaries. The optional [machine-code check](#checking-the-arm64-macos-chunk-call)
 covers the first of these separately.
 
@@ -418,20 +418,19 @@ multi-chunk workers or an application binary.
 
 ## Per-lane compression with independent counters
 
-[Tweak.lean](Tweak.lean) checks the AArch64 Rust paths from both
-`Compressor::compress_many_at` (full 32-byte digests) and
-`Compressor::compress_many_at_trunc16` (16-byte truncated digests) through
-`compress_many_at_on`. For 16-, 32- and 64-byte input rows with one counter
+[Tweak.lean](Tweak.lean) checks the AArch64 Rust path from
+`Compressor::compress_many_at<N, OUT>` (both full 32-byte digests with `OUT = 32`
+and 16-byte truncated digests with `OUT = 16`) through `compress_many_at_on`.
+For 16-, 32- and 64-byte input rows with one counter
 and one output per lane, `Tweak.many32` and `Tweak.many` relate **each** result
 to the full 32 bytes or first 16 bytes of C2SP root compression on that lane's
-original input and `u64` counter. The flattened input length must fit in
-`usize`. `Tweak.xof32` and `Tweak.xof` identify the corresponding 32- or
+original input and `u64` counter. `Tweak.xof32` and `Tweak.xof` identify the corresponding 32- or
 16-byte XOF window at `64 * counter` for each counter below `2^58`, even when
 other counters are larger.
 
 The additional assumptions are `Tweak.Groups` (about `hash_packed_tweak_groups`) and `HashAll.Available` (taking the process-wide SME2 turn succeeds):
 it returns a count within the row, preserves the output length and supplies the
-correct 16- or 32-byte prefix on the flattened bytes. It can leave any suffix, including the
+correct 16- or 32-byte prefix on the row. It can leave any suffix, including the
 entire row, to the scalar loop. `Tweak.realized` exhibits that last case. This is
 **not** a proof of the SIMD worker. `Tweak.finish` proves the extracted scalar
 loop from any such prefix (polymorphically over both 16- and 32-byte outputs),
@@ -639,7 +638,7 @@ cached CPU-feature word) is still assumed. The batch kernels behind
 
 * **2-byte `HasherState` enum, `HintCode`, and re-entry guards ([hasher/State.lean](hasher/State.lean)).** Proves `HintCode::from_hint` exact page-quantized encoding and saturation at `253` (`1 MiB`), `HasherState::from_hint` produces `Ready c` with exact `hintCodeSpec` and `c ≤ 253`, `incremental::check_input_room` exact `2^64 - 1` message-length domain guard (`ok ()` iff `count + incoming < 2^64`, `fail .panic` otherwise), `Hasher::mark_finishing` `Ready → Finishing` duplicate-hasher detection, `Hasher::clear_finishing` exact `Finishing → Ready` hint-preserving transition (`clear_finishing (mark_finishing h) = ok (false, h)`), `Domain::is_plain`, exact overflow-free `HasherCore::count` and `Hasher::count`, and `Hasher::is_plain_single_chunk_staged`.
 * **Public `Hash` and `convenience::hash` ([hasher/HashApi.lean](hasher/HashApi.lean)).** Proves `Hash::{as_bytes, from_bytes}` roundtrip bijection, `Hash::from_slice` exact 32-byte acceptance/rejection, and `convenience::hash` dispatch with `Blake3.IV` and `flags = 0` against C2SP `Blake3.hash`.
-* **Lazy Merkle stack push & chunk-boundary rollover ([hasher/StackFill.lean](hasher/StackFill.lean)).** Proves `hasher::push` exact binary-counter merge (`popcount(counter - initial)`) + CV push, and `hasher::fill` across all three regimes (empty chunk no-op, partial-chunk accumulation with empty remainder and untouched stack, and full-chunk rollover computing `Output::chaining_value`, pushing onto `CvStack`, initializing `ChunkState::new key (counter + 1) flags platform`, and returning the exact unconsumed tail).
+* **Lazy Merkle stack push & chunk-boundary rollover ([hasher/StackFill.lean](hasher/StackFill.lean)).** Proves `hasher::push` exact binary-counter merge (`popcount(counter)`) + CV push, and `hasher::fill` across all three regimes (empty chunk no-op, partial-chunk accumulation with empty remainder and untouched stack, and full-chunk rollover computing `Output::chaining_value`, pushing onto `CvStack`, initializing `ChunkState::new key (counter + 1) flags platform`, and returning the exact unconsumed tail).
 * **Planted semantic fault controls ([hasher_controls.py](hasher_controls.py)).** Eleven planted Rust faults across `src/convenience.rs`, `src/incremental.rs`, `src/lib.rs`, and `src/hasher.rs` (wrong flags in `convenience::hash`, wrong `HintCode` threshold or saturation, `HasherState::from_hint` returning `Finishing` instead of `Ready`, off-by-one `check_input_room`, inverted `mark_finishing` or `Domain::is_plain`, `clear_finishing` dropping hints, strict `<` single-chunk staged bound, wrong `push` merge target, and skipped counter increment in `fill`), each translating cleanly and failing in its exact target Lean module (`HashApi`, `State`, or `StackFill`).
 
 ## Constant-time slice equality, C ABI descriptors, `Domain`/`Mode` key derivation, and parallel Merkle-tree algebra checks
@@ -665,7 +664,7 @@ cached CPU-feature word) is still assumed. The batch kernels behind
 [inc_check.py](inc_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 15 unmodified roots across `src/incremental.rs`, checking **26** additional source statements per profile:
 
 * **Construction, key extraction, and 16 KiB SIMD group-push ([inc/GroupPush.lean](inc/GroupPush.lean)).** Proves `Hasher::{new_with_domain, is_plain, fresh_key, take_held}` and `HasherCore::{count, merge_cv_stack, push_cv, push_group}`: exact fresh core construction, `Ready 0#u8` / length-hint state encoding, empty stage, key extraction, and aligned 16 KiB group push.
-* **Reset, `on_this_core`, 5-branch `root_output`, `finalize`, `finalize_xof`, and `update` ([inc/Lifecycle.lean](inc/Lifecycle.lean)).** Proves `Hasher::on_this_core` (core pinning and observational transparency on C2SP `finalize`), `HasherCore::reset` and `Hasher::reset`, and end-to-end `update` / `finalize` / `finalize_xof`.
+* **Reset, `on_this_core`, 5-branch `root_output`, `finalize`, `finalize_xof`, and `update` ([inc/Lifecycle.lean](inc/Lifecycle.lean)).** Proves `Hasher::on_this_core` (core pinning and observational transparency on C2SP `finalize`), `HasherCore::reset` and `Hasher::reset`, and end-to-end `update` / `finalize` / `finalize_xof`. **Proof boundary:** `crate::subtree_output` (used for aligned staged tails in `Hasher::root_output`) is an opaque extraction boundary contracted via `IncContract.subtree_output_exact` (preserving key, flags, starting chunk counter `first_chunk`, and represented bytes); `hasher::above` requires `node.first_chunk = counter`.
 * **Planted semantic fault controls ([inc_controls.py](inc_controls.py)).** Eleven planted Rust faults across `src/incremental.rs`, each translating cleanly and failing in its exact target Lean module (`GroupPush` or `Lifecycle`).
 
 ## Public `TreeHasher`, `last_max`, `left_len`, and `convenience::hash_xof` checks
@@ -673,34 +672,34 @@ cached CPU-feature word) is still assumed. The batch kernels behind
 [tree_check.py](tree_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 17 unmodified roots across `src/throughput.rs` and `src/convenience.rs`, checking **31** additional source statements per profile:
 
 * **Merkle split & right-edge byte budget ([tree/LeftAndLast.lean](tree/LeftAndLast.lean)).** Proves `throughput::left_len` exact equality with `1024 * Blake3.leftCount ((len + 1023) / 1024)`, C2SP Section 4.3.2 full-and-big bounds, and `throughput::last_max` right-edge limits.
-* **Public `TreeHasher` dispatch & `convenience::hash_xof` ([tree/RootAndApi.lean](tree/RootAndApi.lean)).** Proves `TreeHasher::{new, on_this_core, platform, turn, hash, hasher, compressor, subtree_cv, subtree_cv_under, subtree_halves, last_cv, root_hash}` and `convenience::hash_xof` exact C2SP equivalence and root truncation refusal.
-* **Planted semantic fault controls ([tree_controls.py](tree_controls.py)).** Sixteen planted Rust faults across `src/throughput.rs` and `src/convenience.rs`, each translating cleanly and failing in its exact target Lean module (`LeftAndLast` or `RootAndApi`).
+* **Public `TreeHasher` dispatch & `convenience::hash_xof` ([tree/RootAndApi.lean](tree/RootAndApi.lean)).** Proves `TreeHasher::{new, on_this_core, platform, turn, hash, hasher, compressor, subtree_cv, subtree_cv_under, subtree_halves, last_cv, root_hash}` and `convenience::hash_xof` exact C2SP equivalence (including `r.inner.counter = 0`, `r.inner.platform = .detected`, `r.position_within_block = 0`, and `r.cache_valid = false`) and root truncation refusal. **Proof boundary:** `crate::subtree_output` and `crate::prefetch_cold` are opaque extraction boundaries contracted via `TreeContract.{subtree_output_exact, prefetch_cold_total}` (`subtree_output_exact` establishes the mathematical C2SP subtree XOF stream and `counter = 0` at `ctr = 0`).
+* **Planted semantic fault controls ([tree_controls.py](tree_controls.py)).** Seventeen planted Rust faults across `src/throughput.rs` and `src/convenience.rs`, each translating cleanly and failing in its exact target Lean module (`LeftAndLast` or `RootAndApi`).
 
 ## Batch, `Prepared`/`Part` slot layout (`#458`), `many::assert_slots` OOB guard (`#419`), and SME2 batch-sizing checks
 
-[batch_check.py](batch_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 18 unmodified pure-Rust roots across `src/block.rs`, `src/many.rs`, `src/ffi_packed.rs`, and `src/ffi_tweak.rs` with **zero runtime hooks / zero external crate axioms**, checking **32** additional source statements per profile:
+[batch_check.py](batch_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 19 unmodified pure-Rust roots across `src/block.rs`, `src/many.rs`, `src/ffi_packed.rs`, and `src/ffi_tweak.rs` with **zero runtime hooks / zero external crate axioms**, checking **32** additional source statements per profile:
 
-* **Whole-block `Batch`, `Part::from_checked_slots` (`#458`), and `Prepared::part` ([batch/BlockSlots.lean](batch/BlockSlots.lean)).** Proves `block::blocks_per`, `block::batch_slot_bytes`, `Batch::from_blocks`, `Part::from_checked_slots`, and `Prepared::part` alignment, overflow, and bounds checks.
+* **Whole-block `Batch`, `Part::{from_checked_slots, part}` (`#458`), and `Prepared::part` ([batch/BlockSlots.lean](batch/BlockSlots.lean)).** Proves `block::blocks_per`, `block::batch_slot_bytes`, `Batch::from_blocks`, `Part::from_checked_slots`, `Part::part`, and `Prepared::part` alignment, overflow, and bounds checks.
 * **`many::assert_slots` (`#419`) and SME2 batch-sizing planner ([batch/ManySlots.lean](batch/ManySlots.lean)).** Proves `many::slot_len`, `many::packed`, `many::assert_slots` exact bounds/zero-padding acceptance and OOB refusal, and SME2 batch-sizing bounds.
 * **32-bit counter-wrap soundness guards & tweak flags ([batch/WrapGuards.lean](batch/WrapGuards.lean)).** Proves `ffi_packed::non_wrap_u32_len` returns the exact maximal non-carrying segment length; `ffi_tweak::tweak_root_flags` preserves input flags, sets `CHUNK_START | CHUNK_END | ROOT`, and sets bit 8 (`PACKED_TRUNC16_BIT`) iff `OUT == 16`; and `ffi_tweak::merkle_batch_no_u32_wrap` exactly implements its conservative acceptance predicate (`MerkleBatchNoWrap`), whose acceptance guarantees an invariant counter high word (`t_hi`) for every zipped lane and every specified Merkle node level `h < height`. The SIMD kernels themselves are outside these proofs.
 * **Planted semantic fault controls ([batch_controls.py](batch_controls.py)).** Nineteen planted Rust faults across `src/block.rs`, `src/many.rs`, `src/ffi_packed.rs`, and `src/ffi_tweak.rs`, each translating cleanly and failing in its exact target Lean module (`BlockSlots`, `ManySlots`, or `WrapGuards`).
 
 ## Counter-range segmentation, AArch64 sequential ladder, and `Compressor::compress_counter_range`
 
-[range_check.py](range_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 6 unmodified roots across `src/ffi_tweak.rs` and `src/throughput.rs`, checking **8** additional source statements per profile:
+[range_check.py](range_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 5 unmodified roots across `src/ffi_tweak.rs` and `src/throughput.rs`, checking **7** additional source statements per profile:
 
 * **Non-wrap counter segmentation & AArch64 sequential ladder ([range/Ladder.lean](range/Ladder.lean)).** Proves `ffi_tweak::for_non_wrap_u32_segments` partitions any output slice into contiguous non-wrapping `u32` counter segments (each lane `i` receives `start_counter.wrapping_add(i)` with constant high 32-bit word within each segment) and `ffi_tweak::run_seq_aarch64_ladder` runs the hybrid, SME2 16-lane, and NEON 11-lane passes (including overlapping trailing passes) and returns `(done, seg_out)` with `done ≤ seg_out.len`, progress bounds `seg_out.len - done < 11` (and `< 4` whenever `overlap_tail = true` and `11 ≤ seg_out.len`), and every completed lane `j < done` filled with `f j`.
-* **Tiled & single-block counter-range dispatch ([range/CounterRange.lean](range/CounterRange.lean)).** Proves `ffi_tweak::compress_tiled_range`, `ffi_tweak::compress_counter_range_on` (exact per-lane output for every element across its `input.len()` dispatch — `0`, `16`, `32`, `64`, and the general scalar loop — plus refusal of `input.len() > 64` and refusal of `OUT ∉ {16, 32}`), `Compressor::compress_counter_range`, and `Compressor::compress_counter_range_trunc16` (including the `out.len() >= SME2_SIZED_BATCH` turn-sizing argument). **Proof boundary:** `CounterRange.lean` proves these theorems conditionally on `CounterRangeHost` (`compress_range0_on` and `compress_range16_on` are opaque extraction boundaries contracted via `hrange0`/`hrange16`, `compress_many_at_on` and `compress_one_at` are contracted via `ManySpec`/`hone`, and `turn_if` is contracted via `hturn`); `CounterRange.lean` does not compose `Ladder.lean`, and the underlying SIMD kernels remain outside these proofs.
+* **Tiled & single-block counter-range dispatch ([range/CounterRange.lean](range/CounterRange.lean)).** Proves `ffi_tweak::compress_tiled_range`, `ffi_tweak::compress_counter_range_on` (exact per-lane output for every element across its `input.len()` dispatch — `0`, `16`, `32`, `64`, and the general scalar loop — plus refusal of `input.len() > 64` and refusal of `OUT ∉ {16, 32}`), and polymorphic `Compressor::compress_counter_range<OUT>` for both `OUT = 16` and `OUT = 32` (including the `out.len() >= SME2_SIZED_BATCH` turn-sizing argument). **Proof boundary:** `CounterRange.lean` proves these theorems conditionally on `CounterRangeHost` (`compress_range0_on` and `compress_range16_on` are opaque extraction boundaries contracted via `hrange0`/`hrange16`, `compress_many_at_on` and `compress_one_at` are contracted via `ManySpec`/`hone`, and `turn_if` is contracted via `hturn`); `CounterRange.lean` does not compose `Ladder.lean`, and the underlying SIMD kernels remain outside these proofs.
 * **Planted semantic fault controls ([range_controls.py](range_controls.py)).** Thirteen planted Rust faults across `src/ffi_tweak.rs` and `src/throughput.rs` (including both overlap-offset and progress/remainder faults on `run_seq_aarch64_ladder`), each translating cleanly and failing in its exact target Lean module (`Ladder` or `CounterRange`).
 
 ## Parallel Merkle paths, `Compressor` batch/Merkle APIs, `Platform::own_core`, and `TreeHasher::{parent_cv, last_parent_cv}`
 
-[merkle_check.py](merkle_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 12 unmodified roots across `src/ffi_tweak.rs`, `src/throughput.rs`, and `src/platform.rs`, checking **20** additional source statements per profile:
+[merkle_check.py](merkle_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 10 unmodified roots across `src/ffi_tweak.rs`, `src/throughput.rs`, and `src/platform.rs`, checking **18** additional source statements per profile:
 
-* **Parallel Merkle paths & eight public `Compressor` methods ([merkle/MerklePaths.lean](merkle/MerklePaths.lean)).** Proves `ffi_tweak::compress_merkle_paths_on` empty fast path, per-lane agreement with `laneRoot` (parameterized by arbitrary `LeafOracle` and `PathOracle` functions) across SME2 16-lane, NEON 8-lane, and scalar tail passes (for both `leaf_counters = None` and `Some(lc)`), and five fail-closed refusal theorems (`indices.len() != out.len()`, `node_base_counters.len() != out.len()`, `leaf_counters.len() != out.len()`, and—for non-empty output with representable size arithmetic—`record_stride < height + 1` and `records.len() < needed`), plus eight public `Compressor` entry points: `compress_many_at{,_trunc16}`, `compress_many_32_sequential{,_trunc16}`, `compress_chains_16{,_strided}_trunc16`, and `compress_merkle_paths_trunc16` (checking `out.len() >= SME2_SIZED_BATCH` turn sizing and domain/platform forwarding), and `compress_merkle_path_trunc16` (checking `self.platform()` dispatch and domain forwarding).
+* **Parallel Merkle paths & six public `Compressor` methods ([merkle/MerklePaths.lean](merkle/MerklePaths.lean)).** Proves `ffi_tweak::compress_merkle_paths_on` empty fast path, per-lane agreement with `laneRoot` (parameterized by arbitrary `LeafOracle` and `PathOracle` functions) across SME2 16-lane, NEON 8-lane, and scalar tail passes (for both `leaf_counters = None` and `Some(lc)`), and five fail-closed refusal theorems (`indices.len() != out.len()`, `node_base_counters.len() != out.len()`, `leaf_counters.len() != out.len()`, and—for non-empty output with representable size arithmetic—`record_stride < height + 1` and `records.len() < needed`), plus six public `Compressor` entry points: polymorphic `compress_many_at<N, OUT>`, polymorphic `compress_many_32_sequential<OUT>`, `compress_chains_16{,_strided}`, and `compress_merkle_paths_16` (checking `out.len() >= SME2_SIZED_BATCH` turn sizing and domain/platform forwarding), and `compress_merkle_path_16` (checking `self.platform()` dispatch and domain forwarding).
 * **`Platform::own_core` & `TreeHasher::{parent_cv, last_parent_cv}` ([merkle/Parents.lean](merkle/Parents.lean)).** Proves `Platform::own_core` maps `SME2 -> NEON` and preserves `NEON -> NEON`; `TreeHasher::parent_cv` accepts valid sibling `Cv` pairs (even `left.index`, `right.place == left.place + 1`), hashes with `flags | PARENT`, computes exact parent coordinate `(level + 1, left.index / 2)`, and refuses non-siblings; and `TreeHasher::last_parent_cv` accepts valid `(Cv, LastCv)` sibling pairs (`right.first_chunk == (left.index + 1) << level`), computes exact `(index << level, (1024 << level) + right.len)`, and refuses non-siblings.
 * **Proof boundary:** All theorems are proved conditionally on the universally quantified `MerkleHost` contract (zero extraction axioms): `MerklePaths.lean` proves agreement relative to arbitrary `LeafOracle` / `PathOracle` functions and prefix-correct `MerkleGroupsSpec` (which permits zero SIMD progress since the scalar tail loop finishes all remaining lanes), not an independent BLAKE3 Merkle-root specification. The opaque SIMD/packed helpers (`run_merkle_groups`, `compress_merkle_path_on`, `compress_one_at`, `compress_many_at_on`, `compress_many_32_seq_on`, `compress_chains_16{,_strided}_on`), the two group-runner closure bodies (`closure_1`, `closure_2`), `Platform::detect`, `Compressor::turn_if`, `Sme2Turn::drop`, and `aarch64_parent_compress` remain outside these proofs. In the `release` profile, the single `1#i32` shift literal inside `throughput::parent_place` is reversibly bound via `IScalar.hcast .U32 1#i32` (matching `batch_check.py`).
-* **Planted semantic fault controls ([merkle_controls.py](merkle_controls.py)).** Twenty-one planted Rust faults across all 12 roots in `src/ffi_tweak.rs`, `src/throughput.rs`, and `src/platform.rs`, each translating cleanly and failing in its exact target Lean module (`MerklePaths` or `Parents`).
+* **Planted semantic fault controls ([merkle_controls.py](merkle_controls.py)).** Twenty-one planted Rust faults across all 10 roots in `src/ffi_tweak.rs`, `src/throughput.rs`, and `src/platform.rs`, each translating cleanly and failing in its exact target Lean module (`MerklePaths` or `Parents`).
 
 ## Pure-Rust `Hash`/`ContextKey` conversions, `subtree_len`, `Blocks`, and `Batch`
 
@@ -839,16 +838,16 @@ python3 -I -B tools/verify/api/threads_controls.py "$HOME/tmp/controls-threads"
 # Public Hasher / HasherCore streaming lifecycle (26 statements, 11 fault controls):
 python3 -I -B tools/verify/api/inc_check.py "$HOME/tmp/check-inc"
 python3 -I -B tools/verify/api/inc_controls.py "$HOME/tmp/controls-inc"
-# Public TreeHasher, last_max, left_len, and convenience::hash_xof (31 statements, 16 fault controls):
+# Public TreeHasher, last_max, left_len, and convenience::hash_xof (31 statements, 17 fault controls):
 python3 -I -B tools/verify/api/tree_check.py "$HOME/tmp/check-tree"
 python3 -I -B tools/verify/api/tree_controls.py "$HOME/tmp/controls-tree"
 # Zero-axiom Batch/Part/Prepared slot layout (#458), many::assert_slots (#419), SME2 batch-sizing, and u32 counter-wrap soundness guards (32 statements, 19 fault controls):
 python3 -I -B tools/verify/api/batch_check.py "$HOME/tmp/check-batch"
 python3 -I -B tools/verify/api/batch_controls.py "$HOME/tmp/controls-batch"
-# Counter-range segmentation, AArch64 sequential ladder, and Compressor::compress_counter_range (8 statements, 13 fault controls):
+# Counter-range segmentation, AArch64 sequential ladder, and Compressor::compress_counter_range (7 statements, 13 fault controls):
 python3 -I -B tools/verify/api/range_check.py "$HOME/tmp/check-range"
 python3 -I -B tools/verify/api/range_controls.py "$HOME/tmp/controls-range"
-# Parallel Merkle paths, Compressor batch/Merkle APIs, Platform::own_core, and TreeHasher::{parent_cv, last_parent_cv} (20 statements, 21 fault controls):
+# Parallel Merkle paths, Compressor batch/Merkle APIs, Platform::own_core, and TreeHasher::{parent_cv, last_parent_cv} (18 statements, 21 fault controls):
 python3 -I -B tools/verify/api/merkle_check.py "$HOME/tmp/check-merkle"
 python3 -I -B tools/verify/api/merkle_controls.py "$HOME/tmp/controls-merkle"
 # Pure-Rust Hash/ContextKey conversions, subtree_len, Blocks, and Batch (16 statements, 20 fault controls):

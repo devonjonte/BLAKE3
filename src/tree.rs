@@ -41,8 +41,9 @@ pub trait Kernels {
 }
 
 /// The largest power of two strictly below `n` (`n >= 2`), in chunks/leaves:
-/// shared with `each::subtree` (`tree::left_len` delegates to `throughput::left_len`).
+/// used by x86-64 `many::hash_many_tree` (`tree::left_len` delegates to `throughput::left_len`).
 #[inline]
+#[cfg(target_arch = "x86_64")]
 pub(crate) const fn left_chunks(n: usize) -> usize {
     assert!(n >= 2, "left_chunks requires at least 2 leaves");
     // Largest power of two at most `n - 1` from its top 1-bit: no doubling

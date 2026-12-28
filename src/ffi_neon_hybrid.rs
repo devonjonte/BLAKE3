@@ -842,6 +842,70 @@ pub fn hash_chunk_slice_unrolled(input: &[u8], key: &CVWords, counter: u64, flag
     hash_chunk_slice::<true>(input, key, counter, flags, end_flags, out);
 }
 
+/// Shared `k2` + (`c1u` or `c1`) paired-chunk helper for one whole 1,024-byte
+/// chunk (`c0`) beside a partial chunk of `2..=16` blocks (`partial.len() > 64`
+/// and `partial.len() < CHUNK_LEN`, `sha3_detected() == true`): hashes the
+/// `paired` whole shared prefix blocks side by side on `k2`, then finishes `c0`'s
+/// remaining `16 - paired` blocks and `partial`'s final block via
+/// [`hash_chunk_with::<UNROLLED>`] (keeping cold `c1` and hot `c1u` distinct).
+#[inline(always)]
+unsafe fn hash_whole_and_partial_k2<const UNROLLED: bool>(
+    c0: &[u8; CHUNK_LEN],
+    partial: &[u8],
+    key: &CVWords,
+    counter: u64,
+    flags: u8,
+    flags_start: u8,
+    flags_end: u8,
+    out0: &mut [u8; OUT_LEN],
+    out1: &mut [u8; OUT_LEN],
+) {
+    let paired = partial.len().div_ceil(BLOCK_LEN) - 1;
+    let mut halfway = [0u8; 2 * OUT_LEN];
+    let table = [c0.as_ptr(), partial.as_ptr()];
+    let packed_pair = flags as u64 | (flags_start as u64) << 8 | (BLOCK_LEN as u64) << 24;
+    crate::ran_kernel(asm::blake3_servil_hybrid_k2 as *const ());
+    // Sound: `paired` is in `1..=15`, `c0` is 1024 B, `partial` has `> paired * 64`
+    // readable bytes, `halfway` holds 2 CVs, and caller verified SHA-3.
+    unsafe {
+        asm::blake3_servil_hybrid_k2(table.as_ptr(), paired as u64, key.as_ptr(), counter, packed_pair, halfway.as_mut_ptr());
+    }
+    let cv0 = crate::platform::words_from_le_bytes_32(halfway[..OUT_LEN].try_into().unwrap());
+    let rest_blocks = CHUNK_LEN / BLOCK_LEN - paired;
+    let rest_ptr = c0[paired * BLOCK_LEN..].as_ptr();
+    let last_whole: &[u8; BLOCK_LEN] = c0[CHUNK_LEN - BLOCK_LEN..].try_into().unwrap();
+    // Sound: `rest_blocks` is in `1..=15` and `c0` holds `rest_blocks * 64` bytes ending at `last_whole`.
+    unsafe {
+        hash_chunk_with::<UNROLLED>(rest_ptr, rest_blocks, last_whole, u8::try_from(BLOCK_LEN).unwrap(), &cv0, counter, flags, 0, flags_end, out0);
+    }
+    let cv1 = crate::platform::words_from_le_bytes_32(halfway[OUT_LEN..].try_into().unwrap());
+    let last_slice = &partial[paired * BLOCK_LEN..];
+    let mut pad;
+    let last_block: &[u8; BLOCK_LEN] = match last_slice.try_into() {
+        Ok(full) => full,
+        Err(_) => {
+            pad = [0u8; BLOCK_LEN];
+            pad[..last_slice.len()].copy_from_slice(last_slice);
+            &pad
+        }
+    };
+    // Sound: `blocks == 1` and `last_block` holds 64 initialized bytes.
+    unsafe {
+        hash_chunk_with::<UNROLLED>(
+            last_block.as_ptr(),
+            1,
+            last_block,
+            u8::try_from(last_slice.len()).expect("tail <= 64"),
+            &cv1,
+            counter + 1,
+            flags,
+            0,
+            flags_end,
+            out1,
+        );
+    }
+}
+
 /// Safe two-chunk (`1025..=2048 B`) child-CV pair on unrolled `c1u` (+ `k2`
 /// when SHA-3 is available) for `TreeHasher` and `Pipeline`.
 pub fn hash_two_chunks_unrolled(input: &[u8], key: &CVWords, counter: u64, flags: u8) -> [[u8; OUT_LEN]; 2] {
@@ -860,59 +924,11 @@ pub fn hash_two_chunks_unrolled(input: &[u8], key: &CVWords, counter: u64, flags
         return out;
     }
     if rest.len() > BLOCK_LEN && sha3_detected() {
-        let paired = rest.len().div_ceil(BLOCK_LEN) - 1;
-        let mut halfway = [0u8; 2 * OUT_LEN];
-        let table = [c0.as_ptr(), rest.as_ptr()];
-        let packed_pair = flags as u64 | (crate::CHUNK_START as u64) << 8 | (BLOCK_LEN as u64) << 24;
-        crate::ran_kernel(asm::blake3_servil_hybrid_k2 as *const ());
-        // Sound: `paired` is in 1..=15, `c0` is 1024 B, `rest` has `> paired * 64` bytes, and `sha3_detected()` is true.
+        let c0_arr: &[u8; CHUNK_LEN] = c0.try_into().unwrap();
+        let [out0, out1] = &mut out;
+        // Sound: `rest.len()` is in `65..=1023`, `c0_arr` is 1024 B, and `sha3_detected()` is true.
         unsafe {
-            asm::blake3_servil_hybrid_k2(table.as_ptr(), paired as u64, key.as_ptr(), counter, packed_pair, halfway.as_mut_ptr());
-        }
-        let cv0 = crate::platform::words_from_le_bytes_32(halfway[..OUT_LEN].try_into().unwrap());
-        let rest_blocks = CHUNK_LEN / BLOCK_LEN - paired;
-        let rest_ptr = c0[paired * BLOCK_LEN..].as_ptr();
-        let last_whole: &[u8; BLOCK_LEN] = c0[CHUNK_LEN - BLOCK_LEN..].try_into().unwrap();
-        // Sound: `rest_blocks` is in 1..=15 and `c0` holds `rest_blocks * 64` bytes ending at `last_whole`.
-        unsafe {
-            hash_chunk_with::<true>(
-                rest_ptr,
-                rest_blocks,
-                last_whole,
-                u8::try_from(BLOCK_LEN).unwrap(),
-                &cv0,
-                counter,
-                flags,
-                0,
-                crate::CHUNK_END,
-                &mut out[0],
-            );
-        }
-        let cv1 = crate::platform::words_from_le_bytes_32(halfway[OUT_LEN..].try_into().unwrap());
-        let last_slice = &rest[paired * BLOCK_LEN..];
-        let mut pad;
-        let last_block: &[u8; BLOCK_LEN] = match last_slice.try_into() {
-            Ok(full) => full,
-            Err(_) => {
-                pad = [0u8; BLOCK_LEN];
-                pad[..last_slice.len()].copy_from_slice(last_slice);
-                &pad
-            }
-        };
-        // Sound: `blocks == 1` and `last_block` holds 64 initialized bytes.
-        unsafe {
-            hash_chunk_with::<true>(
-                last_block.as_ptr(),
-                1,
-                last_block,
-                u8::try_from(last_slice.len()).expect("tail <= 64"),
-                &cv1,
-                counter + 1,
-                flags,
-                0,
-                crate::CHUNK_END,
-                &mut out[1],
-            );
+            hash_whole_and_partial_k2::<true>(c0_arr, rest, key, counter, flags, crate::CHUNK_START, crate::CHUNK_END, out0, out1);
         }
         return out;
     }
@@ -1025,49 +1041,12 @@ pub unsafe fn hash_chunks_with_partial(
     let (chunks, counter, out) = (&chunks[lead..], counter + lead as u64, &mut out[lead * OUT_LEN..]);
     let n = chunks.len();
     if n == 1 {
-        // One whole chunk + a partial chunk of 2..=16 blocks (`1089..=2047 B`):
-        // hash the first `paired` whole blocks of both chunks side by side on
-        // `k2` (2-lane NEON `xar` pair, zero duplicate lane and zero stack copy),
-        // then finish the whole chunk's remaining `16 - paired` blocks and the
-        // partial chunk's single final block on `c1`.
-        let paired = partial.len().div_ceil(BLOCK_LEN) - 1;
-        let mut halfway = [0u8; 2 * OUT_LEN];
-        let table = [chunks[0].as_ptr(), partial.as_ptr()];
-        let packed_pair = flags as u64 | (flags_start as u64) << 8 | (BLOCK_LEN as u64) << 24;
-        crate::ran_kernel(asm::blake3_servil_hybrid_k2 as *const ());
-        // Sound: `paired` is in 1..=15, `chunks[0]` is 1024 B and `partial` has
-        // `> paired * 64` readable bytes, `halfway` holds 2 CVs, and caller verified SHA-3.
+        let (out0, rest_out) = out.split_at_mut(OUT_LEN);
+        let out0: &mut [u8; OUT_LEN] = out0.try_into().unwrap();
+        let out1: &mut [u8; OUT_LEN] = (&mut rest_out[..OUT_LEN]).try_into().unwrap();
+        // Sound: `partial.len()` is in `65..=1023`, `chunks[0]` is 1024 B, and `sha3_detected()` was asserted above.
         unsafe {
-            asm::blake3_servil_hybrid_k2(table.as_ptr(), paired as u64, key.as_ptr(), counter, packed_pair, halfway.as_mut_ptr());
-        }
-        // Whole chunk's remaining `16 - paired` blocks from its intermediate CV.
-        let cv0 = crate::platform::words_from_le_bytes_32(halfway[..OUT_LEN].try_into().unwrap());
-        let rest_blocks = CHUNK_LEN / BLOCK_LEN - paired;
-        let rest_ptr = chunks[0][paired * BLOCK_LEN..].as_ptr();
-        let last_whole = chunks[0][CHUNK_LEN - BLOCK_LEN..].as_ptr();
-        let packed_rest = flags as u64 | (flags_end as u64) << 16 | (BLOCK_LEN as u64) << 24;
-        crate::ran_kernel(asm::blake3_servil_hybrid_c1 as *const ());
-        // Sound: `rest_blocks` is in 1..=15, `rest_ptr` reaches `rest_blocks * 64` bytes
-        // ending at `last_whole`, and `out[..OUT_LEN]` is writable.
-        unsafe {
-            asm::blake3_servil_hybrid_c1(rest_ptr, rest_blocks as u64, cv0.as_ptr(), counter, packed_rest, out.as_mut_ptr(), last_whole);
-        }
-        // Partial chunk's final block (`1..=64` bytes) from its intermediate CV.
-        let cv1 = crate::platform::words_from_le_bytes_32(halfway[OUT_LEN..].try_into().unwrap());
-        let last_slice = &partial[paired * BLOCK_LEN..];
-        let mut pad;
-        let last_ptr = if last_slice.len() == BLOCK_LEN {
-            last_slice.as_ptr()
-        } else {
-            pad = [0u8; BLOCK_LEN];
-            pad[..last_slice.len()].copy_from_slice(last_slice);
-            pad.as_ptr()
-        };
-        let packed_last = flags as u64 | (flags_end as u64) << 16 | (last_slice.len() as u64) << 24;
-        crate::ran_kernel(asm::blake3_servil_hybrid_c1 as *const ());
-        // Sound: `blocks == 1`, `last_ptr` reaches 64 initialized bytes, and `out[OUT_LEN..2 * OUT_LEN]` is writable.
-        unsafe {
-            asm::blake3_servil_hybrid_c1(last_ptr, 1, cv1.as_ptr(), counter + 1, packed_last, out[OUT_LEN..].as_mut_ptr(), last_ptr);
+            hash_whole_and_partial_k2::<false>(chunks[0], partial, key, counter, flags, flags_start, flags_end, out0, out1);
         }
         return;
     }

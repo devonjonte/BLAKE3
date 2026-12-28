@@ -1,9 +1,9 @@
 """Extract unmodified blake3-servil-core counter-range & AArch64 sequential-ladder
 APIs (`ffi_tweak::{for_non_wrap_u32_segments, run_seq_aarch64_ladder,
 compress_tiled_range, compress_counter_range_on}` and
-`Compressor::{compress_counter_range, compress_counter_range_trunc16}`) with
-Charon + Aeneas, prove 8 zero-runtime-axiom Lean claims, and replay the exported
-proof certificate with leanchecker in both dev and release profiles.
+`Compressor::compress_counter_range`) with Charon + Aeneas, prove 7
+zero-runtime-axiom Lean claims, and replay the exported proof certificate with
+leanchecker in both dev and release profiles.
 
 Run from the repository root:
     python3 tools/verify/api/range_check.py [OUTPUT_DIR] [TARGET]
@@ -41,7 +41,6 @@ START_FROM = (
     'crate::ffi_tweak::compress_tiled_range',
     'crate::ffi_tweak::compress_counter_range_on',
     'crate::throughput::Compressor::compress_counter_range',
-    'crate::throughput::Compressor::compress_counter_range_trunc16',
 )
 
 OPAQUE = (
@@ -65,7 +64,6 @@ CLAIMS = (
     'RangeVerify.compress_counter_range_on_refuses_too_long',
     'RangeVerify.compress_counter_range_on_refuses_bad_width',
     'RangeVerify.compressor_compress_counter_range_exact',
-    'RangeVerify.compressor_compress_counter_range_trunc16_exact',
 )
 
 DEFINITIONS = (
@@ -74,7 +72,6 @@ DEFINITIONS = (
     'range_api.ffi_tweak.compress_tiled_range',
     'range_api.ffi_tweak.compress_counter_range_on',
     'range_api.throughput.Compressor.compress_counter_range',
-    'range_api.throughput.Compressor.compress_counter_range_trunc16',
 )
 
 SIGNATURES = """import Claims
@@ -186,48 +183,27 @@ open Aeneas Aeneas.Std Result range_api RangeVerify
         ffi_tweak.compress_counter_range_on input start_counter key flags outputs platform = fail .assertionFailure)
 
 #check (@compressor_compress_counter_range_exact :
-    ∀ [host : CounterRangeHost] (spec : Spec) (self : throughput.Compressor)
-      (input : Slice U8), input.val.length ≤ 64 →
-      ∀ (start_counter : U64) (out : Slice (Array U8 32#usize)) (turn : platform.Sme2Turn),
+    ∀ [host : CounterRangeHost] (spec : Spec) {OUT : Usize},
+      (OUT = 16#usize ∨ OUT = 32#usize) →
+      ∀ (self : throughput.Compressor) (input : Slice U8), input.val.length ≤ 64 →
+      ∀ (start_counter : U64) (out : Slice (Array U8 OUT)) (turn : platform.Sme2Turn),
         host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn →
         (input.val.length = 0 → ∃ out',
           host.compress_range0_on start_counter self.domain.key self.domain.flags out turn.platform = ok out' ∧
           out'.val.length = out.val.length ∧
-          ∀ j, j < out.val.length → out'.val[j]? = some (spec 32#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags)) →
+          ∀ j, j < out.val.length → out'.val[j]? = some (spec OUT input.val (ctrAt start_counter j) self.domain.key self.domain.flags)) →
         (input.val.length = 16 → ∃ out',
           host.compress_range16_on input start_counter self.domain.key self.domain.flags out turn.platform = ok out' ∧
           out'.val.length = out.val.length ∧
-          ∀ j, j < out.val.length → out'.val[j]? = some (spec 32#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags)) →
-        (input.val.length = 32 → ManySpec spec 32#usize 32#usize self.domain.key self.domain.flags turn.platform) →
-        (input.val.length = 64 → ManySpec spec 64#usize 32#usize self.domain.key self.domain.flags turn.platform) →
-        (∀ c : U64, host.compress_one_at 32#usize input c self.domain.key self.domain.flags turn.platform =
-          ok (spec 32#usize input.val c self.domain.key self.domain.flags)) →
+          ∀ j, j < out.val.length → out'.val[j]? = some (spec OUT input.val (ctrAt start_counter j) self.domain.key self.domain.flags)) →
+        (input.val.length = 32 → ManySpec spec 32#usize OUT self.domain.key self.domain.flags turn.platform) →
+        (input.val.length = 64 → ManySpec spec 64#usize OUT self.domain.key self.domain.flags turn.platform) →
+        (∀ c : U64, host.compress_one_at OUT input c self.domain.key self.domain.flags turn.platform =
+          ok (spec OUT input.val c self.domain.key self.domain.flags)) →
         ∃ out', throughput.Compressor.compress_counter_range self input start_counter out = ok out' ∧
           out'.val.length = out.val.length ∧
           ∀ j, j < out.val.length →
-            out'.val[j]? = some (spec 32#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags))
-
-#check (@compressor_compress_counter_range_trunc16_exact :
-    ∀ [host : CounterRangeHost] (spec : Spec) (self : throughput.Compressor)
-      (input : Slice U8), input.val.length ≤ 64 →
-      ∀ (start_counter : U64) (out : Slice (Array U8 16#usize)) (turn : platform.Sme2Turn),
-        host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn →
-        (input.val.length = 0 → ∃ out',
-          host.compress_range0_on start_counter self.domain.key self.domain.flags out turn.platform = ok out' ∧
-          out'.val.length = out.val.length ∧
-          ∀ j, j < out.val.length → out'.val[j]? = some (spec 16#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags)) →
-        (input.val.length = 16 → ∃ out',
-          host.compress_range16_on input start_counter self.domain.key self.domain.flags out turn.platform = ok out' ∧
-          out'.val.length = out.val.length ∧
-          ∀ j, j < out.val.length → out'.val[j]? = some (spec 16#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags)) →
-        (input.val.length = 32 → ManySpec spec 32#usize 16#usize self.domain.key self.domain.flags turn.platform) →
-        (input.val.length = 64 → ManySpec spec 64#usize 16#usize self.domain.key self.domain.flags turn.platform) →
-        (∀ c : U64, host.compress_one_at 16#usize input c self.domain.key self.domain.flags turn.platform =
-          ok (spec 16#usize input.val c self.domain.key self.domain.flags)) →
-        ∃ out', throughput.Compressor.compress_counter_range_trunc16 self input start_counter out = ok out' ∧
-          out'.val.length = out.val.length ∧
-          ∀ j, j < out.val.length →
-            out'.val[j]? = some (spec 16#usize input.val (ctrAt start_counter j) self.domain.key self.domain.flags))
+            out'.val[j]? = some (spec OUT input.val (ctrAt start_counter j) self.domain.key self.domain.flags))
 """
 
 

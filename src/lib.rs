@@ -794,6 +794,22 @@ fn hash_one_chunk_root(input: &[u8], key: &CVWords, flags: u8) -> Hash {
     Hash(out)
 }
 
+/// Unfinalized BLAKE3 root [`Output`] node for a contiguous `input` starting at
+/// chunk `counter` under `(key, flags, platform)`. Used directly by
+/// [`convenience::hash_xof`] (avoiding a 26 KiB streaming `Hasher`) and by
+/// [`Hasher::root_output`](crate::convenience::Hasher) for aligned staged tails
+/// (avoiding a 10 KiB temporary `CvStack`).
+pub(crate) fn subtree_output(input: &[u8], key: &CVWords, counter: u64, flags: u8, platform: Platform) -> Output {
+    if input.len() <= CHUNK_LEN {
+        let mut chunk = ChunkState::new(key, counter, flags, platform);
+        chunk.update(input);
+        return chunk.output();
+    }
+    let k = tree::PlatformKernels { key, flags, platform };
+    let [left, right] = tree::root_children(&k, input, 0, counter);
+    hasher::parent_output(&left, &right, key, flags, platform)
+}
+
 // The root hash of an input of one chunk or less. The whole blocks are read
 // in place, the final one too when it is full; a short final block (and the
 // empty block for the empty input) is copied into a zero-padded stack
@@ -958,44 +974,6 @@ pub fn initialize() {
 pub mod __private {
     pub use crate::many::assert_slots;
     pub use crate::platform::Sme2Turn;
-
-    /// Unsafe supertrait guarding [`crate::throughput::Prepared`].
-    ///
-    /// Safe external code cannot implement this trait (`E0200`). It is
-    /// `#[doc(hidden)]` and shared with `blake3-servil`'s owning batch types;
-    /// any `unsafe impl` must uphold every invariant below or memory safety
-    /// (including in `blake3-servil`'s multithreaded `Pipeline`) is violated.
-    ///
-    /// # Safety
-    ///
-    /// Implementors must guarantee all of the following for
-    /// [`crate::throughput::Prepared::bytes`],
-    /// [`crate::throughput::Prepared::message_len`], and
-    /// [`crate::throughput::Prepared::slot`]:
-    /// - **Deterministic & immutable:** repeated calls on the same `&self`
-    ///   without intervening `&mut self` mutation return identical `slot`,
-    ///   `message_len`, and `bytes` slices (no interior mutability or
-    ///   concurrent aliasing writes while borrowed).
-    /// - **Valid layout:** `slot > 0` and `bytes.len() % slot == 0`, and
-    ///   either **block-padded** (`slot == blocks_per(message_len) * BLOCK_LEN`,
-    ///   with every trailing byte `slot_bytes[message_len..slot] == 0` whenever
-    ///   `message_len > 0` — note `[[u8; 64]]` satisfies this with zero
-    ///   trailing padding) or **tightly packed** (`slot == message_len` with
-    ///   `message_len` equal to `16` or `32`).
-    /// - **Address stability across moves (for `'static` / `Pipeline` batches):**
-    ///   any `'static` implementor whose backing bytes may be handed to
-    ///   `blake3-servil`'s `Pipeline::batch` must store its bytes in stable
-    ///   heap or static memory (never inline inside `Self`), so that raw
-    ///   pointers derived from `bytes()` remain valid and unchanged if `self`
-    ///   is moved into worker storage and back out in `Event::Batch`.
-    ///
-    /// Safe external code cannot implement this trait:
-    /// ```compile_fail,E0200
-    /// use blake3_servil_core::__private::PreparedSealed;
-    /// struct Evil;
-    /// impl PreparedSealed for Evil {}
-    /// ```
-    pub unsafe trait PreparedSealed {}
 
     /// Blocks per message of `message_len` bytes (at least 1).
     #[inline]
@@ -1377,7 +1355,8 @@ fn prefetch_update_kernels(len: usize, platform: Platform) {
     if !neon_hybrid::sha3_detected() {
         return;
     }
-    let (mut counter, mut left) = (0u64, len);
+    let tail = len % STAGE_LEN;
+    let (mut counter, mut left) = (0u64, len - tail);
     while left > CHUNK_LEN {
         let subtree = hasher::subtree_len(counter, left);
         let chunks = subtree / CHUNK_LEN;
@@ -1393,6 +1372,9 @@ fn prefetch_update_kernels(len: usize, platform: Platform) {
         neon_hybrid::prefetch_tree_code(chunks.min(16), 0, chunks);
         counter += chunks as u64;
         left -= subtree;
+    }
+    if tail > CHUNK_LEN {
+        prefetch_kernels(tail, platform);
     }
 }
 

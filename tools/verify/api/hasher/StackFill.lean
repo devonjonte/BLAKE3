@@ -2,7 +2,7 @@ import State
 
 /-! Verification of `blake3_servil_core::hasher::{push, fill}`:
     - `hasher_push_exact`: exact lazy binary-counter Merkle-tree stack push
-      (`stack.merge(k, popcount(counter - initial))` then `stack.push(cv)`).
+      (`stack.merge(k, popcount(counter))` then `stack.push(cv)`).
     - `hasher_fill_empty_noop`: when `chunk.count = 0`, `hasher::fill` is a zero-cost
       no-op returning `(input, chunk, stack)` unchanged.
     - `hasher_fill_partial_no_rollover`: when `0 < chunk.count` and
@@ -11,7 +11,7 @@ import State
     - `hasher_fill_rollover_exact`: when `0 < chunk.count` and
       `chunk.count + input.len > 1024`, `hasher::fill` fills the remaining
       `1024 - chunk.count` bytes into `chunk`, pushes its `Output::chaining_value`
-      onto `stack` at target height `popcount(counter - initial)`, rolls `chunk` over
+      onto `stack` at target height `popcount(counter)`, rolls `chunk` over
       to `ChunkState::new k.key (counter + 1) k.flags k.platform`, and returns the
       exact remaining slice `input[1024 - chunk.count ..]`. -/
 open Aeneas Aeneas.Std Result hasher_api Checked
@@ -32,28 +32,22 @@ theorem hasher_ones_exact [HasherRuntime] (x : U64) :
   refine ⟨r, ?_, hr_v⟩
   simp only [hasher.ones, core.num.U64.count_ones, bind_ok]; rfl
 
-/-- **Theorem (`HasherVerify.hasher_push_exact`):** For any `initial ≤ counter`, `hasher::push`
-    merges `stack` down to target `popcount64 (counter - initial)` entries and pushes `cv` onto
-    the top (resulting stack length = `popcount64 (counter - initial) + 1` whenever
-    `popcount64 (counter - initial) ≤ stack.length`), identically in `dev` and `release`. -/
+/-- **Theorem (`HasherVerify.hasher_push_exact`):** `hasher::push` merges
+    `stack` down to target `popcount64 counter` entries and pushes `cv` onto
+    the top (resulting stack length = `popcount64 counter + 1` whenever
+    `popcount64 counter ≤ stack.length`), identically in `dev` and `release`. -/
 theorem hasher_push_exact [rt : HasherRuntime] (hc : RuntimeContract rt)
     {H : Type _} (hi : hasher.Hooks H) (k : hasher.Kernels H)
-    (stack : hasher.CvStack) (initial counter : U64) (hle : initial.val ≤ counter.val)
-    (cv : CvBytes) :
-    ∃ (diff : U64) (merged : hasher.CvStack),
-      diff.val = counter.val - initial.val ∧
-      hasher.push hi k stack initial cv counter = ok (merged ++ [cv]) ∧
-      merged.length ≤ max (popcount64 diff) stack.length ∧
-      (popcount64 diff ≤ stack.length → (merged ++ [cv]).length = popcount64 diff + 1) := by
-  obtain ⟨diff, hdiff_ok, hdiff_v, hdiff_ge⟩ := Checked.succeeds (UScalar.sub_spec
-    (x := counter) (y := initial) hle)
-  have hdiff_w : Std.lift (Std.U64.wrapping_sub counter initial) = ok diff :=
-    congrArg ok (wrapSub _ _ _ hdiff_ge hdiff_v)
-  obtain ⟨target, hones_ok, hones_v⟩ := hasher_ones_exact diff
+    (stack : hasher.CvStack) (counter : U64) (cv : CvBytes) :
+    ∃ merged : hasher.CvStack,
+      hasher.push hi k stack cv counter = ok (merged ++ [cv]) ∧
+      merged.length ≤ max (popcount64 counter) stack.length ∧
+      (popcount64 counter ≤ stack.length → (merged ++ [cv]).length = popcount64 counter + 1) := by
+  obtain ⟨target, hones_ok, hones_v⟩ := hasher_ones_exact counter
   obtain ⟨merged, hmerge_ok, hmlen_le, hmlen_eq⟩ := hc.cv_stack_merge_exact hi stack k target
-  refine ⟨diff, merged, hdiff_v, ?_, by rw [← hones_v]; exact hmlen_le,
+  refine ⟨merged, ?_, by rw [← hones_v]; exact hmlen_le,
           fun h => by rw [List.length_append, List.length_singleton, hmlen_eq (by rw [hones_v]; exact h), hones_v]⟩
-  simp only [hasher.push, And.intro hdiff_ok hdiff_w, bind_ok, hones_ok,
+  simp only [hasher.push, bind_ok, hones_ok,
              hasher.CvStack.merge, hmerge_ok, hasher.CvStack.push, hc.cv_stack_push_exact]
 
 /-- **Theorem (`HasherVerify.hasher_fill_empty_noop`):** When `chunk` is empty
@@ -61,9 +55,9 @@ theorem hasher_push_exact [rt : HasherRuntime] (hc : RuntimeContract rt)
     unchanged without performing any compression or stack mutation. -/
 theorem hasher_fill_empty_noop [HasherRuntime]
     {H : Type _} (hi : hasher.Hooks H) (k : hasher.Kernels H)
-    (chunk : hasher.ChunkState) (stack : hasher.CvStack) (initial : U64) (input : S U8)
+    (chunk : hasher.ChunkState) (stack : hasher.CvStack) (input : S U8)
     (hblk : chunk.blocks_compressed.val = 0) (hbuf : chunk.buf_len.val = 0) :
-    hasher.fill hi k chunk stack initial input = ok (input, chunk, stack) := by
+    hasher.fill hi k chunk stack input = ok (input, chunk, stack) := by
   obtain ⟨c, hc_ok, hc_v⟩ := chunk_state_count_val chunk (by omega) (by omega)
   have hc0 : c = 0#usize := by apply UScalar.eq_of_val_eq; rw [hc_v, hblk, hbuf, lit]
   subst hc0
@@ -75,14 +69,14 @@ theorem hasher_fill_empty_noop [HasherRuntime]
     identically in `dev` and `release`. -/
 theorem hasher_fill_partial_no_rollover [HasherRuntime]
     {H : Type _} (hi : hasher.Hooks H) (k : hasher.Kernels H)
-    (chunk chunk1 : hasher.ChunkState) (stack : hasher.CvStack) (initial : U64) (input : S U8)
+    (chunk chunk1 : hasher.ChunkState) (stack : hasher.CvStack) (input : S U8)
     (hblk : chunk.blocks_compressed.val ≤ 16) (hbuf : chunk.buf_len.val ≤ 64)
     (hpos : 0 < 64 * chunk.blocks_compressed.val + chunk.buf_len.val)
     (hfit : 64 * chunk.blocks_compressed.val + chunk.buf_len.val + input.val.length ≤ 1024)
     (cs : hasher.ChunkState) (back : hasher.ChunkState → hasher.ChunkState)
     (hupd : hasher.ChunkState.update chunk input = ok (cs, back)) (hback : back cs = chunk1) :
     ∃ rest : S U8,
-      hasher.fill hi k chunk stack initial input = ok (rest, chunk1, stack) ∧
+      hasher.fill hi k chunk stack input = ok (rest, chunk1, stack) ∧
       rest.val = [] := by
   obtain ⟨c, hc_ok, hc_v⟩ := chunk_state_count_val chunk hblk hbuf
   have hne0 : ¬ (c = 0#usize) := fun h => by have := congrArg UScalar.val h; rw [hc_v, lit] at this; omega
@@ -120,33 +114,31 @@ theorem hasher_fill_partial_no_rollover [HasherRuntime]
              hback, hr_ok, hrest_empty]
 
 /-- **Theorem (`HasherVerify.hasher_fill_rollover_exact`):** When `0 < chunk.count` and
-    `chunk.count + input.len > 1024` (with `initial ≤ counter < 2^64 - 1`), `hasher::fill`
+    `chunk.count + input.len > 1024` (with `counter < 2^64 - 1`), `hasher::fill`
     updates `chunk` with the exact `1024 - chunk.count` bytes needed to finish the chunk,
     computes its `Output::chaining_value`, pushes it onto `stack` at target
-    `popcount64 (counter - initial)`, rolls `chunk` over to
+    `popcount64 counter`, rolls `chunk` over to
     `ChunkState::new k.key (counter + 1) k.flags k.platform`, and returns the exact tail
     `input.drop (1024 - chunk.count)`, identically in `dev` and `release`. -/
 theorem hasher_fill_rollover_exact [rt : HasherRuntime] (hc : RuntimeContract rt)
     {H : Type _} (hi : hasher.Hooks H) (k : hasher.Kernels H)
-    (chunk chunk1 : hasher.ChunkState) (stack : hasher.CvStack) (initial : U64) (input : S U8)
+    (chunk chunk1 : hasher.ChunkState) (stack : hasher.CvStack) (input : S U8)
     (hblk : chunk.blocks_compressed.val ≤ 16) (hbuf : chunk.buf_len.val ≤ 64)
     (hpos : 0 < 64 * chunk.blocks_compressed.val + chunk.buf_len.val)
     (hgt : 1024 < 64 * chunk.blocks_compressed.val + chunk.buf_len.val + input.val.length)
     (hle_chunk : 64 * chunk.blocks_compressed.val + chunk.buf_len.val ≤ 1024)
-    (hinit : initial.val ≤ chunk1.chunk_counter.val)
     (hctr_lt : chunk1.chunk_counter.val + 1 < 2 ^ 64)
     (out1 : hasher.Output) (cv1 : CvBytes)
     (hupd : ∀ s : S U8, s.val = input.val.take (1024 - (64 * chunk.blocks_compressed.val + chunk.buf_len.val)) →
       ∃ cs back, hasher.ChunkState.update chunk s = ok (cs, back) ∧ back cs = chunk1)
     (hout : hasher.ChunkState.output chunk1 = ok out1)
     (hcv : hasher.Output.chaining_value out1 = ok cv1) :
-    ∃ (rest : S U8) (diff nextCtr : U64) (merged : hasher.CvStack) (chunk2 : hasher.ChunkState),
-      diff.val = chunk1.chunk_counter.val - initial.val ∧
+    ∃ (rest : S U8) (nextCtr : U64) (merged : hasher.CvStack) (chunk2 : hasher.ChunkState),
       nextCtr.val = chunk1.chunk_counter.val + 1 ∧
       rest.val = input.val.drop (1024 - (64 * chunk.blocks_compressed.val + chunk.buf_len.val)) ∧
       hasher.ChunkState.new k.key nextCtr k.flags k.platform = ok chunk2 ∧
-      hasher.fill hi k chunk stack initial input = ok (rest, chunk2, merged ++ [cv1]) ∧
-      (popcount64 diff ≤ stack.length → (merged ++ [cv1]).length = popcount64 diff + 1) := by
+      hasher.fill hi k chunk stack input = ok (rest, chunk2, merged ++ [cv1]) ∧
+      (popcount64 chunk1.chunk_counter ≤ stack.length → (merged ++ [cv1]).length = popcount64 chunk1.chunk_counter + 1) := by
   obtain ⟨c, hc_ok, hc_v⟩ := chunk_state_count_val chunk hblk hbuf
   have hne0 : ¬ (c = 0#usize) := fun h => by have := congrArg UScalar.val h; rw [hc_v, lit] at this; omega
   have h1024_eq : CHUNK_LEN = 1024#usize := by unfold CHUNK_LEN; rfl
@@ -174,8 +166,8 @@ theorem hasher_fill_rollover_exact [rt : HasherRuntime] (hc : RuntimeContract rt
   have hrest_nonempty : core.slice.Slice.is_empty rest = ok false := by
     have hpos_r : rest.val.length ≠ 0 := by rw [hrest_drop, List.length_drop]; omega
     simp [core.slice.Slice.is_empty, hpos_r]
-  obtain ⟨diff, merged, hdiff_v, hpush_ok, _, hmlen_eq⟩ :=
-    hasher_push_exact hc hi k stack initial chunk1.chunk_counter hinit cv1
+  obtain ⟨merged, hpush_ok, _, hmlen_eq⟩ :=
+    hasher_push_exact hc hi k stack chunk1.chunk_counter cv1
   obtain ⟨nextCtr, hnc_ok, hnc_v⟩ := Checked.succeeds (UScalar.add_spec
     (x := chunk1.chunk_counter) (y := 1#u64)
     (by rw [lit, UScalar.max, UScalarTy.U64_numBits_eq]; omega))
@@ -185,7 +177,7 @@ theorem hasher_fill_rollover_exact [rt : HasherRuntime] (hc : RuntimeContract rt
     { buf := Std.Array.repeat 64#usize 0#u8, cv := k.key, chunk_counter := nextCtr,
       buf_len := 0#u8, blocks_compressed := 0#u8, flags := k.flags, platform := k.platform }
   have hnew_ok : hasher.ChunkState.new k.key nextCtr k.flags k.platform = ok chunk2 := rfl
-  refine ⟨rest, diff, nextCtr, merged, chunk2, hdiff_v, hnc_v, hrest_drop, hnew_ok, ?_, hmlen_eq⟩
+  refine ⟨rest, nextCtr, merged, chunk2, hnc_v, hrest_drop, hnew_ok, ?_, hmlen_eq⟩
   simp only [hasher.fill, hc_ok, bind_ok, hne0, ↓reduceIte, And.intro hroom_ok hroom_w,
              Std.lift, htake_eq, core.slice.index.Slice.index, hs_ok, hupd_ok, uncurry_apply_pair,
              hback, hr_ok, hrest_nonempty, Bool.false_eq_true, hasher.ChunkState.impl.chunk_counter,

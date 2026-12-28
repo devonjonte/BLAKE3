@@ -40,12 +40,12 @@ theorem complete_trunc16 (startup : Ready host) (native : C1 host) (short : Shor
   simp only [call_trunc16,init,bind_ok,useCore]
   split
   · rename_i h
-    obtain ⟨y,run,post⟩ := compress_at_trunc16 startup native short ⟨d,own⟩ x t h
+    obtain ⟨y,run,post⟩ := compress_at_16 startup native short ⟨d,own⟩ x t h
     simp only [run,bind_ok,post,keys,flags]
   · rename_i h
     rw [trunc16_too_long startup _ _ _ (by omega),bind_fail]
 
-/-- For counters below 2^58, `Compressor::compress_at_trunc16` equals the first 16 bytes
+/-- For counters below 2^58, `Compressor::compress_at_16` equals the first 16 bytes
     of C2SP `Blake3.blake3` XOF output at byte offset `64 * t`. -/
 theorem xof_trunc16 (startup : Ready host) (native : C1 host) (short : Short host) (mode : DomainOf host m k f)
     (own : Bool) (x : S U8) (t : U64) (h : x.val.length ≤ 64) (ht : t.val < 2^58) :

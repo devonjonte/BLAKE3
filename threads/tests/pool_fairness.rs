@@ -83,7 +83,9 @@ fn share<T: Send + 'static>(make: impl Fn(usize) -> T + Send + Sync + 'static, c
 }
 
 fn blocks(len: usize, seed: u8) -> Vec<Block> {
-    (0..len.div_ceil(64).max(1)).map(|i| Block([(i as u8).wrapping_mul(31).wrapping_add(seed); 64])).collect()
+    let mut out: Vec<Block> = (0..len.div_ceil(64).max(1)).map(|i| Block([(i as u8).wrapping_mul(31).wrapping_add(seed); 64])).collect();
+    Block::bytes_mut(&mut out)[len..].fill(0);
+    out
 }
 
 #[test]
@@ -101,7 +103,7 @@ fn two_callers_share_the_pool() {
     let (messages, cpus) = share(
         move |who| blocks(len, who as u8),
         move |b| {
-            std::hint::black_box(hash_multithreaded(Mode::Plain, Blocks::from(&b[..])));
+            std::hint::black_box(hash_multithreaded(Mode::Plain, Block::bytes(&b[..])));
         },
     );
     assert!(

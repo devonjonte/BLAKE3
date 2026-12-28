@@ -89,6 +89,7 @@ OPAQUE = (
     'crate::hash_serial_from',
     'crate::hash_serial_cold',
     'crate::hash_serial_on',
+    'crate::subtree_output',
     'crate::compress_chunks_parallel',
     'crate::compress_parents_parallel',
     'crate::prefetch_cold',

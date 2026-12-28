@@ -889,7 +889,7 @@ fn varied_room_counts_free_every_storage_and_share_pipe_slots() {
     let expected = convenience::hash(&vec![0x5Au8; 1 << 20]);
     let worker = std::thread::spawn(move || {
         while !stop_bg.load(Ordering::Relaxed) {
-            assert_eq!(crate::throughput::hash_multithreaded(Mode::Plain, crate::throughput::Blocks::from(&bg_input[..])), expected);
+            assert_eq!(crate::throughput::hash_multithreaded(Mode::Plain, crate::throughput::Block::bytes(&bg_input)), expected);
             let _ = tx.send(());
         }
     });
@@ -2950,7 +2950,7 @@ fn batch_plans_and_non_batch_dispatch_locality_contract() {
         assert_eq!(batch.len(), expected_count, "returned batch count for tag {tag}");
         assert_eq!(digests.len(), expected_count, "returned digest count for tag {tag}");
         let want_batch = make_batch(expected_count, seed);
-        assert_eq!(batch.bytes(), want_batch.bytes(), "returned batch input bytes must match seed for tag {tag}");
+        assert_eq!(batch.as_part().bytes(), want_batch.as_part().bytes(), "returned batch input bytes must match seed for tag {tag}");
         for digest in digests.iter() {
             g.add(digest);
         }

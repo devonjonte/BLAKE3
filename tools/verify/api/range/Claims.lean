@@ -8,4 +8,3 @@ import CounterRange
 #print axioms RangeVerify.compress_counter_range_on_refuses_too_long
 #print axioms RangeVerify.compress_counter_range_on_refuses_bad_width
 #print axioms RangeVerify.compressor_compress_counter_range_exact
-#print axioms RangeVerify.compressor_compress_counter_range_trunc16_exact

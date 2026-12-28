@@ -169,21 +169,17 @@ structure IncContract (rt : IncRuntime) : Prop where
   core_kernels_exact : ∀ c, rt.core_kernels c = ok ⟨c.domain.key, c.domain.flags, c.chunk_state.platform⟩
   hint_buffer_cap_total : ∀ hc, ∃ o : Option Usize, rt.hint_buffer_cap hc = ok o
   prefetch_cold_total : ∀ n p b, rt.prefetch_cold n p b = ok ()
-  -- Exact C2SP semantics of `hasher::{feed, final_node, above}`:
-  hasher_feed_exact : ∀ k ch st initial inp,
-    ch.key = k.key → ch.flags = k.flags → ch.counter = initial →
-    ch.buf = [] → st.data = [] →
-    ∃ ch1 st1, rt.hasher_feed k ch st initial inp = ok (ch1, st1) ∧
-      ch1.key = k.key ∧ ch1.flags = k.flags ∧
-      st1.data ++ ch1.buf = inp.val
+  -- Exact C2SP semantics of `hasher::{final_node, above}` and `crate::subtree_output`:
   hasher_final_node_exact : ∀ k ch st,
     ch.key = k.key → ch.flags = k.flags →
-    rt.hasher_final_node k ch st = ok ⟨k.key, k.flags, st.data ++ ch.buf⟩
+    rt.hasher_final_node k ch st = ok ⟨k.key, k.flags, 0#u64, st.data ++ ch.buf⟩
+  subtree_output_exact : ∀ inp key ctr flags p,
+    rt.subtree_output inp key ctr flags p = ok ⟨key, flags, ctr, inp.val⟩
   hasher_above_exact : ∀ k st (ctr : U64) target node,
     st.data.length = 1024 * ctr.val →
     target.val = popcount64 ctr →
-    node.key = k.key → node.flags = k.flags →
-    rt.hasher_above k st target node = ok ⟨k.key, k.flags, st.data ++ node.msg⟩
+    node.key = k.key → node.flags = k.flags → node.first_chunk = ctr →
+    rt.hasher_above k st target node = ok ⟨k.key, k.flags, 0#u64, st.data ++ node.msg⟩
   core_update_pooled_exact : ∀ c inp pl,
     CoreWF c → (coreBytes c).length + inp.val.length < 2 ^ 64 →
     ∃ c', rt.core_update_pooled c inp pl = ok (c', fun x => x) ∧
@@ -251,10 +247,9 @@ def exampleRuntime : IncRuntime where
   core_kernels c := ok ⟨c.domain.key, c.domain.flags, c.chunk_state.platform⟩
   hint_buffer_cap _ := ok none
   prefetch_cold _ _ _ := ok ()
-  hasher_feed k ch st _ inp := ok ({ ch with key := k.key, flags := k.flags, buf := [] },
-    { st with data := inp.val })
-  hasher_final_node k ch st := ok ⟨k.key, k.flags, st.data ++ ch.buf⟩
-  hasher_above k st _ node := ok ⟨k.key, k.flags, st.data ++ node.msg⟩
+  hasher_final_node k ch st := ok ⟨k.key, k.flags, 0#u64, st.data ++ ch.buf⟩
+  subtree_output inp key ctr flags _ := ok ⟨key, flags, ctr, inp.val⟩
+  hasher_above k st _ node := ok ⟨k.key, k.flags, 0#u64, st.data ++ node.msg⟩
   core_update_pooled c inp _ :=
     let all := coreBytes c ++ inp.val
     let chunks := all.length / 1024
@@ -298,7 +293,7 @@ theorem runtime_consistent : ∃ rt : IncRuntime, IncContract rt := by
      fun _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ => rfl, fun _ => rfl, fun _ => rfl,
      fun _ _ => rfl, ?_, ?_, rfl, rfl, rfl, fun _ => rfl, ?_, fun _ => rfl, ?_, fun _ _ _ _ => rfl, fun _ => rfl,
      fun _ => ⟨none, rfl⟩, fun _ _ _ => rfl,
-     ?_, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ _ _ => rfl,
+     fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ _ _ _ => rfl,
      ?_, ?_, ?_, ?_, fun _ => rfl⟩⟩
   · intro s _ target
     refine ⟨_, rfl, rfl, by simp [Nat.min_comm], fun hle => List.take_of_length_le hle⟩
@@ -317,8 +312,6 @@ theorem runtime_consistent : ∃ rt : IncRuntime, IncContract rt := by
   · intro st hle
     have h1 : st.buf.length ≤ Usize.max := by omega
     refine ⟨_, by change (if h : _ then _ else _) = _; rw [dite_eq_left h1], Slice.from_val _ _⟩
-  · intro k ch st initial inp _ _ _ _ _
-    exact ⟨_, _, rfl, rfl, rfl, by simp⟩
   · intro c inp _ hwf hlt
     set all := coreBytes c ++ inp.val
     have hall_lt : all.length < 2 ^ 64 := by simp [all]; exact hlt

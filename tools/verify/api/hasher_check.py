@@ -149,13 +149,11 @@ open Aeneas Aeneas.Std Result hasher_api HasherVerify
 #check (hasher_push_exact :
     ∀ [rt : HasherRuntime], RuntimeContract rt →
       ∀ {H : Type} (hi : hasher.Hooks H) (k : hasher.Kernels H)
-        (stack : hasher.CvStack) (initial counter : U64),
-        initial.val ≤ counter.val → ∀ (cv : CvBytes),
-        ∃ (diff : U64) (merged : hasher.CvStack),
-          diff.val = counter.val - initial.val ∧
-          hasher.push hi k stack initial cv counter = ok (merged ++ [cv]) ∧
-          merged.length ≤ max (popcount64 diff) stack.length ∧
-          (popcount64 diff ≤ stack.length → (merged ++ [cv]).length = popcount64 diff + 1))
+        (stack : hasher.CvStack) (counter : U64) (cv : CvBytes),
+        ∃ merged : hasher.CvStack,
+          hasher.push hi k stack cv counter = ok (merged ++ [cv]) ∧
+          merged.length ≤ max (popcount64 counter) stack.length ∧
+          (popcount64 counter ≤ stack.length → (merged ++ [cv]).length = popcount64 counter + 1))
 """
 
 
@@ -214,7 +212,7 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     assert dm == 1 and rm == 1, (dm, rm)
     dw = sum(df.count(w) for w in ('wrapping_add', 'wrapping_sub', 'wrapping_mul'))
     rw = sum(rf.count(w) for w in ('wrapping_add', 'wrapping_sub', 'wrapping_mul'))
-    assert dw == 0 and rw == 18, (dw, rw)
+    assert dw == 0 and rw == 17, (dw, rw)
     return {
         'types_identical': True,
         'dev_massert': dm,

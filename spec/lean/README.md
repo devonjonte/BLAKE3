@@ -7,7 +7,7 @@ This directory contains a standalone, Mathlib-free, Aeneas-free Lean 4 specifica
 Downstream formally verified Rust crates (such as `blincs-verified`, `git-bolt`, and `b3sum`) call `blake3-servil-core` as their verified cryptographic backend. Importing `Blake3ServilCore.lean` gives downstream proofs a single versioned, executable, kernel-checkable contract for:
 
 - `Mode` (`Plain`, `Keyed`, `DeriveKey`, `DeriveKeyWith`) and `throughput::context_key`
-- `throughput::Compressor`: `compress_at`, `compress_at_trunc16`, `compress_many_at{,_trunc16}`, `compress_many_32_sequential{,_trunc16}`, `compress_counter_range{,_trunc16}`, `compress_chains_16{,_strided}_trunc16`, `compress_merkle_path{,s}_trunc16`
+- `throughput::Compressor`: `compress_at`, `compress_at_16`, `compress_many_at`, `compress_many_32_sequential`, `compress_counter_range`, `compress_chains_16{,_strided}`, `compress_merkle_path{,s}_16`
 - `throughput::TreeHasher`: `hash`, `hash_slices`, `hash_many`, `hash_many_keyed_one`, `compressor`, `hasher`, `left_len`
 - `convenience::Hasher` and `OutputReader`: `update`, `finalize`, `finalize_xof`, `position`, `set_position`, `fill`
 - Scheduling transparency of `.on_this_core()` across `Compressor`, `TreeHasher`, and `Hasher`

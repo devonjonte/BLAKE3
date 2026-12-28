@@ -151,6 +151,7 @@ fn len(&self) -> usize
 fn is_empty(&self) -> bool
 fn blocks(&self) -> &'a [Block]
 fn message_blocks(&self, i: usize) -> Blocks<'a>
+fn as_part(&self) -> Part<'a>
 ```
 
 Implements: `Clone`, `Copy`, `Prepared`.
@@ -190,16 +191,26 @@ Implements: `Clone`, `Copy`, `Debug`, `Eq`, `From`, `PartialEq`, `Send`, `Sync`.
 
 ### `struct Part<'a>`
 
-Some of a batch's messages, in place.
+Checked borrowed view of a batch's messages, in place.
+
+```rust
+fn bytes(&self) -> &'a [u8]
+fn message_len(&self) -> usize
+fn slot(&self) -> usize
+fn len(&self) -> usize
+fn is_empty(&self) -> bool
+fn part(&self, messages: Range<usize>) -> Part<'a>
+```
 
 Implements: `Clone`, `Copy`, `Prepared`.
 
 
 ### `trait Prepared`
 
-The batch calls' input.
+A batch of messages ready to borrow as a checked `Part` view for `hash_many` and `TreeHasher::hash_many`.
 
 ```rust
+fn as_part(&self) -> Part<'_>
 fn part(&self, messages: Range<usize>) -> Part<'_>
 ```
 
@@ -259,23 +270,20 @@ Implements: `Clone`.
 
 ### `struct Compressor`
 
-A prepared single-block (`<= 64 B`) 64-bit counter-tweak BLAKE3 compressor, separated cleanly from `TreeHasher`'s multi-chunk Merkle-tree API (used by BLINCS and other hash-based signature, PRF, and Merkle constructions).
+A prepared single-block (`<= 64 B`) 64-bit counter-tweak BLAKE3 compressor, separated cleanly from `TreeHasher`'s multi-chunk Merkle-tree API (useful for hash-based signatures, PRFs, hash chains, and Merkle-path constructions).
 
 ```rust
 fn new(mode: Mode<'_>) -> Self
 fn on_this_core(self) -> Self
 fn compress_at(&self, input: &[u8], counter: u64) -> Hash
-fn compress_at_trunc16(&self, input: &[u8], counter: u64) -> [u8; 16]
-fn compress_many_at<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 32]])
-fn compress_many_at_trunc16<const N: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; 16]])
-fn compress_many_32_sequential(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 32]])
-fn compress_many_32_sequential_trunc16(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; 16]])
-fn compress_counter_range(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 32]])
-fn compress_counter_range_trunc16(&self, input: &[u8], start_counter: u64, out: &mut [[u8; 16]])
-fn compress_chains_16_trunc16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; 16]])
-fn compress_chains_16_strided_trunc16(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; 16]])
-fn compress_merkle_path_trunc16(&self, leaf: &[u8; 16], auth_path: &[[u8; 16]], leaf_index: u32, base_counter: u64, level_stride: u64) -> [u8; 16]
-fn compress_merkle_paths_trunc16(&self, records: &[[u8; 16]], record_stride: usize, height: usize, indices: &[u32], leaf_counters: Option<&[u64]>, node_base_counters: &[u64], level_stride: u64, out: &mut [[u8; 16]])
+fn compress_at_16(&self, input: &[u8], counter: u64) -> [u8; 16]
+fn compress_many_at<const N: usize, const OUT: usize>(&self, inputs: &[[u8; N]], counters: &[u64], out: &mut [[u8; OUT]])
+fn compress_many_32_sequential<const OUT: usize>(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; OUT]])
+fn compress_counter_range<const OUT: usize>(&self, input: &[u8], start_counter: u64, out: &mut [[u8; OUT]])
+fn compress_chains_16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; 16]])
+fn compress_chains_16_strided(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; 16]])
+fn compress_merkle_path_16(&self, leaf: &[u8; 16], auth_path: &[[u8; 16]], leaf_index: u32, base_counter: u64, level_stride: u64) -> [u8; 16]
+fn compress_merkle_paths_16(&self, records: &[[u8; 16]], record_stride: usize, height: usize, indices: &[u32], leaf_counters: Option<&[u64]>, node_base_counters: &[u64], level_stride: u64, out: &mut [[u8; 16]])
 ```
 
 Implements: `Clone`.

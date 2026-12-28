@@ -97,8 +97,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'hasher_push_wrong_target',
         'src/hasher.rs',
-        'pub fn push<H: Hooks>(k: &Kernels<\'_, H>, stack: &mut CvStack, initial: u64, cv: Cv, counter: u64) {\n    stack.merge(k, ones(counter - initial));',
-        'pub fn push<H: Hooks>(k: &Kernels<\'_, H>, stack: &mut CvStack, initial: u64, cv: Cv, counter: u64) {\n    stack.merge(k, ones(counter));',
+        'pub fn push<H: Hooks>(k: &Kernels<\'_, H>, stack: &mut CvStack, cv: Cv, counter: u64) {\n    stack.merge(k, ones(counter));',
+        'pub fn push<H: Hooks>(k: &Kernels<\'_, H>, stack: &mut CvStack, cv: Cv, counter: u64) {\n    stack.merge(k, ones(counter.wrapping_add(1)));',
         'StackFill',
         'dev',
     ),

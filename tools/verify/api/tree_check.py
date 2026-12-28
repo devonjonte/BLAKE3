@@ -59,6 +59,8 @@ OPAQUE = (
     'crate::throughput::_::halves_on',
     'crate::hash_one_block_root',
     'crate::hash_serial_on',
+    'crate::prefetch_cold',
+    'crate::subtree_output',
     'crate::incremental::_',
     'crate::incremental::_::_',
     'core::fmt',
@@ -154,6 +156,8 @@ open Aeneas Aeneas.Std Result tree_api TreeVerify
     ∀ [rt : TreeRuntime], TreeContract rt → ∀ (mode : Mode) (input : Slice U8),
       ∃ r : OutputReader,
         convenience.hash_xof mode input = ok r ∧
+        r.inner.counter = 0#u64 ∧
+        r.inner.platform = .detected ∧
         r.position_within_block = 0#u8 ∧
         r.cache_valid = false ∧
         ∀ outLen : Nat,
@@ -254,6 +258,14 @@ def prepare_generated(raw_dir: Path, gen_api: Path):
     marker = f'namespace {NS}\n'
     assert marker in funs
     funs = funs.replace(marker, marker + 'variable [rt : TreeRuntime]\n', 1)
+    # Qualify `domain.Domain.impl.` inside `Mode.key_and_flags` where local `domain` shadows namespace `domain`.
+    kf_hdr = 'def Mode.key_and_flags\n'
+    assert funs.count(kf_hdr) == 1
+    before, _, rest = funs.partition(kf_hdr)
+    body, sep, after = rest.partition('\n\n')
+    assert body.count('← domain.Domain.impl.') == 2
+    body = body.replace('← domain.Domain.impl.', f'← {NS}.domain.Domain.impl.')
+    funs = before + kf_hdr + body + sep + after
     (gen_api / 'Funs.lean').write_text(funs)
 
 

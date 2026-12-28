@@ -91,31 +91,31 @@ def Compressor.withOnThisCore (c : Compressor) : Compressor :=
 def Compressor.compressAt (c : Compressor) (input : ByteArray) (counter : UInt64) : ByteArray :=
   compressBlockRoot c.domain input counter OUT_LEN
 
-/-- `Compressor::compress_at_trunc16(&self, input, counter) -> [u8; 16]`. -/
+/-- `Compressor::compress_at_16(&self, input, counter) -> [u8; 16]`. -/
 def Compressor.compressAtTrunc16 (c : Compressor) (input : ByteArray) (counter : UInt64) : ByteArray :=
   compressBlockRoot c.domain input counter 16
 
-/-- `Compressor::compress_many_at(&self, inputs, counters, out)`. -/
+/-- `Compressor::compress_many_at<N, 32>(&self, inputs, counters, out)`. -/
 def Compressor.compressManyAt (c : Compressor) (inputs : List ByteArray) (counters : List UInt64) : List ByteArray :=
   (inputs.zip counters).map fun (inp, ctr) => c.compressAt inp ctr
 
-/-- `Compressor::compress_many_at_trunc16(&self, inputs, counters, out)`. -/
+/-- `Compressor::compress_many_at<N, 16>(&self, inputs, counters, out)`. -/
 def Compressor.compressManyAtTrunc16 (c : Compressor) (inputs : List ByteArray) (counters : List UInt64) : List ByteArray :=
   (inputs.zip counters).map fun (inp, ctr) => c.compressAtTrunc16 inp ctr
 
-/-- `Compressor::compress_many_32_sequential(&self, inputs, start_counter, out)`. -/
+/-- `Compressor::compress_many_32_sequential<32>(&self, inputs, start_counter, out)`. -/
 def Compressor.compressMany32Sequential (c : Compressor) (inputs : List ByteArray) (startCounter : UInt64) : List ByteArray :=
   inputs.zipIdx.map fun (inp, i) => c.compressAt inp (startCounter + i.toUInt64)
 
-/-- `Compressor::compress_many_32_sequential_trunc16(&self, inputs, start_counter, out)`. -/
+/-- `Compressor::compress_many_32_sequential<16>(&self, inputs, start_counter, out)`. -/
 def Compressor.compressMany32SequentialTrunc16 (c : Compressor) (inputs : List ByteArray) (startCounter : UInt64) : List ByteArray :=
   inputs.zipIdx.map fun (inp, i) => c.compressAtTrunc16 inp (startCounter + i.toUInt64)
 
-/-- `Compressor::compress_counter_range(&self, input, start_counter, out)`. -/
+/-- `Compressor::compress_counter_range<32>(&self, input, start_counter, out)`. -/
 def Compressor.compressCounterRange (c : Compressor) (input : ByteArray) (startCounter : UInt64) (count : Nat) : List ByteArray :=
   (List.range count).map fun i => c.compressAt input (startCounter + i.toUInt64)
 
-/-- `Compressor::compress_counter_range_trunc16(&self, input, start_counter, out)`. -/
+/-- `Compressor::compress_counter_range<16>(&self, input, start_counter, out)`. -/
 def Compressor.compressCounterRangeTrunc16 (c : Compressor) (input : ByteArray) (startCounter : UInt64) (count : Nat) : List ByteArray :=
   (List.range count).map fun i => c.compressAtTrunc16 input (startCounter + i.toUInt64)
 
@@ -127,11 +127,11 @@ def Compressor.compressChain16 (c : Compressor) (node : ByteArray) (baseCounter 
       let next := c.compressAtTrunc16 node baseCounter
       c.compressChain16 next (baseCounter + 1) steps
 
-/-- `Compressor::compress_chains_16_trunc16(&self, init, base_counters, steps, out)`. -/
+/-- `Compressor::compress_chains_16(&self, init, base_counters, steps, out)`. -/
 def Compressor.compressChains16Trunc16 (c : Compressor) (init : List ByteArray) (baseCounters : List UInt64) (steps : Nat) : List ByteArray :=
   (init.zip baseCounters).map fun (node, ctr) => c.compressChain16 node ctr steps
 
-/-- `Compressor::compress_chains_16_strided_trunc16(&self, init, start_counter, lane_stride, steps, out)`. -/
+/-- `Compressor::compress_chains_16_strided(&self, init, start_counter, lane_stride, steps, out)`. -/
 def Compressor.compressChains16StridedTrunc16 (c : Compressor) (init : List ByteArray) (startCounter : UInt64) (laneStride : UInt32) (steps : Nat) : List ByteArray :=
   init.zipIdx.map fun (node, i) =>
     let base := startCounter + i.toUInt64 * laneStride.toUInt64
@@ -145,7 +145,7 @@ def Compressor.merkleStepTrunc16 (c : Compressor) (node sib : ByteArray) (idx : 
   let ctr := baseCounter + h.toUInt64 * levelStride + nextIdx.toUInt64
   (c.compressAtTrunc16 pair ctr, nextIdx)
 
-/-- `Compressor::compress_merkle_path_trunc16(&self, leaf, auth_path, leaf_index, base_counter, level_stride)`. -/
+/-- `Compressor::compress_merkle_path_16(&self, leaf, auth_path, leaf_index, base_counter, level_stride)`. -/
 def Compressor.compressMerklePathTrunc16 (c : Compressor) (leaf : ByteArray) (authPath : List ByteArray)
     (leafIndex : UInt32) (baseCounter levelStride : UInt64) : ByteArray :=
   let rec go (node : ByteArray) (idx : UInt32) (h : Nat) : List ByteArray → ByteArray
@@ -155,7 +155,7 @@ def Compressor.compressMerklePathTrunc16 (c : Compressor) (leaf : ByteArray) (au
         go nextNode nextIdx (h + 1) rest
   go leaf leafIndex 0 authPath
 
-/-- `Compressor::compress_merkle_paths_trunc16` over per-path `(rawLeaf, authPath, leafIndex, leafCounter?, nodeBaseCounter)`. -/
+/-- `Compressor::compress_merkle_paths_16` over per-path `(rawLeaf, authPath, leafIndex, leafCounter?, nodeBaseCounter)`. -/
 def Compressor.compressMerklePathsTrunc16 (c : Compressor)
     (paths : List (ByteArray × List ByteArray × UInt32 × Option UInt64 × UInt64))
     (levelStride : UInt64) : List ByteArray :=

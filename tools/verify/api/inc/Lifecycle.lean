@@ -48,7 +48,7 @@ theorem hasher_reset_exact [rt : IncRuntime] (hc : IncContract rt)
 theorem root_output_empty_stage_c2sp [rt : IncRuntime] (hc : IncContract rt)
     (h : incremental.Hasher) (hwf : HasherWF h) (hempty : h.stage.buf = []) :
     incremental.Hasher.root_output h =
-      ok ⟨h.core.domain.key, h.core.domain.flags, hasherBytes h⟩ := by
+      ok ⟨h.core.domain.key, h.core.domain.flags, 0#u64, hasherBytes h⟩ := by
   have hfn := hc.hasher_final_node_exact
     ⟨h.core.domain.key, h.core.domain.flags, h.core.chunk_state.platform⟩
     h.core.chunk_state h.core.cv_stack hwf.core_wf.key_eq hwf.core_wf.flags_eq
@@ -59,13 +59,13 @@ theorem root_output_empty_stage_c2sp [rt : IncRuntime] (hc : IncContract rt)
 
 /-- **Theorem (`IncVerify.root_output_partial_chunk_c2sp`):** When `stage` is
     non-empty and `core.chunk_state` holds a partial chunk (`buf.length > 0`),
-    `Hasher::root_output` clones `core`, feeds `stage`, and returns the exact
-    C2SP root `Output` of `coreBytes ++ stage.buf`. -/
+    `Hasher::root_output` delegates to `root_output_cloned`, feeds `stage`, and
+    returns the exact C2SP root `Output` of `coreBytes ++ stage.buf`. -/
 theorem root_output_partial_chunk_c2sp [rt : IncRuntime] (hc : IncContract rt)
     (h : incremental.Hasher) (hwf : HasherWF h)
     (hne : h.stage.buf ≠ []) (hpart : 0 < h.core.chunk_state.buf.length) :
     incremental.Hasher.root_output h =
-      ok ⟨h.core.domain.key, h.core.domain.flags, hasherBytes h⟩ := by
+      ok ⟨h.core.domain.key, h.core.domain.flags, 0#u64, hasherBytes h⟩ := by
   have hise : h.stage.buf.isEmpty = false := by cases hbuf : h.stage.buf <;> simp_all
   obtain ⟨b, hb_ok, hb_v⟩ := hc.chunk_count_exact h.core.chunk_state hwf.core_wf.buf_le
   have hbgt : b > 0#usize := by change 0 < b.val; rw [hb_v]; exact hpart
@@ -75,7 +75,8 @@ theorem root_output_partial_chunk_c2sp [rt : IncRuntime] (hc : IncContract rt)
   have hfn := hc.hasher_final_node_exact
     ⟨c1.domain.key, c1.domain.flags, c1.chunk_state.platform⟩
     c1.chunk_state c1.cv_stack hc1_wf.key_eq hc1_wf.flags_eq
-  simp only [incremental.Hasher.root_output, incremental.stage.Stage.is_empty, hc.stage_is_empty_exact,
+  simp only [incremental.Hasher.root_output, incremental.Hasher.root_output_cloned,
+             incremental.stage.Stage.is_empty, hc.stage_is_empty_exact,
              hise, Bool.false_eq_true, ↓reduceIte, hasher.ChunkState.chunk_counter, hc.chunk_counter_exact,
              hasher.ChunkState.count, hb_ok, hbgt, incremental.HasherCore.Insts.CoreCloneClone.clone,
              hasher.ChunkState.Insts.CoreCloneClone.clone, hc.chunk_clone_exact,
@@ -91,14 +92,14 @@ theorem root_output_partial_chunk_c2sp [rt : IncRuntime] (hc : IncContract rt)
 
 /-- **Theorem (`IncVerify.root_output_unaligned_counter_c2sp`):** When `stage` is
     non-empty, `chunk_state` is empty, and `counter % 16 ≠ 0`, `Hasher::root_output`
-    takes the clone-and-update path and returns the exact C2SP `Output` of
+    takes the `root_output_cloned` path and returns the exact C2SP `Output` of
     `coreBytes ++ stage.buf`. -/
 theorem root_output_unaligned_counter_c2sp [rt : IncRuntime] (hc : IncContract rt)
     (h : incremental.Hasher) (hwf : HasherWF h)
     (hne : h.stage.buf ≠ []) (hbuf : h.core.chunk_state.buf = [])
     (hunaligned : h.core.chunk_state.counter.val % 16 ≠ 0) :
     incremental.Hasher.root_output h =
-      ok ⟨h.core.domain.key, h.core.domain.flags, hasherBytes h⟩ := by
+      ok ⟨h.core.domain.key, h.core.domain.flags, 0#u64, hasherBytes h⟩ := by
   have hise : h.stage.buf.isEmpty = false := by cases hst : h.stage.buf <;> simp_all
   obtain ⟨b, hb_ok, hb_v⟩ := hc.chunk_count_exact h.core.chunk_state hwf.core_wf.buf_le
   have hb0 : b = 0#usize := UScalar.eq_of_val_eq (by rw [hb_v, hbuf]; rfl)
@@ -116,7 +117,8 @@ theorem root_output_unaligned_counter_c2sp [rt : IncRuntime] (hc : IncContract r
   have hfn := hc.hasher_final_node_exact
     ⟨c1.domain.key, c1.domain.flags, c1.chunk_state.platform⟩
     c1.chunk_state c1.cv_stack hc1_wf.key_eq hc1_wf.flags_eq
-  simp only [incremental.Hasher.root_output, incremental.stage.Stage.is_empty, hc.stage_is_empty_exact,
+  simp only [incremental.Hasher.root_output, incremental.Hasher.root_output_cloned,
+             incremental.stage.Stage.is_empty, hc.stage_is_empty_exact,
              hise, Bool.false_eq_true, ↓reduceIte, hasher.ChunkState.chunk_counter, hc.chunk_counter_exact,
              hasher.ChunkState.count, hb_ok, hb0, show ¬ (0#usize > 0#usize) by decide,
              stage_len_eq, CHUNK_LEN, hdiv, Std.lift, hcast, hrem_ok, hrem_ne,
@@ -134,14 +136,14 @@ theorem root_output_unaligned_counter_c2sp [rt : IncRuntime] (hc : IncContract r
 
 /-- **Theorem (`IncVerify.root_output_tail_apart_zero_c2sp`):** When `stage` is
     non-empty, `chunk_state` is empty, and `counter = 0`, `Hasher::root_output`
-    hashes the staged tail apart without cloning `core` and returns the exact
-    C2SP `Output` of `stage.buf` (= `hasherBytes h`). -/
+    computes `subtree_output` directly at counter 0 without cloning `core` and
+    returns the exact C2SP `Output` of `stage.buf` (= `hasherBytes h`). -/
 theorem root_output_tail_apart_zero_c2sp [rt : IncRuntime] (hc : IncContract rt)
     (h : incremental.Hasher) (hwf : HasherWF h)
     (hne : h.stage.buf ≠ []) (hbuf : h.core.chunk_state.buf = [])
     (hctr0 : h.core.chunk_state.counter = 0#u64) :
     incremental.Hasher.root_output h =
-      ok ⟨h.core.domain.key, h.core.domain.flags, hasherBytes h⟩ := by
+      ok ⟨h.core.domain.key, h.core.domain.flags, 0#u64, hasherBytes h⟩ := by
   have hise : h.stage.buf.isEmpty = false := by cases hst : h.stage.buf <;> simp_all
   obtain ⟨b, hb_ok, hb_v⟩ := hc.chunk_count_exact h.core.chunk_state hwf.core_wf.buf_le
   have hb0 : b = 0#usize := UScalar.eq_of_val_eq (by rw [hb_v, hbuf]; rfl)
@@ -154,31 +156,20 @@ theorem root_output_tail_apart_zero_c2sp [rt : IncRuntime] (hc : IncContract rt)
     obtain ⟨q, hq, hqv⟩ := Checked.succeeds (UScalar.rem_spec (x := 0#u64) (y := 16#u64) (by decide))
     have : q = 0#u64 := UScalar.eq_of_val_eq (by simpa using hqv); subst this; exact hq
   obtain ⟨sl, hsl_ok, hsl_v⟩ := hc.stage_as_bytes_exact h.stage hwf.stage_le
-  obtain ⟨ch1, st1, hfeed_ok, hch1_k, hch1_f, hfeed_bytes⟩ :=
-    hc.hasher_feed_exact ⟨h.core.domain.key, h.core.domain.flags, h.core.chunk_state.platform⟩
-      ⟨h.core.domain.key, 0#u64, h.core.domain.flags, h.core.chunk_state.platform, []⟩
-      ⟨[], []⟩ 0#u64 sl rfl rfl rfl rfl rfl
-  have hfn := hc.hasher_final_node_exact
-    ⟨h.core.domain.key, h.core.domain.flags, h.core.chunk_state.platform⟩ ch1 st1 hch1_k hch1_f
   have hdata0 : h.core.cv_stack.data = [] := by
     apply List.eq_nil_of_length_eq_zero; rw [hwf.core_wf.data_len, hctr0]; rfl
   simp only [incremental.Hasher.root_output, incremental.stage.Stage.is_empty, hc.stage_is_empty_exact,
              hise, Bool.false_eq_true, ↓reduceIte, hasher.ChunkState.chunk_counter, hc.chunk_counter_exact,
              hasher.ChunkState.count, hb_ok, hb0, show ¬ (0#usize > 0#usize) by decide,
              stage_len_eq, CHUNK_LEN, hdiv, Std.lift, hcast, hctr0, hrem0, bne_self_eq_false,
-             trace.counted, incremental.HasherCore.kernels, hc.core_kernels_exact,
-             domain.Domain.impl.key, domain.Domain.impl.flags,
+             trace.counted, domain.Domain.impl.key, domain.Domain.impl.flags,
              inc_api.hasher.ChunkState.platform, hc.chunk_platform_exact,
-             hasher.ChunkState.new, hc.chunk_new_exact,
-             hasher.CvStack.new, hc.cvstack_new_exact,
-             incremental.stage.Stage.as_bytes, hsl_ok, hasher.feed, hfeed_ok,
-             hasher.final_node, uncurry_apply_pair, bind_ok]
-  rw [hfn]; simp only [bind_ok]
-  congr 1; unfold hasherBytes coreBytes; rw [hdata0, hbuf, hfeed_bytes, hsl_v]; rfl
+             incremental.stage.Stage.as_bytes, hsl_ok, subtree_output, hc.subtree_output_exact, bind_ok]
+  congr 1; unfold hasherBytes coreBytes; rw [hdata0, hbuf, hsl_v]; rfl
 
 /-- **Theorem (`IncVerify.root_output_tail_apart_above_c2sp`):** When `stage` is
     non-empty, `chunk_state` is empty, and `counter > 0` with `counter % 16 = 0`,
-    `Hasher::root_output` hashes `stage` apart at initial chunk `counter` and
+    `Hasher::root_output` computes `subtree_output` at chunk `counter` and
     merges it above `core.cv_stack` at exact target `hasher::ones(counter)`,
     yielding the exact C2SP `Output` of `coreBytes ++ stage.buf`. -/
 theorem root_output_tail_apart_above_c2sp [rt : IncRuntime] (hc : IncContract rt)
@@ -187,7 +178,7 @@ theorem root_output_tail_apart_above_c2sp [rt : IncRuntime] (hc : IncContract rt
     (hpos : 0 < h.core.chunk_state.counter.val)
     (haligned : h.core.chunk_state.counter.val % 16 = 0) :
     incremental.Hasher.root_output h =
-      ok ⟨h.core.domain.key, h.core.domain.flags, hasherBytes h⟩ := by
+      ok ⟨h.core.domain.key, h.core.domain.flags, 0#u64, hasherBytes h⟩ := by
   have hise : h.stage.buf.isEmpty = false := by cases hst : h.stage.buf <;> simp_all
   obtain ⟨b, hb_ok, hb_v⟩ := hc.chunk_count_exact h.core.chunk_state hwf.core_wf.buf_le
   have hb0 : b = 0#usize := UScalar.eq_of_val_eq (by rw [hb_v, hbuf]; rfl)
@@ -200,36 +191,27 @@ theorem root_output_tail_apart_above_c2sp [rt : IncRuntime] (hc : IncContract rt
   have hrem0 : rem = 0#u64 := UScalar.eq_of_val_eq (by simpa [haligned] using hrem_v)
   have hne0 : h.core.chunk_state.counter ≠ 0#u64 := by intro heq; rw [heq] at hpos; simp at hpos
   obtain ⟨sl, hsl_ok, hsl_v⟩ := hc.stage_as_bytes_exact h.stage hwf.stage_le
-  obtain ⟨ch1, st1, hfeed_ok, hch1_k, hch1_f, hfeed_bytes⟩ :=
-    hc.hasher_feed_exact ⟨h.core.domain.key, h.core.domain.flags, h.core.chunk_state.platform⟩
-      ⟨h.core.domain.key, h.core.chunk_state.counter, h.core.domain.flags, h.core.chunk_state.platform, []⟩
-      ⟨[], []⟩ h.core.chunk_state.counter sl rfl rfl rfl rfl rfl
-  have hfn := hc.hasher_final_node_exact
-    ⟨h.core.domain.key, h.core.domain.flags, h.core.chunk_state.platform⟩ ch1 st1 hch1_k hch1_f
   obtain ⟨oc, hoc_ok, hoc_v⟩ := hasher_ones_exact h.core.chunk_state.counter
   have habove := hc.hasher_above_exact ⟨h.core.domain.key, h.core.domain.flags, h.core.chunk_state.platform⟩
     h.core.cv_stack h.core.chunk_state.counter oc
-    ⟨h.core.domain.key, h.core.domain.flags, st1.data ++ ch1.buf⟩
-    hwf.core_wf.data_len hoc_v rfl rfl
+    ⟨h.core.domain.key, h.core.domain.flags, h.core.chunk_state.counter, sl.val⟩
+    hwf.core_wf.data_len hoc_v rfl rfl rfl
   simp only [incremental.Hasher.root_output, incremental.stage.Stage.is_empty, hc.stage_is_empty_exact,
              hise, Bool.false_eq_true, ↓reduceIte, hasher.ChunkState.chunk_counter, hc.chunk_counter_exact,
              hasher.ChunkState.count, hb_ok, hb0, show ¬ (0#usize > 0#usize) by decide,
              stage_len_eq, CHUNK_LEN, hdiv, Std.lift, hcast, hrem_ok, hrem0, bne_self_eq_false,
-             trace.counted, incremental.HasherCore.kernels, hc.core_kernels_exact,
-             domain.Domain.impl.key, domain.Domain.impl.flags,
+             trace.counted, domain.Domain.impl.key, domain.Domain.impl.flags,
              inc_api.hasher.ChunkState.platform, hc.chunk_platform_exact,
-             hasher.ChunkState.new, hc.chunk_new_exact,
-             hasher.CvStack.new, hc.cvstack_new_exact,
-             incremental.stage.Stage.as_bytes, hsl_ok, hasher.feed, hfeed_ok,
-             hasher.final_node, hne0, hoc_ok, hasher.above, uncurry_apply_pair, bind_ok]
-  rw [hfn]; simp only [bind_ok, habove]
-  congr 1; unfold hasherBytes coreBytes; rw [hbuf, List.append_nil, hfeed_bytes, hsl_v]
+             incremental.stage.Stage.as_bytes, hsl_ok, subtree_output, hc.subtree_output_exact,
+             hne0, incremental.HasherCore.kernels, hc.core_kernels_exact,
+             hoc_ok, hasher.above, habove, bind_ok]
+  congr 1; unfold hasherBytes coreBytes; rw [hbuf, List.append_nil, hsl_v]
 
 /-- Unified `root_output` C2SP theorem combining all 5 branches. -/
 theorem root_output_c2sp [rt : IncRuntime] (hc : IncContract rt)
     (h : incremental.Hasher) (hwf : HasherWF h) :
     incremental.Hasher.root_output h =
-      ok ⟨h.core.domain.key, h.core.domain.flags, hasherBytes h⟩ := by
+      ok ⟨h.core.domain.key, h.core.domain.flags, 0#u64, hasherBytes h⟩ := by
   by_cases hst : h.stage.buf = []
   · exact root_output_empty_stage_c2sp hc h hwf hst
   · by_cases hbuf : h.core.chunk_state.buf = []
@@ -268,7 +250,7 @@ theorem finalize_c2sp [rt : IncRuntime] (hc : IncContract rt)
                  hash_serial_from, hd_ok, bind_ok]
     · rw [hd_c2sp, hsl_v]; unfold hasherBytes coreBytes; rw [hdata0, hbuf0]; rfl
   · have hro := root_output_c2sp hc h hwf
-    obtain ⟨d, hd_ok, hd_c2sp⟩ := hc.output_root_hash_exact ⟨h.core.domain.key, h.core.domain.flags, hasherBytes h⟩
+    obtain ⟨d, hd_ok, hd_c2sp⟩ := hc.output_root_hash_exact ⟨h.core.domain.key, h.core.domain.flags, 0#u64, hasherBytes h⟩
     refine ⟨d, ?_, hd_c2sp⟩
     simp only [incremental.Hasher.finalize,
                hcnt_ok, hzero, ↓reduceIte, hro, hasher.Output.root_hash, hd_ok, bind_ok]
@@ -281,7 +263,7 @@ theorem finalize_xof_c2sp [rt : IncRuntime] (hc : IncContract rt)
     ∃ r : OutputReader, incremental.Hasher.finalize_xof h = ok r ∧
       ∀ n : Nat, readerXof r n = c2spXof h.core.domain.key h.core.domain.flags (hasherBytes h) n := by
   have hro := root_output_c2sp hc h hwf
-  refine ⟨⟨⟨h.core.domain.key, h.core.domain.flags, hasherBytes h⟩⟩, ?_, fun _ => rfl⟩
+  refine ⟨⟨⟨h.core.domain.key, h.core.domain.flags, 0#u64, hasherBytes h⟩⟩, ?_, fun _ => rfl⟩
   simp only [incremental.Hasher.finalize_xof,
              hro, OutputReader.new, hc.output_reader_new_exact, bind_ok]
 

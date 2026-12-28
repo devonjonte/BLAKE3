@@ -31,8 +31,7 @@ fn test_pool_from_two_callers() {
                 let mut out = vec![[0u8; OUT_LEN]; batch_count];
                 ready.wait();
                 throughput::hash_many_multithreaded(Mode::Plain, &Batch::from_blocks(&crate::test::blocks(batch), 64), &mut out);
-                let tree_hash =
-                    throughput::hash_multithreaded(Mode::Plain, crate::throughput::Blocks::from_zero_padded(&crate::test::message(tree), tree.len()).unwrap());
+                let tree_hash = throughput::hash_multithreaded(Mode::Plain, tree);
                 assert_eq!(&out, expected, "batch, caller {caller}");
                 assert_eq!(tree_hash, expected_tree, "tree, caller {caller}");
             });
@@ -60,8 +59,7 @@ fn test_hash_multithreaded_inside_guard_pages() {
                 let mut blocks = filled(len.div_ceil(64) * 64, at_end);
                 blocks.bytes()[len..].fill(0);
                 let message = blocks.bytes()[..len].to_vec();
-                let input = crate::throughput::Blocks::from_bytes_zero_padded(blocks.bytes(), len).expect("page-end region of zero-padded whole blocks");
-                assert_eq!(throughput::hash_multithreaded(Mode::Plain, input), crate::convenience::hash(&message), "mt, {len} bytes");
+                assert_eq!(throughput::hash_multithreaded(Mode::Plain, &blocks.bytes()[..len]), crate::convenience::hash(&message), "mt, {len} bytes");
                 ran += 1;
             }
         }
@@ -164,11 +162,7 @@ fn test_every_multithreaded_call_inside_guard_pages() {
                 let what = format!("{name}, {len} B, at end {at_end}");
                 let want = *crate::convenience::hash_with(mode, &message).as_bytes();
                 // The message's whole blocks flush against the page, zero-padded past `len`.
-                let mut region = filled(len.div_ceil(64).max(1) * 64, at_end);
-                region.bytes()[..len].copy_from_slice(&message);
-                region.bytes()[len..].fill(0);
-                let blocks = crate::throughput::Blocks::from_bytes_zero_padded(region.as_bytes(), len).expect("page-end region of zero-padded whole blocks");
-                assert_eq!(*throughput::hash_multithreaded(mode, blocks).as_bytes(), want, "hash_multithreaded, {what}");
+                assert_eq!(*throughput::hash_multithreaded(mode, flush.as_bytes()).as_bytes(), want, "hash_multithreaded, {what}");
                 let mut hasher = Hasher::new(mode, None);
                 throughput::update_multithreaded(&mut hasher, flush.as_bytes());
                 assert_eq!(*hasher.finalize().as_bytes(), want, "update_multithreaded, {what}");
@@ -201,7 +195,7 @@ fn test_every_multithreaded_call_inside_guard_pages() {
                 let mut pipe: throughput::Pipeline<_> = throughput::Pipeline::new(mode, throughput::Limits { messages: 4, rooms: 2 });
                 throughput::block_on(async {
                     let m_lent = pipe.message(0u8, None).await;
-                    let guard = unsafe { pipe.lent(m_lent, blocks.as_bytes()) };
+                    let guard = unsafe { pipe.lent(m_lent, flush.as_bytes()) };
 
                     let mut m_room = pipe.message(1u8, None).await;
                     for part in input.chunks(throughput::ROOM_LEN) {
@@ -421,14 +415,9 @@ fn test_hash_multithreaded_prefetch_window_boundaries() {
     let max_len: usize = 32 * 1024 + 65;
     let data: Vec<u8> = (0usize..max_len).map(|i| (i.wrapping_mul(37) ^ (i >> 7)) as u8).collect();
     for len in [0usize, 64, 1024, 1025, 1536, 2048, 3072, 4096, 4470, 7935, 8192, 16384, 32767, 32768, 32769] {
-        let mut storage = vec![Block::ZERO; len.div_ceil(64)];
         let slice = &data[..len];
-        for (dst, src) in storage.iter_mut().zip(slice.chunks(64)) {
-            dst.0[..src.len()].copy_from_slice(src);
-        }
-        let blocks = crate::throughput::Blocks::from_mut(&mut storage, len);
         for &mode in &modes {
-            assert_eq!(throughput::hash_multithreaded(mode, blocks), crate::convenience::hash_with(mode, slice), "len={len}");
+            assert_eq!(throughput::hash_multithreaded(mode, slice), crate::convenience::hash_with(mode, slice), "len={len}");
         }
     }
 }

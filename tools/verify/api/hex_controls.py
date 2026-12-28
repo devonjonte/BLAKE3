@@ -159,8 +159,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'batch_message_len_add_one',
         'src/block.rs',
-        '    pub fn message_len(&self) -> usize {\n        self.message_len\n    }',
-        '    pub fn message_len(&self) -> usize {\n        self.message_len.wrapping_add(1)\n    }',
+        "    /// The messages' length.\n    #[inline]\n    pub fn message_len(&self) -> usize {\n        self.message_len\n    }",
+        "    /// The messages' length.\n    #[inline]\n    pub fn message_len(&self) -> usize {\n        self.message_len.wrapping_add(1)\n    }",
         'SubtreeAndBlocks',
         'dev',
     ),

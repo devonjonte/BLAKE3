@@ -93,8 +93,8 @@ CASES = (
     (
         'root_output_wrong_tail_counter',
         'src/incremental.rs',
-        '        hasher::feed(&kernels, &mut tail_chunk, &mut tail_stack, counter, self.stage.as_bytes());',
-        '        hasher::feed(&kernels, &mut tail_chunk, &mut tail_stack, 0, self.stage.as_bytes());',
+        '        let node = crate::subtree_output(self.stage.as_bytes(), core.domain.key(), counter, core.domain.flags(), core.chunk_state.platform());',
+        '        let node = crate::subtree_output(self.stage.as_bytes(), core.domain.key(), 0, core.domain.flags(), core.chunk_state.platform());',
         'Lifecycle',
         'dev',
     ),

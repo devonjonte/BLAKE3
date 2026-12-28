@@ -26,4 +26,7 @@ structure platform.Sme2Turn where
   granted_sme2 : Bool
   deriving DecidableEq
 
+/-- Standard-library model of `core::mem::MaybeUninit<T>` used by `Mode::key`. -/
+abbrev core.mem.maybe_uninit.MaybeUninit (T : Type _) := Option T
+
 end tree_api

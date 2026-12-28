@@ -3,8 +3,29 @@
 //! trait alongside the re-exported zero-alloc [`Batch`], [`Block`], and [`Part`].
 
 use crate::BLOCK_LEN;
-use blake3_servil_core::__private::{PreparedSealed, blocks_per};
+use blake3_servil_core::__private::blocks_per;
 pub use blake3_servil_core::throughput::{Batch, Block, Blocks, Part, Prepared};
+
+/// Sealed marker for `'static` batch types whose backing storage is immutable
+/// and address-stable across moves, required by [`Pipeline::batch`](crate::throughput::Pipeline::batch).
+/// Lives exclusively in `blake3-servil` so `blake3-servil-core`'s [`Prepared`]
+/// trait stays 100% safe.
+pub(crate) mod sealed {
+    pub unsafe trait PipelineBatch: super::Prepared + 'static {}
+}
+
+/// A `'static` [`Prepared`] batch type with immutable, address-stable backing
+/// storage suitable for [`Pipeline::batch`](crate::throughput::Pipeline::batch)
+/// (`OwnedBatch`, `Packed<N>`, `Batch<'static>`, and `Part<'static>`).
+pub trait PipelineBatch: Prepared + sealed::PipelineBatch + 'static {}
+
+// Sound: `Batch<'static>` borrows immutable `'static` blocks whose address never changes across moves.
+unsafe impl sealed::PipelineBatch for Batch<'static> {}
+impl PipelineBatch for Batch<'static> {}
+
+// Sound: `Part<'static>` borrows immutable `'static` slots whose address never changes across moves.
+unsafe impl sealed::PipelineBatch for Part<'static> {}
+impl PipelineBatch for Part<'static> {}
 
 /// Heap-backed owning batch of messages of one length in [`Block`]s: each
 /// message starts a 64-byte block, and every byte past each message's end is
@@ -30,6 +51,8 @@ pub use blake3_servil_core::throughput::{Batch, Block, Blocks, Part, Prepared};
 /// - `Clone` copies the owned blocks, keeping the same messages and padding.
 /// - `Prepared` presents the messages in order in whole-block slots, with
 ///   at least one block per slot.
+/// - `PipelineBatch` keeps its heap-backed block buffer at a stable address
+///   across moves so worker threads may read slices from `Pipeline::batch`.
 #[derive(Clone)]
 pub struct OwnedBatch {
     blocks: Vec<Block>,
@@ -130,24 +153,24 @@ impl OwnedBatch {
         // Sound: a [u8; 32] is 32 bytes with alignment 1; two fill a Block.
         unsafe { core::slice::from_raw_parts_mut(self.blocks.as_mut_ptr().cast(), self.blocks.len() * 2) }
     }
+    /// Borrow this whole batch as a checked [`Part`] view.
+    #[inline]
+    pub fn as_part(&self) -> Part<'_> {
+        let slot = blocks_per(self.message_len) * BLOCK_LEN;
+        // Sound: `OwnedBatch` enforces whole-block slots and zero padding past `message_len` at construction/mutation.
+        unsafe { blake3_servil_core::__private::part_from_checked_slots(Block::bytes(&self.blocks), self.message_len, slot) }
+    }
 }
 
-// Sound: `OwnedBatch` allocates zeroed whole-block slots and only permits writes within `..message_len`
-// (or whole-block writes when `message_len` is a nonzero multiple of 64).
-#[doc(hidden)]
-unsafe impl PreparedSealed for OwnedBatch {}
+// Sound: `OwnedBatch` allocates heap-backed zeroed whole-block slots (`Vec<Block>`)
+// whose address is stable across moves and only permits writes within `..message_len`.
+unsafe impl sealed::PipelineBatch for OwnedBatch {}
+impl PipelineBatch for OwnedBatch {}
+
 impl Prepared for OwnedBatch {
     #[inline]
-    fn bytes(&self) -> &[u8] {
-        Block::bytes(&self.blocks)
-    }
-    #[inline]
-    fn message_len(&self) -> usize {
-        self.message_len
-    }
-    #[inline]
-    fn slot(&self) -> usize {
-        blocks_per(self.message_len) * BLOCK_LEN
+    fn as_part(&self) -> Part<'_> {
+        OwnedBatch::as_part(self)
     }
 }
 
@@ -177,6 +200,8 @@ struct Line([u8; 128]);
 ///   count or accessing trailing padding.
 /// - `Prepared` lends the contiguous 16-, 32-, or 64-byte messages
 ///   directly to batch calls.
+/// - `PipelineBatch` keeps its heap-backed line buffer at a stable address
+///   across moves so worker threads may read slices from `Pipeline::batch`.
 pub struct Packed<const N: usize> {
     lines: Vec<Line>,
     count: usize,
@@ -252,24 +277,17 @@ impl<const N: usize> core::ops::DerefMut for Packed<N> {
     }
 }
 
-// Sound: `Packed<N>` can only be constructed via `Packed::new`, which enforces
-// `const FITS: () = assert!(N == 16 || N == 32 || N == 64)` at
-// compile time, and stores `count` contiguous `N`-byte messages with
-// `message_len == slot == N`.
-#[doc(hidden)]
-unsafe impl<const N: usize> PreparedSealed for Packed<N> {}
+// Sound: `Packed<N>` stores heap-backed `Vec<Line>` whose address is stable across moves,
+// with `const FITS` enforcing `N in {16, 32, 64}` and contiguous `N`-byte slots (`slot == message_len == N`).
+unsafe impl<const N: usize> sealed::PipelineBatch for Packed<N> {}
+impl<const N: usize> PipelineBatch for Packed<N> {}
+
 impl<const N: usize> Prepared for Packed<N> {
     #[inline]
-    fn bytes(&self) -> &[u8] {
-        Packed::bytes(self)
-    }
-    #[inline]
-    fn message_len(&self) -> usize {
-        N
-    }
-    #[inline]
-    fn slot(&self) -> usize {
-        N
+    fn as_part(&self) -> Part<'_> {
+        // Sound: `Packed::new` enforces `N in {16, 32, 64}` at compile time and
+        // `Packed::bytes` holds `count * N` contiguous bytes (`slot == message_len == N`).
+        unsafe { blake3_servil_core::__private::part_from_checked_slots(Packed::bytes(self), N, N) }
     }
 }
 

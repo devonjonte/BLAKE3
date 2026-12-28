@@ -29,10 +29,12 @@ structure hasher.CvStack where
   deriving DecidableEq
 
 /-- Value carrier for `blake3_servil_core::hasher::Output`: domain key, flags,
-    and exact accumulated message bytes represented by this root node. -/
+    starting chunk counter (0 for a complete message root), and exact message
+    bytes represented by this subtree or root node. -/
 structure hasher.Output where
   key : Std.Array U32 8#usize
   flags : U8
+  first_chunk : U64
   msg : List U8
   deriving DecidableEq
 

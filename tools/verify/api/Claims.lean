@@ -29,7 +29,7 @@ import Started
 #print axioms OneBlock.complete_trunc16
 #print axioms OneBlock.compress_at
 #print axioms OneBlock.too_long
-#print axioms OneBlock.compress_at_trunc16
+#print axioms OneBlock.compress_at_16
 #print axioms OneBlock.trunc16_too_long
 #print axioms OneBlock.selected
 #print axioms OneBlock.scalar

@@ -6,9 +6,8 @@ ENTRY = ['throughput::context_key', 'convenience::hash', 'convenience::hash_with
 ROOTS = ['throughput::TreeHasher::new', 'throughput::TreeHasher::on_this_core',
          'throughput::TreeHasher::compressor',
          'throughput::Compressor::new', 'throughput::Compressor::on_this_core',
-         'throughput::Compressor::compress_at', 'throughput::Compressor::compress_at_trunc16', 'Hash::as_bytes',
-         'throughput::Compressor::compress_many_at',
-         'throughput::Compressor::compress_many_at_trunc16']
+         'throughput::Compressor::compress_at', 'throughput::Compressor::compress_at_16', 'Hash::as_bytes',
+         'throughput::Compressor::compress_many_at']
 EXTERNS = {'self_test.ensure_slow.' + n: n for n in ('getpid', 'usleep')}
 CUTS = {'self_test::run_checks': 'self_test.run_checks',
         'prefetch_cold': 'prefetch_cold',
@@ -48,7 +47,7 @@ CLAIMS.update({
     'OneBlock.xof': ['Ready','C1','OneBlock.Short','DomainOf'], 'OneBlock.complete': ['Ready','C1','OneBlock.Short','DomainOf'],
     'OneBlock.xof_trunc16': ['Ready','C1','OneBlock.Short','DomainOf'], 'OneBlock.complete_trunc16': ['Ready','C1','OneBlock.Short','DomainOf'],
     'OneBlock.compress_at': ['Ready','C1','OneBlock.Short'], 'OneBlock.too_long': ['Ready'],
-    'OneBlock.compress_at_trunc16': ['Ready','C1','OneBlock.Short'], 'OneBlock.trunc16_too_long': ['Ready'],
+    'OneBlock.compress_at_16': ['Ready','C1','OneBlock.Short'], 'OneBlock.trunc16_too_long': ['Ready'],
     'OneBlock.selected': ['Ready'], 'OneBlock.scalar': ['C1','OneBlock.Short'], 'OneBlock.rejected': [],
     'OneBlock.packed': [], 'OneBlock.Encode.invalid_width': [], 'OneBlock.instance_exists': [],
 })
@@ -126,7 +125,8 @@ def reviewed(root, inputs, *, arm=True):
     boundary(startup, 'impl Drop for Failed {', '9c0ba2d56ff5b79be2fb3a3deefdef94846e44b42700d3d076b4ee14243547ed')
     src = (root/'src/ffi_neon_hybrid.rs').read_text()
     boundary(src, 'unsafe fn hash_chunk_with<', '5ed71f566c26b1361955314aa0f2a55003625deacc48c49cb47b45894eec6b77')
-    boundary(src, 'pub fn hash_two_chunks_unrolled(', '96b20bb2ccfb0e26c4e58b20be5028de53ccb024a04d413f8b18a8ca1c6291c7')
+    boundary(src, 'unsafe fn hash_whole_and_partial_k2<', '624bc20a92eadb7a056b9a9966a9f6b7af41c0c7b38e38c06690dd8dc9ba594b')
+    boundary(src, 'pub fn hash_two_chunks_unrolled(', '078de1e5da74254cf7ebc1ffacb9310db50a4f153b008cf8918faa864db72cd9')
     boundary(src, 'fn call_in_place<', '9c277a5d2d453ad070503aaa5ed9c276a0fd56654f2506b0aa85501f452cbfc2')
     # Include the extern block's ABI, attributes and signatures of c1, c1u, b1, and b1_32.
     start, stop = 'mod asm {', '        pub fn blake3_servil_hybrid_k1('

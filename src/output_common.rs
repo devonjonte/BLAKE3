@@ -88,37 +88,32 @@ impl<'a> HeldParents<'a> {
     }
 }
 
-/// Shared 4-level parent-node reduction and commit driver for `held_groups` on
+/// Shared 3-or-4-level parent-node reduction and commit driver for `held_groups` on
 /// x86-64 and AArch64. `level` holds the `16 * held.len()` leaf CVs; `simd_level`
 /// hashes a prefix `0..done` of each level's parent inputs into `next` and returns
 /// `done`, while any trailing `done..count` parents fall back to
-/// `scalar_platform.compress_in_place`.
+/// `scalar_platform.compress_in_place`. Delegates to `each::reduce_held_parents_with`
+/// so all-first-group tiles skip the final parent layer.
 #[inline(always)]
 pub(crate) fn reduce_held_parents<'a>(
     hashers: &mut [Hasher],
     held: &[usize],
-    mut level: &'a mut [[u8; OUT_LEN]],
-    mut next: &'a mut [[u8; OUT_LEN]],
+    level: &'a mut [[u8; OUT_LEN]],
+    next: &'a mut [[u8; OUT_LEN]],
     scalar_platform: crate::platform::Platform,
     mut simd_level: impl FnMut(HeldParents<'_>, &mut [[u8; OUT_LEN]]) -> usize,
 ) {
-    const PER: usize = crate::STAGE_LEN / crate::CHUNK_LEN;
-    const { assert!(PER == 16) };
-    let n = held.len();
-    for depth in 0..4 {
-        let per_message = PER >> (depth + 1);
-        let count = n * per_message;
-        let parents = HeldParents { hashers, held, level, per_message, count };
-        let done = simd_level(parents, &mut next[..count]);
-        for (j, out) in next.iter_mut().enumerate().take(count).skip(done) {
+    crate::each::reduce_held_parents_with(hashers, held, level, next, |hashers, per_message, src, dst| {
+        let count = dst.len();
+        let parents = HeldParents { hashers, held, level: src, per_message, count };
+        let done = simd_level(parents, dst);
+        for (j, out) in dst.iter_mut().enumerate().skip(done) {
             let inp = parents.get(j);
             let mut cv = *inp.cv;
             scalar_platform.compress_in_place(&mut cv, inp.block, inp.len, 0, inp.flags);
             *out = crate::hasher::le_bytes(&cv);
         }
-        core::mem::swap(&mut level, &mut next);
-    }
-    crate::each::commit_held_groups(hashers, held, level, next);
+    });
 }
 
 /// Shared `hash_by_blocks` batch finalizer for staged single-chunk plain messages

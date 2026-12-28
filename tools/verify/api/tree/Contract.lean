@@ -395,6 +395,15 @@ structure TreeContract (rt : TreeRuntime) : Prop where
     ∃ out : Hash,
       rt.hash_serial_on inp key flags p = ok out ∧
       bytes out.val = Blake3.blake3 (cvWords key) (u8ToWord flags) (bytes inp.val) 32
+  prefetch_cold_total : ∀ (n : Usize) (p : platform.Platform) (fresh : Bool),
+    rt.prefetch_cold n p fresh = ok ()
+  subtree_output_exact : ∀ (inp : Slice U8) (key : CV) (ctr : U64) (flags : U8) (p : platform.Platform),
+    ∃ o : hasher.Output,
+      rt.subtree_output inp key ctr flags p = ok o ∧
+      (ctr = 0#u64 → o.counter = 0#u64) ∧
+      ∀ outLen : Nat,
+        Blake3.output (outputToNode o) outLen =
+          Blake3.output (c2spSubtreeNode (cvWords key) (u8ToWord flags) ctr.val (bytes inp.val)) outLen
   hasher_new_exact : ∀ (m : Mode) (hint : Option U64),
     ∃ h : incremental.Hasher,
       rt.hasher_new m hint = ok h ∧
@@ -493,6 +502,9 @@ def exampleRuntime : TreeRuntime where
   hash_serial_on inp key flags _ :=
     let out := Blake3.blake3 (cvWords key) (u8ToWord flags) (bytes inp.val) 32
     ok (digestOf out (blake3_size_32 _ _ _))
+  prefetch_cold _ _ _ := ok ()
+  subtree_output inp key ctr flags _ :=
+    ok (nodeToOutput (c2spSubtreeNode (cvWords key) (u8ToWord flags) ctr.val (bytes inp.val)))
   hasher_new m hint := ok { key := cvFromWords (modeKey m), flags := modeFlagsU8 m, platform := .detected, length_hint := hint, absorbed := [] }
   hasher_new_with_domain d p hint := ok { key := d.key, flags := d.flags, platform := p, length_hint := hint, absorbed := [] }
   hasher_update h inp := ok ({ h with absorbed := h.absorbed ++ inp.val }, fun h' => h')
@@ -509,9 +521,27 @@ private theorem u8ToWord_lt_256 (x : U8) : (u8ToWord x).toNat < 256 := by
   have hx : x.bv.toNat < 2 ^ 8 := x.bv.isLt
   rw [Nat.mod_eq_of_lt (by omega)]; omega
 
+private theorem c2spSubtreeNode_t_zero (k : Vector Blake3.Word 8) (m : Blake3.Word) (msg : ByteArray) :
+    (c2spSubtreeNode k m 0 msg).t = 0 := by
+  unfold c2spSubtreeNode
+  set count := max 1 ((msg.size + 1023) / 1024)
+  set chunks := (Array.range count).map fun i =>
+    Blake3.chunkNode k m (msg.extract (1024 * i) (1024 * (i + 1))) (0 + i)
+  unfold Blake3.tree
+  rw [Blake3.tree.go.eq_1]
+  by_cases hle : chunks.size ≤ 1
+  · rw [dite_eq_left hle]
+    have hcount : count = 1 := by simp [chunks, Array.size_map, Array.size_range] at hle; omega
+    have h0 : chunks[0]! = Blake3.chunkNode k m (msg.extract 0 1024) 0 := by
+      simp [chunks, hcount]
+    rw [h0]
+    rfl
+  · rw [dite_eq_right hle]
+    rfl
+
 /-- **Theorem (`TreeVerify.runtime_consistent`):** `TreeContract` is constructively satisfiable. -/
 theorem runtime_consistent : ∃ rt : TreeRuntime, TreeContract rt := by
-  refine ⟨exampleRuntime, ⟨?_, rfl, rfl, fun _ _ => rfl, fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩
+  refine ⟨exampleRuntime, ⟨?_, rfl, rfl, fun _ _ => rfl, fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun _ _ _ => rfl, ?_, ?_, ?_, ?_, ?_⟩⟩
   · intro m; exact ⟨_, rfl, cvWords_fromWords _, u8ToWord_modeFlagsU8 m⟩
   · intro key flags left right
     exact ⟨_, rfl, bytes_digestOf _ _⟩
@@ -530,6 +560,36 @@ theorem runtime_consistent : ∃ rt : TreeRuntime, TreeContract rt := by
     · simp only [Std.Array.from_val, cvBytesOf, bytes_map_u8of, wordsLE_bytesLE]
     · simp only [Std.Array.from_val, cvBytesOf, bytes_map_u8of, wordsLE_bytesLE]
   · intro inp key flags p; exact ⟨_, rfl, bytes_digestOf _ _⟩
+  · intro inp key ctr flags _
+    refine ⟨_, rfl, ?_, ?_⟩
+    · intro hctr0
+      subst hctr0
+      have hz : (0#u64).val = 0 := rfl
+      change ({ bv := (c2spSubtreeNode (cvWords key) (u8ToWord flags) (0#u64).val (bytes inp.val)).t.toBitVec } : U64) = 0#u64
+      rw [hz, c2spSubtreeNode_t_zero]
+      rfl
+    · intro outLen
+      set k := cvWords key
+      set m := u8ToWord flags
+      set msg := bytes inp.val
+      set count := max 1 ((msg.size + 1023) / 1024)
+      set chunks := (Array.range count).map fun i =>
+        Blake3.chunkNode k m (msg.extract (1024 * i) (1024 * (i + 1))) (ctr.val + i)
+      have hbd : (Blake3.tree k m chunks).len.toNat < 256 ∧
+          (Blake3.tree k m chunks).flags.toNat < 256 := by
+        apply node_bounds_of_tree k m (u8ToWord_lt_256 flags) chunks
+        · intro i hi
+          have hi' : i < count := by simpa [chunks, Array.size_map, Array.size_range] using hi
+          have hget : chunks[i]! = Blake3.chunkNode k m (msg.extract (1024 * i) (1024 * (i + 1))) (ctr.val + i) := by
+            simp [chunks, hi', Array.size_range]
+          rw [hget]
+          apply node_bounds_of_chunk k m (u8ToWord_lt_256 flags)
+          simp only [ByteArray.size, ByteArray.data_extract, Array.size_extract]; omega
+        · simp [chunks, Array.size_map, Array.size_range, count]
+        · simp [chunks]
+      have hnode : outputToNode (nodeToOutput (c2spSubtreeNode k m ctr.val msg)) =
+          c2spSubtreeNode k m ctr.val msg := outputToNode_nodeToOutput _ hbd.1 hbd.2
+      rw [hnode]
   · intro m hint; exact ⟨_, rfl, cvWords_fromWords _, u8ToWord_modeFlagsU8 m, rfl⟩
   · intro d p hint; exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · intro h inp; exact ⟨_, _, rfl, rfl, rfl, rfl, rfl, rfl⟩

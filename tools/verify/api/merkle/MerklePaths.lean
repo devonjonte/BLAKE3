@@ -1,11 +1,11 @@
 /-
   Formal Rust-to-spec proofs for `ffi_tweak::compress_merkle_paths_on` and all 8
   remaining public `Compressor` methods:
-    - `Compressor::compress_merkle_path_trunc16`
-    - `Compressor::compress_merkle_paths_trunc16`
-    - `Compressor::compress_many_at` / `compress_many_at_trunc16`
-    - `Compressor::compress_many_32_sequential` / `compress_many_32_sequential_trunc16`
-    - `Compressor::compress_chains_16_trunc16` / `compress_chains_16_strided_trunc16`
+    - `Compressor::compress_merkle_path_16`
+    - `Compressor::compress_merkle_paths_16`
+    - `Compressor::compress_many_at` (`OUT = 16` and `OUT = 32`)
+    - `Compressor::compress_many_32_sequential` (`OUT = 16` and `OUT = 32`)
+    - `Compressor::compress_chains_16` / `compress_chains_16_strided`
 
   Compiles identically against BOTH `dev` (checked arithmetic) and `release`
   (wrapping arithmetic) Charon + Aeneas extractions with zero runtime axioms.
@@ -716,12 +716,12 @@ theorem compress_merkle_paths_on_refuses_short_records [host : MerkleHost]
           hnm1_sub.1, hnm1_sub.2, hchk_mul, hand_then, hnotge,
           panic_fmt_display, panic_fmt_new, bind_fail]
 
-/-! ### Public `Compressor` Dispatch Proofs (All 8 Remaining Methods) -/
+/-! ### Public `Compressor` Dispatch Proofs (All 6 Remaining Methods) -/
 
 theorem compressor_compress_many_at_exact [host : MerkleHost]
-    {N : Usize} (self : throughput.Compressor)
+    {N OUT : Usize} (self : throughput.Compressor)
     (inputs : Slice (Array U8 N)) (counters : Slice U64)
-    (out : Slice (Array U8 32#usize)) (turn : platform.Sme2Turn)
+    (out : Slice (Array U8 OUT)) (turn : platform.Sme2Turn)
     (hturn : host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn) :
     throughput.Compressor.compress_many_at self inputs counters out =
       host.compress_many_at_on inputs counters self.domain.key self.domain.flags out turn.platform := by
@@ -729,20 +729,9 @@ theorem compressor_compress_many_at_exact [host : MerkleHost]
   simp only [throughput.Compressor.turn_if, hturn, domain.Domain.impl.key, domain.Domain.impl.flags,
              platform.Sme2Turn.impl.platform, ffi_packed.compress_many_at_on, bind_ok]
 
-theorem compressor_compress_many_at_trunc16_exact [host : MerkleHost]
-    {N : Usize} (self : throughput.Compressor)
-    (inputs : Slice (Array U8 N)) (counters : Slice U64)
-    (out : Slice (Array U8 16#usize)) (turn : platform.Sme2Turn)
-    (hturn : host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn) :
-    throughput.Compressor.compress_many_at_trunc16 self inputs counters out =
-      host.compress_many_at_on inputs counters self.domain.key self.domain.flags out turn.platform := by
-  unfold throughput.Compressor.compress_many_at_trunc16
-  simp only [throughput.Compressor.turn_if, hturn, domain.Domain.impl.key, domain.Domain.impl.flags,
-             platform.Sme2Turn.impl.platform, ffi_packed.compress_many_at_on, bind_ok]
-
 theorem compressor_compress_many_32_sequential_exact [host : MerkleHost]
-    (self : throughput.Compressor) (inputs : Slice (Array U8 32#usize))
-    (start_counter : U64) (out : Slice (Array U8 32#usize)) (turn : platform.Sme2Turn)
+    {OUT : Usize} (self : throughput.Compressor) (inputs : Slice (Array U8 32#usize))
+    (start_counter : U64) (out : Slice (Array U8 OUT)) (turn : platform.Sme2Turn)
     (hturn : host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn) :
     throughput.Compressor.compress_many_32_sequential self inputs start_counter out =
       host.compress_many_32_seq_on inputs start_counter self.domain.key self.domain.flags out turn.platform := by
@@ -750,52 +739,42 @@ theorem compressor_compress_many_32_sequential_exact [host : MerkleHost]
   simp only [throughput.Compressor.turn_if, hturn, domain.Domain.impl.key, domain.Domain.impl.flags,
              platform.Sme2Turn.impl.platform, ffi_tweak.compress_many_32_seq_on, bind_ok]
 
-theorem compressor_compress_many_32_sequential_trunc16_exact [host : MerkleHost]
-    (self : throughput.Compressor) (inputs : Slice (Array U8 32#usize))
-    (start_counter : U64) (out : Slice (Array U8 16#usize)) (turn : platform.Sme2Turn)
-    (hturn : host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn) :
-    throughput.Compressor.compress_many_32_sequential_trunc16 self inputs start_counter out =
-      host.compress_many_32_seq_on inputs start_counter self.domain.key self.domain.flags out turn.platform := by
-  unfold throughput.Compressor.compress_many_32_sequential_trunc16
-  simp only [throughput.Compressor.turn_if, hturn, domain.Domain.impl.key, domain.Domain.impl.flags,
-             platform.Sme2Turn.impl.platform, ffi_tweak.compress_many_32_seq_on, bind_ok]
-
-theorem compressor_compress_chains_16_trunc16_exact [host : MerkleHost]
+theorem compressor_compress_chains_16_exact [host : MerkleHost]
     (self : throughput.Compressor) (init : Slice (Array U8 16#usize))
     (base_counters : Slice U64) (steps : U32) (out : Slice (Array U8 16#usize))
     (turn : platform.Sme2Turn)
     (hturn : host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn) :
-    throughput.Compressor.compress_chains_16_trunc16 self init base_counters steps out =
+    throughput.Compressor.compress_chains_16 self init base_counters steps out =
       host.compress_chains_16_on init base_counters steps self.domain.key self.domain.flags out turn.platform := by
-  unfold throughput.Compressor.compress_chains_16_trunc16
+  unfold throughput.Compressor.compress_chains_16
   simp only [throughput.Compressor.turn_if, hturn, domain.Domain.impl.key, domain.Domain.impl.flags,
              platform.Sme2Turn.impl.platform, ffi_tweak.compress_chains_16_on, bind_ok]
 
-theorem compressor_compress_chains_16_strided_trunc16_exact [host : MerkleHost]
+theorem compressor_compress_chains_16_strided_exact [host : MerkleHost]
     (self : throughput.Compressor) (init : Slice (Array U8 16#usize))
     (start_counter : U64) (lane_stride steps : U32) (out : Slice (Array U8 16#usize))
     (turn : platform.Sme2Turn)
     (hturn : host.turn_if self (decide (out.len ≥ SME2_SIZED_BATCH)) = ok turn) :
-    throughput.Compressor.compress_chains_16_strided_trunc16 self init start_counter lane_stride steps out =
+    throughput.Compressor.compress_chains_16_strided self init start_counter lane_stride steps out =
       host.compress_chains_16_strided_on init start_counter lane_stride steps self.domain.key self.domain.flags out turn.platform := by
-  unfold throughput.Compressor.compress_chains_16_strided_trunc16
+  unfold throughput.Compressor.compress_chains_16_strided
   simp only [throughput.Compressor.turn_if, hturn, domain.Domain.impl.key, domain.Domain.impl.flags,
              platform.Sme2Turn.impl.platform, ffi_tweak.compress_chains_16_strided_on, bind_ok]
 
-theorem compressor_compress_merkle_path_trunc16_exact [host : MerkleHost]
+theorem compressor_compress_merkle_path_16_exact [host : MerkleHost]
     (self : throughput.Compressor) (leaf : Array U8 16#usize)
     (auth_path : Slice (Array U8 16#usize)) (leaf_index : U32)
     (base_counter level_stride : U64) (p : platform.Platform)
     (hdet : host.detect = ok p) :
-    throughput.Compressor.compress_merkle_path_trunc16 self leaf auth_path leaf_index base_counter level_stride =
+    throughput.Compressor.compress_merkle_path_16 self leaf auth_path leaf_index base_counter level_stride =
       host.compress_merkle_path_on leaf auth_path leaf_index base_counter level_stride
         self.domain.key self.domain.flags (if self.on_this_core then platform.Platform.NEON else p) := by
-  unfold throughput.Compressor.compress_merkle_path_trunc16 throughput.Compressor.platform platform.Platform.own_core
+  unfold throughput.Compressor.compress_merkle_path_16 throughput.Compressor.platform platform.Platform.own_core
   cases self.on_this_core <;> cases p <;>
     simp only [domain.Domain.impl.key, domain.Domain.impl.flags, platform.Platform.detect,
                hdet, ffi_tweak.compress_merkle_path_on, Bool.false_eq_true, ↓reduceIte, bind_ok]
 
-theorem compressor_compress_merkle_paths_trunc16_exact [host : MerkleHost]
+theorem compressor_compress_merkle_paths_16_exact [host : MerkleHost]
     (leafSpec : LeafOracle) (pathSpec : PathOracle)
     (self : throughput.Compressor)
     (records : Slice (Array U8 16#usize)) (record_stride height : Usize)
@@ -828,13 +807,13 @@ theorem compressor_compress_merkle_paths_trunc16_exact [host : MerkleHost]
       host.compress_merkle_path_on leaf sibs idx bctr level_stride self.domain.key self.domain.flags turn.platform =
         ok (pathSpec leaf sibs.val idx bctr level_stride self.domain.key self.domain.flags)) :
     ∃ out',
-      throughput.Compressor.compress_merkle_paths_trunc16 self records record_stride height indices
+      throughput.Compressor.compress_merkle_paths_16 self records record_stride height indices
         leaf_counters node_base_counters level_stride out = ok out' ∧
       out'.val.length = out.val.length ∧
       ∀ j, j < out.val.length →
         out'.val[j]? = laneRoot leafSpec pathSpec records record_stride.val height.val
           indices leaf_counters node_base_counters level_stride self.domain.key self.domain.flags j := by
-  unfold throughput.Compressor.compress_merkle_paths_trunc16
+  unfold throughput.Compressor.compress_merkle_paths_16
   simp only [throughput.Compressor.turn_if, hturn, domain.Domain.impl.key, domain.Domain.impl.flags,
              platform.Sme2Turn.impl.platform, bind_ok]
   exact compress_merkle_paths_on_exact leafSpec pathSpec records record_stride height indices

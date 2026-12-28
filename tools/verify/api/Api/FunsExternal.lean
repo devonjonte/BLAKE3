@@ -93,11 +93,11 @@ structure FnMutWithRow (OUT : Usize) (F : Type u) (Args : Type v) (B : Type w) w
 /-- The packed prefix only. The Rust caller, scalar tail, and single-lane
     compression are all translated rather than supplied by this slot. -/
 class TweakGroups where
-  run : {OUT : Usize} → Slice U8 → Usize → Slice U64 → CV → U8 →
+  run : {N OUT : Usize} → Slice (Std.Array U8 N) → Slice U64 → CV → U8 →
     Slice (Std.Array U8 OUT) → platform.Platform → Result (Usize × Slice (Std.Array U8 OUT))
 
-abbrev ffi_packed.hash_packed_tweak_groups [groups : TweakGroups] {OUT : Usize} :=
-  @TweakGroups.run groups OUT
+abbrev ffi_packed.hash_packed_tweak_groups [groups : TweakGroups] {N OUT : Usize} :=
+  @TweakGroups.run groups N OUT
 
 /-- The four methods of PlatformKernels that remain open. No slots for
     degree, either root, the generic algorithm, or hash_serial_on. -/

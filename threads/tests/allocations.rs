@@ -470,7 +470,7 @@ fn prepared_pool_calls_allocate_nothing() {
     let mut out = vec![[0u8; 32]; items.len()];
     for round in 0..3 {
         let whole = counts_with_workers(|| {
-            std::hint::black_box(throughput::hash_multithreaded(Mode::Plain, throughput::Blocks::from(&message[..])));
+            std::hint::black_box(throughput::hash_multithreaded(Mode::Plain, Block::bytes(&message)));
         });
         assert_eq!(whole, Counts::default(), "a whole message over the pool, round {round}");
         let many = counts_with_workers(|| throughput::hash_many_multithreaded(Mode::Plain, &batch, &mut digests));
@@ -479,7 +479,7 @@ fn prepared_pool_calls_allocate_nothing() {
         assert_eq!(each, Counts::default(), "a collection over the pool, round {round}");
     }
     let mut g = golden::Golden::new("alloc_prepared_pool_calls");
-    assert_eq!(throughput::hash_multithreaded(Mode::Plain, throughput::Blocks::from(&message[..])), convenience::hash(Block::bytes(&message)));
+    assert_eq!(throughput::hash_multithreaded(Mode::Plain, Block::bytes(&message)), convenience::hash(Block::bytes(&message)));
     g.add(&digests[3]);
     for digest in out.iter().step_by(97) {
         g.add(digest);
@@ -603,7 +603,7 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
     let mut rng_out = vec![[0u8; 32]; 64];
     assert_eq!(
         counts(|| {
-            t_comp.compress_chains_16_strided_trunc16(&chain_in, 100, 16, 4, &mut chain_out);
+            t_comp.compress_chains_16_strided(&chain_in, 100, 16, 4, &mut chain_out);
             t_comp.compress_counter_range(&[], 100, &mut rng_out);
         }),
         Counts::default(),
@@ -722,7 +722,7 @@ fn prepare_after_large_and_empty_collection_allocates_nothing() {
 fn prepare_after_pooled_job_allocates_nothing() {
     pool_ready(4);
     let data = blocks(1 << 20, 13);
-    let got = throughput::hash_multithreaded(Mode::Plain, throughput::Blocks::from(&data[..]));
+    let got = throughput::hash_multithreaded(Mode::Plain, Block::bytes(&data));
     assert_eq!(got, convenience::hash(Block::bytes(&data)));
     let prep = counts(|| blake3_servil::initialize_multithreaded(std::num::NonZeroUsize::new(4)));
     assert_eq!(prep, Counts::default(), "already-sufficient pool scratch must not reallocate after pooled job: {prep:?}");

@@ -433,14 +433,14 @@ pub fn subtree_len(counter: u64, remaining: usize) -> usize {
 /// `cv`, the subtree from chunk `counter`, onto the stack: the stack's
 /// values merged to the subtrees before it first (lazily: the top value
 /// may still merge with the next).
-pub fn push<H: Hooks>(k: &Kernels<'_, H>, stack: &mut CvStack, initial: u64, cv: Cv, counter: u64) {
-    stack.merge(k, ones(counter - initial));
+pub fn push<H: Hooks>(k: &Kernels<'_, H>, stack: &mut CvStack, cv: Cv, counter: u64) {
+    stack.merge(k, ones(counter));
     stack.push(cv);
 }
 
 /// The partial chunk filled from `input`; when more input follows, the full
 /// chunk goes onto the stack and a new chunk begins. Returns the rest.
-pub fn fill<'a, H: Hooks>(k: &Kernels<'_, H>, chunk: &mut ChunkState, stack: &mut CvStack, initial: u64, input: &'a [u8]) -> &'a [u8] {
+pub fn fill<'a, H: Hooks>(k: &Kernels<'_, H>, chunk: &mut ChunkState, stack: &mut CvStack, input: &'a [u8]) -> &'a [u8] {
     if chunk.count() == 0 {
         return input;
     }
@@ -451,14 +451,14 @@ pub fn fill<'a, H: Hooks>(k: &Kernels<'_, H>, chunk: &mut ChunkState, stack: &mu
         return rest;
     }
     let counter = chunk.chunk_counter();
-    push(k, stack, initial, chunk.output().chaining_value(), counter);
+    push(k, stack, chunk.output().chaining_value(), counter);
     *chunk = k.new_chunk(counter + 1);
     rest
 }
 
 /// `input` after an empty chunk: whole subtrees onto the stack, then at most
 /// a chunk into the chunk, and the stack merged behind it.
-pub fn feed<H: Hooks>(k: &Kernels<'_, H>, chunk: &mut ChunkState, stack: &mut CvStack, initial: u64, input: &[u8]) {
+pub fn feed<H: Hooks>(k: &Kernels<'_, H>, chunk: &mut ChunkState, stack: &mut CvStack, input: &[u8]) {
     let mut input = input;
     while input.len() > CHUNK_LEN {
         let counter = chunk.chunk_counter();
@@ -466,21 +466,21 @@ pub fn feed<H: Hooks>(k: &Kernels<'_, H>, chunk: &mut ChunkState, stack: &mut Cv
         let chunks = (len / CHUNK_LEN) as u64;
         let ahead = input.len() - len;
         let sub = &input[..len];
-        let flat = if counter > initial { k.hooks.subtree_cv(sub, ahead, counter) } else { None };
+        let flat = if counter > 0 { k.hooks.subtree_cv(sub, ahead, counter) } else { None };
         match flat {
-            Some(cv) => push(k, stack, initial, cv, counter),
+            Some(cv) => push(k, stack, cv, counter),
             None => {
                 if len <= CHUNK_LEN {
-                    push(k, stack, initial, k.whole_chunk_cv(sub, counter), counter);
-                } else if counter > initial && k.hooks.cuts(len) {
+                    push(k, stack, k.whole_chunk_cv(sub, counter), counter);
+                } else if counter > 0 && k.hooks.cuts(len) {
                     // The merges the stack owes first, then the cut,
                     // written into the place it keeps.
-                    stack.merge(k, ones(counter - initial));
+                    stack.merge(k, ones(counter));
                     stack.push_row_with(k, |place| k.hooks.cut(sub, ahead, counter, place));
                 } else {
                     let [left, right] = k.hooks.children(sub, ahead, counter);
-                    push(k, stack, initial, left, counter);
-                    push(k, stack, initial, right, counter + chunks / 2);
+                    push(k, stack, left, counter);
+                    push(k, stack, right, counter + chunks / 2);
                 }
             }
         }
@@ -489,7 +489,7 @@ pub fn feed<H: Hooks>(k: &Kernels<'_, H>, chunk: &mut ChunkState, stack: &mut Cv
     }
     if !input.is_empty() {
         chunk.update(input);
-        stack.merge(k, ones(chunk.chunk_counter() - initial));
+        stack.merge(k, ones(chunk.chunk_counter()));
     }
 }
 
@@ -837,21 +837,20 @@ mod test {
     fn test_feed_asks_for_a_flat_subtree_after_the_first() {
         crate::initialize();
         let platform = Platform::detect();
-        // Nine chunks and a part: from chunk 0 the subtrees are 8, then the last chunk waits.
-        let input: std::vec::Vec<u8> = (0..(9 * crate::CHUNK_LEN + 100) as u32).map(|i| (i % 251) as u8).collect();
-        for initial in [0u64, 3, 6] {
-            let hooks = Asking { platform, asked: Default::default(), seen: Default::default() };
-            let k = Kernels { key: crate::IV, flags: 0, platform, hooks: &hooks };
-            let mut chunk = k.new_chunk(initial);
-            let mut stack = CvStack::new();
-            feed(&k, &mut chunk, &mut stack, initial, &input);
-            let asked = hooks.asked.borrow().clone();
-            assert!(!asked.is_empty() && asked.iter().all(|&c| c > initial), "from chunk {initial}: asked for every subtree after the first, {asked:?}");
-            assert!(!asked.contains(&initial), "from chunk {initial}: the first subtree is never asked for flat");
-            // Every subtree of more than one chunk after the first went to children too (none was flat).
-            for c in hooks.seen.borrow().iter().filter(|&&c| c != initial) {
-                assert!(asked.contains(c), "from chunk {initial}: subtree {c} asked before its children");
-            }
+        // Nine chunks and a part: from chunk 0 the subtrees are 8, then the last chunk waits;
+        // add 16 chunks so subtrees after the first (`counter > 0`) are asked for flat.
+        let input: std::vec::Vec<u8> = (0..(25 * crate::CHUNK_LEN + 100) as u32).map(|i| (i % 251) as u8).collect();
+        let hooks = Asking { platform, asked: Default::default(), seen: Default::default() };
+        let k = Kernels { key: crate::IV, flags: 0, platform, hooks: &hooks };
+        let mut chunk = k.new_chunk(0);
+        let mut stack = CvStack::new();
+        feed(&k, &mut chunk, &mut stack, &input);
+        let asked = hooks.asked.borrow().clone();
+        assert!(!asked.is_empty() && asked.iter().all(|&c| c > 0), "asked for every subtree after the first, {asked:?}");
+        assert!(!asked.contains(&0), "the first subtree is never asked for flat");
+        // Every subtree of more than one chunk after the first went to children too (none was flat).
+        for c in hooks.seen.borrow().iter().filter(|&&c| c != 0) {
+            assert!(asked.contains(c), "subtree {c} asked before its children");
         }
     }
 
@@ -914,8 +913,8 @@ mod test {
         while at < input.len() {
             let n = pieces[turn.min(pieces.len() - 1)].min(input.len() - at);
             turn += 1;
-            let rest = fill(&k, &mut chunk, &mut stack, 0, &input[at..at + n]);
-            feed(&k, &mut chunk, &mut stack, 0, rest);
+            let rest = fill(&k, &mut chunk, &mut stack, &input[at..at + n]);
+            feed(&k, &mut chunk, &mut stack, rest);
             at += n;
         }
         let (parents, children) = (hooks.parents.borrow().clone(), hooks.children.borrow().clone());
@@ -1025,29 +1024,17 @@ mod test {
         assert_eq!((parents.len(), children.len()), (0, 64), "no rows: no layer of parents, and every group's two children");
     }
 
-    /// Rows merge by the chunks since the hasher's first, not by the
-    /// counter. A subtree that begins at chunk 64, hashed on its own a
-    /// group at a time, owes its second group one merge (16 chunks in),
-    /// where the counter, 80, has two bits set. Rows of four, whatever
-    /// the machine's kernels cut: an SME2 Mac's cut none, so no test
-    /// there told `counter - initial` from `counter + initial`. Against
-    /// official BLAKE3's value for the subtree.
+    /// `crate::subtree_output` computes the exact unfinalized `Output` node for
+    /// a contiguous subtree beginning at any aligned chunk counter (the path
+    /// used by `convenience::hash_xof` and aligned staged tails).
     #[test]
-    fn rows_of_a_subtree_that_begins_past_chunk_zero_merge_by_its_own_chunks() {
+    fn subtree_output_matches_past_chunk_zero() {
         crate::initialize();
         const GROUP: usize = 16 * CHUNK_LEN;
         const FIRST: u64 = 64;
         let input: std::vec::Vec<u8> = (0..4 * GROUP).map(|i| (i % 251) as u8).collect();
-        let hooks = Rows { platform: Platform::detect(), width: |_| 4, parents: Default::default(), children: Default::default() };
-        let k = Kernels { key: crate::IV, flags: 0, platform: hooks.platform, hooks: &hooks };
-        let mut chunk = k.new_chunk(FIRST);
-        let mut stack = CvStack::new();
-        for group in input.chunks_exact(GROUP) {
-            feed(&k, &mut chunk, &mut stack, FIRST, group);
-        }
-        assert_eq!(hooks.children.borrow().as_slice(), [GROUP], "the first group alone asks for its children: the three after are rows");
         let mut golden = crate::test::Golden::new("rows_subtree_past_chunk_zero");
-        golden.add(&final_node(&k, &chunk, &stack).chaining_value());
+        golden.add(&crate::subtree_output(&input, crate::IV, FIRST, 0, Platform::detect()).chaining_value());
         golden.check(0x90331ff856e8b392);
     }
 
@@ -1152,8 +1139,8 @@ mod test {
             let mut chunk = k.new_chunk(0);
             let mut stack = CvStack::new();
             for piece in input[..64 * group].chunks(group) {
-                let rest = fill(&k, &mut chunk, &mut stack, 0, piece);
-                feed(&k, &mut chunk, &mut stack, 0, rest);
+                let rest = fill(&k, &mut chunk, &mut stack, piece);
+                feed(&k, &mut chunk, &mut stack, rest);
             }
             assert_eq!((stack.len(), stack.rows_in_use()), (7, 6), "64 groups: six rows above the first group's value");
             let mut layers = std::vec::Vec::new();

@@ -76,7 +76,7 @@ pub(crate) fn blocks_per(message_len: usize) -> usize {
 /// The single-message counterpart to [`Batch`]: enforces 64-byte alignment,
 /// length bounds, and zero-padded final-block tails at construction time so
 /// [`hash_blocks`](crate::throughput::hash_blocks),
-/// [`hash_each`](crate::throughput::hash_each), `hash_multithreaded`, and
+/// [`hash_each`](crate::throughput::hash_each), and
 /// `hash_each_multithreaded` read every block directly in place without
 /// stack-allocating or copying partial tails.
 ///
@@ -421,24 +421,22 @@ impl<'a> Batch<'a> {
     }
 }
 
-/// The batch calls' input: messages of one length, prepared so that a
-/// call reads them as they are. [`Batch`] holds them in aligned blocks for any
-/// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, or 64) hold
-/// fixed-width messages end to end (and `blake3-servil` implements `Prepared`
-/// for its owning `OwnedBatch` and `Packed<N>` types). Guarded by an
-/// `unsafe` hidden supertrait so safe external code cannot implement it.
-pub trait Prepared: crate::__private::PreparedSealed {
-    /// The messages' bytes, one every `slot` bytes.
-    #[doc(hidden)]
-    fn bytes(&self) -> &[u8];
-    /// Each message's length.
-    #[doc(hidden)]
-    fn message_len(&self) -> usize;
-    /// The stride from one message to the next.
-    #[doc(hidden)]
-    fn slot(&self) -> usize;
-    /// The messages `messages` of this batch, as a batch: for a program
-    /// that hashes a batch in parts (each part on a thread of its own).
+/// A batch of messages ready to borrow as a checked [`Part`] view for
+/// [`hash_many`](crate::throughput::hash_many) and
+/// [`TreeHasher::hash_many`](crate::throughput::TreeHasher::hash_many).
+///
+/// [`Batch`] borrows aligned [`Block`] storage for messages of any single
+/// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, or 64) hold fixed-width
+/// messages end to end; [`Part`] borrows a checked subrange; and
+/// `blake3-servil` implements `Prepared` for its owning `OwnedBatch` and
+/// `Packed<N>` types. Because every implementor can only return a checked
+/// [`Part`], this trait is completely safe to implement.
+pub trait Prepared {
+    /// Borrow this batch as a checked [`Part`] view.
+    fn as_part(&self) -> Part<'_>;
+
+    /// The messages `messages` of this batch, as a [`Part`] view: for a
+    /// program that hashes a batch in parts (each part on a thread of its own).
     ///
     /// Requires a range within the batch.
     ///
@@ -453,21 +451,24 @@ pub trait Prepared: crate::__private::PreparedSealed {
     /// throughput::hash_many(Mode::Plain, &batch.part(3..8), &mut parts[3..]);
     /// assert_eq!(whole, parts);
     /// ```
+    #[inline]
     fn part(&self, messages: core::ops::Range<usize>) -> Part<'_> {
-        let slot = self.slot();
-        assert!(messages.start <= messages.end && messages.end <= self.bytes().len() / slot, "the part {messages:?} lies within the batch");
-        Part { bytes: &self.bytes()[messages.start * slot..messages.end * slot], message_len: self.message_len(), slot }
+        self.as_part().part(messages)
     }
 }
 
-/// Some of a batch's messages, in place: [`Prepared::part`] makes it.
+/// Checked borrowed view of a batch's messages, in place: the sole
+/// kernel-facing batch representation in `blake3-servil-core`.
+///
+/// Enforces valid whole-block padded or tightly packed (`16`/`32`-byte) slot
+/// geometry at construction time so callers and kernel dispatchers share one
+/// validated view.
 ///
 /// # Trait implementations
 ///
 /// - `Clone` borrows the same range without copying its messages.
 /// - `Copy` preserves the read-only view and its stride.
-/// - `Prepared` presents the selected messages in their original order and
-///   layout.
+/// - `Prepared` returns `self`.
 #[derive(Clone, Copy)]
 pub struct Part<'a> {
     bytes: &'a [u8],
@@ -476,8 +477,48 @@ pub struct Part<'a> {
 }
 
 impl<'a> Part<'a> {
+    /// The underlying slot-aligned message bytes.
+    #[inline]
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// Each message's length in bytes.
+    #[inline]
+    pub fn message_len(&self) -> usize {
+        self.message_len
+    }
+
+    /// The byte stride from one message slot to the next.
+    #[inline]
+    pub fn slot(&self) -> usize {
+        self.slot
+    }
+
+    /// Number of messages in this view.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.bytes.len() / self.slot
+    }
+
+    /// True if this view contains zero messages.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Narrow this view to the message range `messages`.
+    ///
+    /// Panics if `messages` is inverted or extends past `self.len()`.
+    #[inline]
+    pub fn part(&self, messages: core::ops::Range<usize>) -> Part<'a> {
+        let slot = self.slot;
+        assert!(messages.start <= messages.end && messages.end <= self.bytes.len() / slot, "the part {messages:?} lies within the batch");
+        Part { bytes: &self.bytes[messages.start * slot..messages.end * slot], message_len: self.message_len, slot }
+    }
+
     /// Reconstruct a checked `Part` from raw bytes, message length, and slot
-    /// width previously obtained from a validated [`Prepared`] batch (such as
+    /// width previously obtained from a validated batch (such as
     /// `blake3-servil`'s worker tasks; BLAKE3 #458). Exposed cross-crate only
     /// through `crate::__private::part_from_checked_slots`.
     ///
@@ -485,10 +526,9 @@ impl<'a> Part<'a> {
     ///
     /// `bytes`, `message_len`, and `slot` must designate a slot-aligned
     /// subrange (starting on a message boundary, whole `slot` bytes per
-    /// message) of a single validated [`Prepared`] batch obeying
-    /// [`crate::__private::PreparedSealed`]'s layout contract (block-padded
-    /// whole `BLOCK_LEN` slots with zero trailing padding when `message_len > 0`,
-    /// or tightly packed 16/32-byte slots).
+    /// message) with either block-padded whole `BLOCK_LEN` slots whose
+    /// trailing bytes `slot_bytes[message_len..slot]` are zero when
+    /// `message_len > 0`, or tightly packed `16`/`32`-byte slots.
     #[inline]
     pub(crate) unsafe fn from_checked_slots(bytes: &'a [u8], message_len: usize, slot: usize) -> Self {
         let valid_layout = (blocks_per(message_len).checked_mul(BLOCK_LEN) == Some(slot)) || (slot == message_len && matches!(message_len, 16 | 32));
@@ -499,59 +539,33 @@ impl<'a> Part<'a> {
 
 impl Prepared for Part<'_> {
     #[inline]
-    fn bytes(&self) -> &[u8] {
-        self.bytes
-    }
-    #[inline]
-    fn message_len(&self) -> usize {
-        self.message_len
-    }
-    #[inline]
-    fn slot(&self) -> usize {
-        self.slot
+    fn as_part(&self) -> Part<'_> {
+        *self
     }
 }
 
-// Sound: `Batch` enforces whole-block slots and zero padding past `message_len` at construction.
-#[doc(hidden)]
-unsafe impl crate::__private::PreparedSealed for Batch<'_> {}
-// Sound: `Part` is constructed only from slot-aligned subslices of validated `Prepared` batches.
-#[doc(hidden)]
-unsafe impl crate::__private::PreparedSealed for Part<'_> {}
+impl<'a> Batch<'a> {
+    /// Borrow this whole batch as a checked [`Part`] view preserving lifetime `'a`.
+    #[inline]
+    pub fn as_part(&self) -> Part<'a> {
+        Part { bytes: Block::bytes(self.blocks), message_len: self.message_len, slot: blocks_per(self.message_len) * BLOCK_LEN }
+    }
+}
 
 impl Prepared for Batch<'_> {
     #[inline]
-    fn bytes(&self) -> &[u8] {
-        Block::bytes(self.blocks())
-    }
-    #[inline]
-    fn message_len(&self) -> usize {
-        self.message_len
-    }
-    #[inline]
-    fn slot(&self) -> usize {
-        blocks_per(self.message_len) * BLOCK_LEN
+    fn as_part(&self) -> Part<'_> {
+        Batch::as_part(self)
     }
 }
 
 macro_rules! impl_prepared_slice {
     ($($n:literal),+) => {
         $(
-            // Sound: `[[u8; $n]]` has contiguous `$n`-byte slots with `message_len == slot == $n` (no padding bytes).
-            #[doc(hidden)]
-            unsafe impl crate::__private::PreparedSealed for [[u8; $n]] {}
             impl Prepared for [[u8; $n]] {
                 #[inline]
-                fn bytes(&self) -> &[u8] {
-                    self.as_flattened()
-                }
-                #[inline]
-                fn message_len(&self) -> usize {
-                    $n
-                }
-                #[inline]
-                fn slot(&self) -> usize {
-                    $n
+                fn as_part(&self) -> Part<'_> {
+                    Part { bytes: self.as_flattened(), message_len: $n, slot: $n }
                 }
             }
         )+

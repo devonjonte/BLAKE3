@@ -73,7 +73,7 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'prepared_part_allow_oob',
         'src/block.rs',
-        '        assert!(messages.start <= messages.end && messages.end <= self.bytes().len() / slot, "the part {messages:?} lies within the batch");',
+        '        assert!(messages.start <= messages.end && messages.end <= self.bytes.len() / slot, "the part {messages:?} lies within the batch");',
         '        assert!(messages.start <= messages.end, "the part {messages:?} lies within the batch");',
         'BlockSlots',
         'dev',

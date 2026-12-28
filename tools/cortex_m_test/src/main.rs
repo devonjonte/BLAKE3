@@ -6,7 +6,7 @@
 //!   - all 35 official BLAKE3 test vectors (0 B..102,400 B) across plain hash,
 //!     keyed_hash, derive_key, incremental Hasher, and 131-byte XOF output;
 //!   - TreeHasher batch APIs (`hash_many`, `compress_at`,
-//!     `compress_many_at_trunc16`, `compress_chains_16_trunc16`,
+//!     `compress_many_at`, `compress_chains_16`,
 //!     `compress_counter_range`);
 //!   - unaligned input slices (+1, +2, +3) with `CCR.UNALIGN_TRP = 1` enabled
 //!     around direct `blake3_servil_compress16_thumbv8m` calls;
@@ -328,8 +328,8 @@ fn run_tests() {
         check(&out32[i] == expect.as_bytes(), b"packed64 hash_many mismatch\0");
     }
 
-    // Counter-tweaked BLINCS primitives (compress_at, compress_many_at_trunc16,
-    // compress_chains_16_trunc16, compress_counter_range).
+    // Single-block counter-tweak primitives (compress_at, compress_many_at,
+    // compress_chains_16, compress_counter_range).
     {
         let mut in16 = [[0u8; 16]; 9];
         let mut ctrs = [0u64; 9];
@@ -341,19 +341,19 @@ fn run_tests() {
         }
         let comp = tree.compressor();
         let mut t16_out = [[0u8; 16]; 9];
-        comp.compress_many_at_trunc16(&in16, &ctrs, &mut t16_out);
+        comp.compress_many_at(&in16, &ctrs, &mut t16_out);
         for i in 0..9 {
-            check(t16_out[i] == comp.compress_at(&in16[i], ctrs[i]).as_bytes()[..16], b"compress_many_at_trunc16 mismatch\0");
+            check(t16_out[i] == comp.compress_at(&in16[i], ctrs[i]).as_bytes()[..16], b"compress_many_at(OUT=16) mismatch\0");
         }
         let mut ch_out = [[0u8; 16]; 9];
-        comp.compress_chains_16_trunc16(&in16, &ctrs, 3, &mut ch_out);
+        comp.compress_chains_16(&in16, &ctrs, 3, &mut ch_out);
         for i in 0..9 {
             let mut cur = in16[i];
             for s in 0..3u64 {
                 let next = comp.compress_at(&cur, ctrs[i].wrapping_add(s));
                 cur.copy_from_slice(&next.as_bytes()[..16]);
             }
-            check(ch_out[i] == cur, b"compress_chains_16_trunc16 mismatch\0");
+            check(ch_out[i] == cur, b"compress_chains_16 mismatch\0");
         }
         let mut rng_out = [[0u8; 32]; 9];
         comp.compress_counter_range(&in16[0], ctrs[0], &mut rng_out);
@@ -445,8 +445,8 @@ fn run_tests() {
                 check(&outs[0] == exp.as_bytes() && &outs[1] == exp.as_bytes(), b"update_each STAGE_LEN mismatch\0");
             }
         }
-        // Verify empty-input `range0` (4-lane MVE on M55), `compress_merkle_path_trunc16`,
-        // and `compress_merkle_paths_trunc16` (4-lane MVE on M55) against `compress_at`.
+        // Verify empty-input `range0` (4-lane MVE on M55), `compress_merkle_path_16`,
+        // and `compress_merkle_paths_16` (4-lane MVE on M55) against `compress_at`.
         let keyed_comp = keyed_tree.compressor();
         let mut r0 = [[0u8; 32]; 11];
         keyed_comp.compress_counter_range(&[], (0x4u64) << 54, &mut r0);
@@ -456,7 +456,7 @@ fn run_tests() {
         }
         let mleaf = [0x33u8; 16];
         let mauth = [[0x55u8; 16]; 4];
-        let mroot = keyed_comp.compress_merkle_path_trunc16(&mleaf, &mauth, 5, ((0xBu64) << 54) | (1u64 << 14), 1u64 << 14);
+        let mroot = keyed_comp.compress_merkle_path_16(&mleaf, &mauth, 5, ((0xBu64) << 54) | (1u64 << 14), 1u64 << 14);
         let mut mref = mleaf;
         let mut midx = 5u32;
         for h in 0..4usize {
@@ -500,11 +500,11 @@ fn run_tests() {
             ((0x6u64) << 54) | (6 << 15) | (1 << 11),
         ];
         let mut mouts = [[0u8; 16]; 7];
-        keyed_comp.compress_merkle_paths_trunc16(&mrecs, 5, 4, &midxs, Some(&lctrs), &nbases, 1u64 << 11, &mut mouts);
+        keyed_comp.compress_merkle_paths_16(&mrecs, 5, 4, &midxs, Some(&lctrs), &nbases, 1u64 << 11, &mut mouts);
         for i in 0..7 {
             let mut l16 = [0u8; 16];
             l16.copy_from_slice(&keyed_comp.compress_at(&mrecs[i * 5], lctrs[i]).as_bytes()[..16]);
-            let exp = keyed_comp.compress_merkle_path_trunc16(&l16, &mrecs[i * 5 + 1..i * 5 + 5], midxs[i], nbases[i], 1u64 << 11);
+            let exp = keyed_comp.compress_merkle_path_16(&l16, &mrecs[i * 5 + 1..i * 5 + 5], midxs[i], nbases[i], 1u64 << 11);
             check(mouts[i] == exp, b"merkle_paths MVE mismatch\0");
         }
     }

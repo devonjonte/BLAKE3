@@ -78,7 +78,15 @@ pub fn hash_with(mode: Mode, input: &[u8]) -> Hash {
 /// assert_eq!(&out[..32], convenience::hash(b"foo").as_bytes());
 /// ```
 pub fn hash_xof(mode: Mode, input: &[u8]) -> OutputReader {
-    let mut hasher = crate::Hasher::new(mode, None);
-    hasher.update(input);
-    hasher.finalize_xof()
+    let mut room = core::mem::MaybeUninit::uninit();
+    let (key, flags) = mode.key(&mut room);
+    let base = crate::platform::Platform::detect();
+    let turn = crate::platform::Sme2Turn::take(base, input.len() >= crate::SME2_SIZED_LEN);
+    #[cfg(target_arch = "aarch64")]
+    if input.len() > crate::CHUNK_LEN && input.len() <= crate::PREFETCH_BELOW {
+        crate::prefetch_cold(input.len(), turn.platform(), false);
+    }
+    let mut out = crate::subtree_output(input, key, 0, flags, turn.platform());
+    out.platform = base;
+    OutputReader::new(out)
 }

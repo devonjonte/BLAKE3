@@ -47,25 +47,25 @@ theorem too_long (startup : Ready host) (s : Compressor) (x : S U8) (t : U64)
   simp only [Compressor.compress_at,domain.Domain.impl.key,domain.Domain.impl.flags,bind_ok,
     selected_compressor s p hp,rejected _ _ _ _ _ _ h,bind_fail]
 
-/-- `Compressor::compress_at_trunc16`: exact first 16 bytes of C2SP root compression
+/-- `Compressor::compress_at_16`: exact first 16 bytes of C2SP root compression
     for every existing receiver, every u64 counter, and every input `≤ 64` bytes. -/
-theorem compress_at_trunc16 (startup : Ready host) (native : C1 host) (short : Short host) (s : Compressor)
+theorem compress_at_16 (startup : Ready host) (native : C1 host) (short : Short host) (s : Compressor)
     (x : S U8) (t : U64) (h : x.val.length ≤ 64) :
-    ∃ out, s.compress_at_trunc16 x t = ok out ∧
+    ∃ out, s.compress_at_16 x t = ok out ∧
       out.val.map byte = (root32 (words s.domain.key) s.domain.flags.val.toUInt32 (bytes x.val) t.val.toUInt64).take 16 := by
   obtain ⟨p,hp⟩ := startup
   obtain ⟨out,run,post⟩ := scalar native short 16#usize x t s.domain.key s.domain.flags
     (if s.on_this_core then platform.Platform.NEON else p) (.inl rfl) h
   refine ⟨out,?_,?_⟩
-  · simp only [Compressor.compress_at_trunc16,domain.Domain.impl.key,domain.Domain.impl.flags,bind_ok,
+  · simp only [Compressor.compress_at_16,domain.Domain.impl.key,domain.Domain.impl.flags,bind_ok,
       selected_compressor s p hp,run]
   · simpa [lit] using post
 
-/-- `Compressor::compress_at_trunc16` refuses inputs longer than 64 bytes with `panic`. -/
+/-- `Compressor::compress_at_16` refuses inputs longer than 64 bytes with `panic`. -/
 theorem trunc16_too_long (startup : Ready host) (s : Compressor) (x : S U8) (t : U64)
-    (h : x.val.length > 64) : s.compress_at_trunc16 x t = fail .panic := by
+    (h : x.val.length > 64) : s.compress_at_16 x t = fail .panic := by
   obtain ⟨p,hp⟩ := startup
-  simp only [Compressor.compress_at_trunc16,domain.Domain.impl.key,domain.Domain.impl.flags,bind_ok,
+  simp only [Compressor.compress_at_16,domain.Domain.impl.key,domain.Domain.impl.flags,bind_ok,
     selected_compressor s p hp,rejected _ _ _ _ _ _ h]
 
 end OneBlock

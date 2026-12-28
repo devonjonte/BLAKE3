@@ -52,7 +52,7 @@ def core.iter.adapters.enumerate.IteratorEnumerate.next {I Item : Type _}
       | some (_, a') => { e with iter := back e.iter (some a') })
 
 /-- Universally quantified backend hooks for `compress_tiled_range`,
-    `compress_counter_range_on`, and `Compressor::compress_counter_range{,_trunc16}`
+    `compress_counter_range_on`, and `Compressor::compress_counter_range`
     (zero custom axioms). -/
 class CounterRangeHost where
   compress_one_at : (OUT : Std.Usize) → Slice Std.U8 → Std.U64 → Array Std.U32 8#usize →

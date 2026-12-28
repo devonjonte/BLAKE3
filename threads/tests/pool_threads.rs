@@ -22,17 +22,10 @@ fn one_thread_starts_no_workers() {
     let before = threads();
     blake3_servil::initialize_multithreaded(Some(NonZeroUsize::MIN));
     let input: Vec<u8> = (0..8u32 << 20).map(|i| (i * 31 + i / 509) as u8).collect();
-    let blocks: Vec<blake3_servil::throughput::Block> = input.chunks_exact(64).map(|b| blake3_servil::throughput::Block(b.try_into().unwrap())).collect();
-    assert_eq!(
-        blake3_servil::throughput::hash_multithreaded(blake3_servil::Mode::Plain, blake3_servil::throughput::Blocks::from(&blocks[..])),
-        blake3_servil::convenience::hash(&input)
-    );
+    assert_eq!(blake3_servil::throughput::hash_multithreaded(blake3_servil::Mode::Plain, &input), blake3_servil::convenience::hash(&input));
     blake3_servil::initialize_multithreaded(None);
     blake3_servil::initialize_multithreaded(Some(NonZeroUsize::MIN));
-    assert_eq!(
-        blake3_servil::throughput::hash_multithreaded(blake3_servil::Mode::Plain, blake3_servil::throughput::Blocks::from(&blocks[..])),
-        blake3_servil::convenience::hash(&input)
-    );
+    assert_eq!(blake3_servil::throughput::hash_multithreaded(blake3_servil::Mode::Plain, &input), blake3_servil::convenience::hash(&input));
     // A collection on a pool of one: no spare thread, so lanes::hash_each
     // hashes it on the caller (BLAKE3 #238: no test took that path). Its
     // items below MIN_SPLIT_LEN (512 KiB) total 775 KB, over it, so they go

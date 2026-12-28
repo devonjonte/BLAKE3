@@ -739,15 +739,27 @@ impl Hasher {
         self.core.chunk_state.cv()
     }
 
+    /// Out-of-line fallback for [`Self::root_output`] when a staged suffix
+    /// follows a partial chunk or an unaligned core counter (for example after
+    /// x86-64 `update_each`), keeping the 10 KiB `HasherCore` clone off the
+    /// common `root_output` stack frame.
+    #[cold]
+    #[inline(never)]
+    fn root_output_cloned(&self) -> Output {
+        let mut core = self.core.clone();
+        core.update(self.stage.as_bytes());
+        core.final_output()
+    }
+
     /// The root's output with the Hasher left as it is. With nothing
     /// staged it is the core's. Else, where the core holds whole groups
-    /// (as `update` leaves it), the staged bytes are a whole subtree after
-    /// them: a local tail chunk and stack hash them, on this frame, and
-    /// their node is folded into the stack's entries, which are only read
-    /// (`hasher::above`); the Hasher's core is not copied (10 KiB with the
-    /// stack's rows). After a turn of many hashers that left a first
-    /// chunk in the core (`gather_part`), a copy of the core takes the
-    /// staged bytes.
+    /// (as `update` leaves it), the staged bytes form a whole contiguous
+    /// subtree starting at `counter`: `crate::subtree_output` computes its
+    /// `Output` directly through `ChunkState` / `tree::root_children` without
+    /// constructing a 10 KiB temporary `CvStack`, and `hasher::above` folds it
+    /// into the existing stack. After a turn that left a partial chunk or
+    /// unaligned counter in the core, `root_output_cloned` hashes the staged
+    /// suffix on a cloned core.
     fn root_output(&self) -> Output {
         if self.stage.is_empty() {
             return self.core.final_output();
@@ -755,19 +767,14 @@ impl Hasher {
         let core = &self.core;
         let counter = core.chunk_state.chunk_counter();
         if core.chunk_state.count() > 0 || counter % (STAGE_LEN / CHUNK_LEN) as u64 != 0 {
-            let mut core = self.core.clone();
-            core.update(self.stage.as_bytes());
-            return core.final_output();
+            return self.root_output_cloned();
         }
         crate::counted(crate::Counted::TailApart);
-        let kernels = core.kernels();
-        let mut tail_chunk = ChunkState::new(core.domain.key(), counter, core.domain.flags(), core.chunk_state.platform());
-        let mut tail_stack = CvStack::new();
-        hasher::feed(&kernels, &mut tail_chunk, &mut tail_stack, counter, self.stage.as_bytes());
-        let node = hasher::final_node(&kernels, &tail_chunk, &tail_stack);
+        let node = crate::subtree_output(self.stage.as_bytes(), core.domain.key(), counter, core.domain.flags(), core.chunk_state.platform());
         if counter == 0 {
             return node;
         }
+        let kernels = core.kernels();
         hasher::above(&kernels, &core.cv_stack, hasher::ones(counter), node)
     }
 
@@ -1047,11 +1054,11 @@ impl HasherCore {
         // The partial chunk first (hasher::fill), then whole subtrees and the
         // last chunk (hasher::feed), as src/hasher.rs describes.
         let fill_kernels = kernels_on(&self.domain, &self.chunk_state, self.chunk_state.platform(), pooled);
-        let rest = hasher::fill(&fill_kernels, &mut self.chunk_state, &mut self.cv_stack, 0, input);
+        let rest = hasher::fill(&fill_kernels, &mut self.chunk_state, &mut self.cv_stack, input);
         // Pooled, the subtrees take the lock one at a time (children).
         let turn = platform::Sme2Turn::take(self.chunk_state.platform(), pooled.is_none() && rest.len() >= SME2_SIZED_LEN);
         let kernels = kernels_on(&self.domain, &self.chunk_state, turn.platform(), pooled);
-        hasher::feed(&kernels, &mut self.chunk_state, &mut self.cv_stack, 0, rest);
+        hasher::feed(&kernels, &mut self.chunk_state, &mut self.cv_stack, rest);
         self
     }
 

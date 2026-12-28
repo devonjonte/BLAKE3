@@ -182,18 +182,69 @@ pub(crate) fn hash_held_leaves_serial(hashers: &[Hasher], held: &[usize], platfo
     }
 }
 
-/// Commit the four-level held-group reduction back into each `Hasher`: when
-/// `counter == 0`, four swaps leave the final root parent's two child CVs in
-/// `next[2 * k..2 * k + 2]`; otherwise the subtree CV is in `level[k]`.
+/// Common platform for a grouped cohort: uses the shared SME2 accelerator only
+/// when EVERY participating hasher permits it; if any hasher in `indices` was
+/// pinned via `on_this_core()`, the entire cohort stays on `Platform::own_core`
+/// regardless of index order.
+#[inline]
 #[cfg(not(target_arch = "arm"))]
-pub(crate) fn commit_held_groups(hashers: &mut [Hasher], held: &[usize], level: &[[u8; OUT_LEN]], next: &[[u8; OUT_LEN]]) {
+pub(crate) fn cohort_platform(hashers: &[Hasher], indices: &[usize]) -> Platform {
+    let Some(&first) = indices.first() else {
+        return Platform::detect();
+    };
+    let base = hashers[first].platform();
+    #[cfg(target_arch = "aarch64")]
+    if matches!(base, Platform::SME2) && indices.iter().any(|&i| !matches!(hashers[i].platform(), Platform::SME2)) {
+        return Platform::NEON;
+    }
+    base
+}
+
+/// Shared 3-or-4-level held-group parent reduction and commit driver for both
+/// shared-key cohorts (`hash_cohort_on`) and independent-key lanes
+/// (`output_common::reduce_held_parents`). Reduces `16 -> 8 -> 4 -> 2` CVs per
+/// held stage, then skips the final `2 -> 1` parent layer whenever every held
+/// stage starts at chunk 0 (public counter; avoids computing discarded roots).
+#[cfg(not(target_arch = "arm"))]
+#[inline(always)]
+pub(crate) fn reduce_held_parents_with<'a>(
+    hashers: &mut [Hasher],
+    held: &[usize],
+    mut level: &'a mut [[u8; OUT_LEN]],
+    mut next: &'a mut [[u8; OUT_LEN]],
+    mut run_level: impl FnMut(&[Hasher], usize, &[[u8; OUT_LEN]], &mut [[u8; OUT_LEN]]),
+) {
+    const PER: usize = crate::STAGE_LEN / CHUNK_LEN;
+    const { assert!(PER == 16) };
+    let n = held.len();
+    for depth in 0..3 {
+        let per_message = PER >> (depth + 1);
+        let count = n * per_message;
+        run_level(hashers, per_message, &level[..2 * count], &mut next[..count]);
+        core::mem::swap(&mut level, &mut next);
+    }
+    let all_first = held.iter().all(|&i| hashers[i].held_group().expect("a held group").0 == 0);
+    if all_first {
+        commit_held_groups(hashers, held, &level[..2 * n], None);
+    } else {
+        run_level(hashers, 1, &level[..2 * n], &mut next[..n]);
+        commit_held_groups(hashers, held, &level[..2 * n], Some(&next[..n]));
+    }
+}
+
+/// Commit the held-group reduction back into each `Hasher`: when `counter == 0`,
+/// commit the two half-subtree CVs from `pairs[2 * k..2 * k + 2]`; otherwise
+/// commit the single subtree CV from `singles[k]`.
+#[cfg(not(target_arch = "arm"))]
+fn commit_held_groups(hashers: &mut [Hasher], held: &[usize], pairs: &[[u8; OUT_LEN]], singles: Option<&[[u8; OUT_LEN]]>) {
     for (k, &i) in held.iter().enumerate() {
         let (counter, _) = hashers[i].held_group().unwrap();
         let mut result = [0u8; crate::BLOCK_LEN];
         if counter == 0 {
-            result.copy_from_slice(next[2 * k..2 * k + 2].as_flattened());
+            result.copy_from_slice(pairs[2 * k..2 * k + 2].as_flattened());
         } else {
-            result[..OUT_LEN].copy_from_slice(&level[k]);
+            let roots = singles.expect("later-group tile reduced final parent level");
+            result[..OUT_LEN].copy_from_slice(&roots[k]);
         }
         hashers[i].take_held(&result);
     }
@@ -314,8 +365,10 @@ std::thread_local! {
 /// as it was.
 #[cfg(not(target_arch = "arm"))]
 fn independent_lanes(hashers: &mut [Hasher], held: &[usize]) -> bool {
-    let Some(&first) = held.first() else { return false };
-    let platform = hashers[first].platform();
+    if held.is_empty() {
+        return false;
+    }
+    let platform = cohort_platform(hashers, held);
     #[cfg(target_arch = "x86_64")]
     if !matches!(platform, Platform::AVX2 | Platform::AVX512) {
         return false;
@@ -375,7 +428,7 @@ fn hash_held(hashers: &mut [Hasher], held: &[usize]) {
             let _ = HELD_GROUPS.try_with(|groups| groups.borrow_mut().push(plain.as_slice().to_vec()));
             #[cfg(test)]
             crate::counted(crate::Counted::HeldPass);
-            let turn = crate::platform::Sme2Turn::take(hashers[plain[0]].platform(), true);
+            let turn = crate::platform::Sme2Turn::take(cohort_platform(hashers, &plain), true);
             let platform = turn.platform();
             if plain.len() == 1 {
                 hash_cohort_on::<1>(hashers, &plain, platform);
@@ -435,12 +488,11 @@ impl<const N: usize> HeldWorkspace<N> {
 #[cfg(not(target_arch = "arm"))]
 #[inline(never)]
 fn hash_cohort<const N: usize>(hashers: &mut [Hasher], alike: &[usize]) {
-    let first = alike[0];
     #[cfg(test)]
     let _ = HELD_GROUPS.try_with(|groups| groups.borrow_mut().push(alike.to_vec()));
     #[cfg(test)]
     crate::counted(crate::Counted::HeldPass);
-    let turn = crate::platform::Sme2Turn::take(hashers[first].platform(), true);
+    let turn = crate::platform::Sme2Turn::take(cohort_platform(hashers, alike), true);
     hash_cohort_on::<N>(hashers, alike, turn.platform());
 }
 
@@ -461,7 +513,7 @@ fn hash_cohort_on<const N: usize>(hashers: &mut [Hasher], alike: &[usize], platf
     // while a keyed or derive-key hasher hashes alone here under its own key.
     let key = if domain.is_plain() { *crate::IV } else { *domain.key() };
     let mut work = HeldWorkspace::<N>::new();
-    let (mut level, mut next) = work.buffers(alike.len());
+    let (level, next) = work.buffers(alike.len());
     #[cfg(target_arch = "aarch64")]
     let on_sme2 = matches!(platform, Platform::SME2);
     #[cfg(not(target_arch = "aarch64"))]
@@ -502,10 +554,9 @@ fn hash_cohort_on<const N: usize>(hashers: &mut [Hasher], alike: &[usize], platf
         }
     }
     let parent_flags = flags | PARENT;
-    let mut per = ALONE_CHUNKS;
-    while per > 1 {
-        let count = alike.len() * per / 2;
-        let bytes = level[..2 * count].as_flattened();
+    reduce_held_parents_with(hashers, alike, level, next, |_hashers, _per_message, src, dst| {
+        let count = dst.len();
+        let bytes = src.as_flattened();
         if on_sme2 {
             // SME2's parent kernel reads a group of sixteen blocks through
             // one pointer: the level goes to it as the run of memory it
@@ -514,7 +565,7 @@ fn hash_cohort_on<const N: usize>(hashers: &mut [Hasher], alike: &[usize], platf
             // Sound: the turn's platform is SME2 only where detection
             // found it.
             unsafe {
-                crate::sme2::hash_block_run(bytes, &key, parent_flags, next[..count].as_flattened_mut())
+                crate::sme2::hash_block_run(bytes, &key, parent_flags, dst.as_flattened_mut())
             };
         } else {
             // Eight parent blocks per full stage. Derive descriptor rows
@@ -525,12 +576,9 @@ fn hash_cohort_on<const N: usize>(hashers: &mut [Hasher], alike: &[usize], platf
             if let Some(first) = tail.first() {
                 rows.push(core::array::from_fn(|i| tail.get(i).unwrap_or(first)));
             }
-            platform.hash_many(&rows.as_slice().as_flattened()[..count], &key, 0, IncrementCounter::No, parent_flags, 0, 0, next[..count].as_flattened_mut());
+            platform.hash_many(&rows.as_slice().as_flattened()[..count], &key, 0, IncrementCounter::No, parent_flags, 0, 0, dst.as_flattened_mut());
         }
-        core::mem::swap(&mut level, &mut next);
-        per /= 2;
-    }
-    commit_held_groups(hashers, alike, level, next);
+    });
 }
 
 /// Messages of this many chunks or more fill the lanes alone.
@@ -852,6 +900,13 @@ impl Item for Blocks<'_> {
 /// `platform`, each message that fills the lanes alone (or is a chunk or
 /// less) through `alone`.
 pub(crate) fn hash_each_on<I: Item>(key: &CVWords, flags: u8, items: &[I], out: &mut [[u8; OUT_LEN]], platform: Platform, alone: impl Fn(I) -> Hash) {
+    if items.is_empty() {
+        return;
+    }
+    if items.len() == 1 {
+        out[0] = *alone(items[0]).as_bytes();
+        return;
+    }
     let key = *key;
     // Items of up to a chunk, two or more, by their blocks (hash_by_blocks).
     #[cfg(target_arch = "x86_64")]
@@ -882,9 +937,6 @@ pub(crate) fn hash_each_on<I: Item>(key: &CVWords, flags: u8, items: &[I], out: 
         if small_done == items.len() {
             return;
         }
-    }
-    if items.is_empty() {
-        return;
     }
     // The messages of 2 to ALONE_CHUNKS - 1 chunks share the lanes in bounded
     // stack-allocated waves (WAVE_MESSAGES / WAVE_CVS: ~14.3 KiB on stack,
@@ -940,6 +992,8 @@ fn hash_each_middle<I: Item>(
             out[i] = *alone(raw_item).as_bytes();
         } else {
             if messages.is_full() || slots + chunks > WAVE_CVS {
+                // `chunks < ALONE_CHUNKS` (<= 15) while `WAVE_CVS = 384` and `WAVE_MESSAGES = 144`,
+                // so a capacity-triggered flush always holds at least 2 messages.
                 hash_each_middle_wave(
                     &messages,
                     &mut cvs[..slots],
@@ -981,7 +1035,10 @@ fn hash_each_middle<I: Item>(
             slots += chunks;
         }
     }
-    if !messages.is_empty() {
+    if messages.len() == 1 {
+        let (idx, _) = messages[0];
+        out[idx] = *alone(items[idx]).as_bytes();
+    } else if !messages.is_empty() {
         hash_each_middle_wave(
             &messages,
             &mut cvs[..slots],
@@ -999,8 +1056,8 @@ fn hash_each_middle<I: Item>(
     }
 }
 
-/// Process one bounded wave of `2..ALONE_CHUNKS`-chunk messages in place inside
-/// caller-provided stack `cvs`.
+/// Process one bounded wave of two or more `2..ALONE_CHUNKS`-chunk messages in
+/// place inside caller-provided stack `cvs`.
 fn hash_each_middle_wave<I: Item>(
     messages: &[(usize, usize)],
     cvs: &mut [CVBytes],
@@ -1015,6 +1072,7 @@ fn hash_each_middle_wave<I: Item>(
     platform: Platform,
     platform_takes: bool,
 ) {
+    assert!(messages.len() >= 2, "singleton middle waves route through `alone`");
     // Partial last chunks (1,025..=15,360 B middle messages) run before taking
     // an SME2 turn (NEON `hash_last_lanes` and x86 `hash_many_blocks` do not
     // use SME2, and each partial chunk writes only `cvs[at + c]`, disjoint from
@@ -1103,78 +1161,72 @@ fn hash_each_middle_wave<I: Item>(
             flush(&mut refs, &mut owners);
         }
     }
-    if messages.len() == 1 {
-        let (i, at) = messages[0];
-        let chunks = items[i].bytes().len().div_ceil(CHUNK_LEN);
-        out[i] = *root(&cvs[at..at + chunks], key, flags, platform).as_bytes();
-    } else {
-        // Reduce every message's chunk CVs bottom-up in place with no pair
-        // assembly/copy in `each.rs`: left-to-right adjacent pairing never
-        // crosses BLAKE3's power-of-two left-subtree boundary, and each pair
-        // sits contiguously as a 64-byte parent block in `cvs`. For
-        // `max_chunks` in 2..=15, `parent_rounds` (0..=3) leaves every message
-        // with its 2 root-input CVs at `cvs[at..at + 2]`. After `round`
-        // reductions of `chunks` CVs, the live count is `((chunks - 1) >> round) + 1`.
-        let parent_flags = flags | crate::PARENT;
-        let parent_rounds = usize::BITS - (max_chunks - 1).leading_zeros() - 1;
-        for round in 0..parent_rounds {
-            let mut jobs = crate::stack_vec::StackVec::<(usize, usize), LANES_AT_ONCE>::new();
-            let mut flushed = false;
-            let mut flush_parents = |jobs: &mut crate::stack_vec::StackVec<(usize, usize), LANES_AT_ONCE>, cvs: &mut [CVBytes]| {
-                flushed = true;
-                let mut lane_out = [0u8; LANES_AT_ONCE * OUT_LEN];
-                {
-                    let mut refs = crate::stack_vec::StackVec::<&[u8; crate::BLOCK_LEN], LANES_AT_ONCE>::new();
-                    for &(src, _) in jobs.iter() {
-                        refs.push(cvs[src..src + 2].as_flattened().try_into().unwrap());
-                    }
-                    round_platform.hash_many(&refs, key, 0, IncrementCounter::No, parent_flags, 0, 0, &mut lane_out[..refs.len() * OUT_LEN]);
+    // Reduce every message's chunk CVs bottom-up in place with no pair
+    // assembly/copy in `each.rs`: left-to-right adjacent pairing never
+    // crosses BLAKE3's power-of-two left-subtree boundary, and each pair
+    // sits contiguously as a 64-byte parent block in `cvs`. For
+    // `max_chunks` in 2..=15, `parent_rounds` (0..=3) leaves every message
+    // with its 2 root-input CVs at `cvs[at..at + 2]`. After `round`
+    // reductions of `chunks` CVs, the live count is `((chunks - 1) >> round) + 1`.
+    let parent_flags = flags | crate::PARENT;
+    let parent_rounds = usize::BITS - (max_chunks - 1).leading_zeros() - 1;
+    for round in 0..parent_rounds {
+        let mut jobs = crate::stack_vec::StackVec::<(usize, usize), LANES_AT_ONCE>::new();
+        let mut flushed = false;
+        let mut flush_parents = |jobs: &mut crate::stack_vec::StackVec<(usize, usize), LANES_AT_ONCE>, cvs: &mut [CVBytes]| {
+            flushed = true;
+            let mut lane_out = [0u8; LANES_AT_ONCE * OUT_LEN];
+            {
+                let mut refs = crate::stack_vec::StackVec::<&[u8; crate::BLOCK_LEN], LANES_AT_ONCE>::new();
+                for &(src, _) in jobs.iter() {
+                    refs.push(cvs[src..src + 2].as_flattened().try_into().unwrap());
                 }
-                for (j, &(_, dst)) in jobs.iter().enumerate() {
-                    cvs[dst].copy_from_slice(&lane_out[j * OUT_LEN..(j + 1) * OUT_LEN]);
-                }
-                jobs.clear();
-            };
-            for &(i, at) in messages.iter() {
-                let chunks = items[i].bytes().len().div_ceil(CHUNK_LEN);
-                let n = ((chunks - 1) >> round) + 1;
-                if n <= 2 {
-                    continue;
-                }
-                for j in 0..(n / 2) {
-                    jobs.push((at + 2 * j, at + j));
-                    if jobs.is_full() {
-                        flush_parents(&mut jobs, cvs);
-                    }
-                }
+                round_platform.hash_many(&refs, key, 0, IncrementCounter::No, parent_flags, 0, 0, &mut lane_out[..refs.len() * OUT_LEN]);
             }
-            if !jobs.is_empty() {
-                flush_parents(&mut jobs, cvs);
+            for (j, &(_, dst)) in jobs.iter().enumerate() {
+                cvs[dst].copy_from_slice(&lane_out[j * OUT_LEN..(j + 1) * OUT_LEN]);
             }
-            assert!(flushed, "each scheduled parent round reduces at least one pair");
-            for &(i, at) in messages.iter() {
-                let chunks = items[i].bytes().len().div_ceil(CHUNK_LEN);
-                let n = ((chunks - 1) >> round) + 1;
-                if n <= 2 {
-                    continue;
-                }
-                if (n & 1) == 1 {
-                    let pairs = n / 2;
-                    cvs[at + pairs] = cvs[at + 2 * pairs];
+            jobs.clear();
+        };
+        for &(i, at) in messages.iter() {
+            let chunks = items[i].bytes().len().div_ceil(CHUNK_LEN);
+            let n = ((chunks - 1) >> round) + 1;
+            if n <= 2 {
+                continue;
+            }
+            for j in 0..(n / 2) {
+                jobs.push((at + 2 * j, at + j));
+                if jobs.is_full() {
+                    flush_parents(&mut jobs, cvs);
                 }
             }
         }
-        let root_flags = flags | crate::PARENT | crate::ROOT;
-        for chunk in messages.chunks(LANES_AT_ONCE) {
-            let mut refs = crate::stack_vec::StackVec::<&[u8; crate::BLOCK_LEN], LANES_AT_ONCE>::new();
-            for &(_, at) in chunk {
-                refs.push(cvs[at..at + 2].as_flattened().try_into().unwrap());
+        if !jobs.is_empty() {
+            flush_parents(&mut jobs, cvs);
+        }
+        assert!(flushed, "each scheduled parent round reduces at least one pair");
+        for &(i, at) in messages.iter() {
+            let chunks = items[i].bytes().len().div_ceil(CHUNK_LEN);
+            let n = ((chunks - 1) >> round) + 1;
+            if n <= 2 {
+                continue;
             }
-            let mut lane_out = [0u8; LANES_AT_ONCE * OUT_LEN];
-            round_platform.hash_many(&refs, key, 0, IncrementCounter::No, root_flags, 0, 0, &mut lane_out[..refs.len() * OUT_LEN]);
-            for (j, &(i, _)) in chunk.iter().enumerate() {
-                out[i].copy_from_slice(&lane_out[j * OUT_LEN..(j + 1) * OUT_LEN]);
+            if (n & 1) == 1 {
+                let pairs = n / 2;
+                cvs[at + pairs] = cvs[at + 2 * pairs];
             }
+        }
+    }
+    let root_flags = flags | crate::PARENT | crate::ROOT;
+    for chunk in messages.chunks(LANES_AT_ONCE) {
+        let mut refs = crate::stack_vec::StackVec::<&[u8; crate::BLOCK_LEN], LANES_AT_ONCE>::new();
+        for &(_, at) in chunk {
+            refs.push(cvs[at..at + 2].as_flattened().try_into().unwrap());
+        }
+        let mut lane_out = [0u8; LANES_AT_ONCE * OUT_LEN];
+        round_platform.hash_many(&refs, key, 0, IncrementCounter::No, root_flags, 0, 0, &mut lane_out[..refs.len() * OUT_LEN]);
+        for (j, &(i, _)) in chunk.iter().enumerate() {
+            out[i].copy_from_slice(&lane_out[j * OUT_LEN..(j + 1) * OUT_LEN]);
         }
     }
     #[cfg(target_arch = "aarch64")]
@@ -1183,26 +1235,6 @@ fn hash_each_middle_wave<I: Item>(
 
 /// The lanes of one call to the kernels within a round of [`hash_each_on`].
 pub(crate) const LANES_AT_ONCE: usize = TABLE;
-
-/// The root of a message of two or more chunks, from its chunk values: the
-/// left subtree takes the largest power of two of chunks below the count.
-fn root(cvs: &[CVBytes], key: &CVWords, flags: u8, platform: Platform) -> Hash {
-    let split = crate::tree::left_chunks(cvs.len());
-    let left = subtree(&cvs[..split], key, flags, platform);
-    let right = subtree(&cvs[split..], key, flags, platform);
-    crate::hasher::parent_output(&left, &right, key, flags, platform).root_hash()
-}
-
-/// A non-root subtree's chaining value.
-fn subtree(cvs: &[CVBytes], key: &CVWords, flags: u8, platform: Platform) -> CVBytes {
-    if cvs.len() == 1 {
-        return cvs[0];
-    }
-    let split = crate::tree::left_chunks(cvs.len());
-    let left = subtree(&cvs[..split], key, flags, platform);
-    let right = subtree(&cvs[split..], key, flags, platform);
-    crate::hasher::parent_output(&left, &right, key, flags, platform).chaining_value()
-}
 
 #[cfg(test)]
 mod test {
@@ -2670,6 +2702,7 @@ mod test {
             crate::COUNTED.with(|c| {
                 c[crate::Counted::ByBlocksCall as usize].set(0);
                 c[crate::Counted::HashManyCall as usize].set(0);
+                c[crate::Counted::EachRound as usize].set(0);
             });
             crate::throughput::hash_each(Mode::Plain, &it, &mut out);
             for got in &out {
@@ -2677,9 +2710,10 @@ mod test {
             }
             let by_blocks = crate::COUNTED.with(|c| c[crate::Counted::ByBlocksCall as usize].get());
             let hash_many = crate::COUNTED.with(|c| c[crate::Counted::HashManyCall as usize].get());
+            let each_rounds = crate::COUNTED.with(|c| c[crate::Counted::EachRound as usize].get());
             if count == 1 {
                 assert_eq!(by_blocks, 0, "single partial tail skips hash_chunks_by_blocks");
-                assert_eq!(hash_many, 14, "single 15-chunk message runs 14 chunk rounds only");
+                assert_eq!(each_rounds, 0, "single 15-chunk message routes through alone with zero shared rounds");
             } else {
                 // 14 full-chunk rounds + 3 parent rounds (15->8, 8->4, 4->2) + 1 root round.
                 assert_eq!(hash_many, 18, "count={count} 15-chunk messages batch all 3 parent + 1 root rounds");
@@ -2780,5 +2814,157 @@ mod test {
             crate::test_support::from_hex("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
             "prior hasher must not suffer partial suffix loss on out-of-range panic"
         );
+    }
+
+    /// A lone middle-sized item (`2..ALONE_CHUNKS` chunks) surrounded by small
+    /// and large items routes directly through `alone` with zero shared rounds.
+    #[test]
+    fn lone_middle_item_uses_alone_with_zero_shared_rounds() {
+        crate::initialize();
+        let mut input = std::vec![0u8; 20 * CHUNK_LEN];
+        crate::test::paint_test_input(&mut input);
+        let items: [&[u8]; 5] = [&input[..37], &input[..1000], &input[..15 * CHUNK_LEN - 13], &input[..18 * CHUNK_LEN], &input[..64]];
+        let alone_lens = core::cell::RefCell::new(std::vec::Vec::new());
+        let mut out = [[0u8; OUT_LEN]; 5];
+        crate::COUNTED.with(|c| c[crate::Counted::EachRound as usize].set(0));
+        hash_each_on(crate::IV, 0, &items, &mut out, Platform::detect(), |item| {
+            alone_lens.borrow_mut().push(item.len());
+            crate::hash_serial(item, crate::IV, 0)
+        });
+        assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::EachRound as usize].get()), 0, "lone middle item must not run shared EachRound");
+        assert!(alone_lens.borrow().contains(&(15 * CHUNK_LEN - 13)), "lone middle item must route through `alone`");
+        for (item, got) in items.iter().zip(&out) {
+            assert_eq!(got, crate::convenience::hash(item).as_bytes());
+        }
+    }
+
+    /// All-first-group held tiles skip the final `2 -> 1` parent layer (3 levels
+    /// instead of 4), while later-group and mixed tiles run all 4 levels and
+    /// preserve exact digests across subsequent updates.
+    #[cfg(not(target_arch = "arm"))]
+    #[test]
+    fn held_parent_reduction_skips_final_layer_on_all_first_tiles() {
+        crate::initialize();
+        let mut data = std::vec![0u8; 2 * crate::STAGE_LEN + 123];
+        crate::test::paint_test_input(&mut data);
+
+        let count_levels = |hashers: &mut [Hasher], held: &[usize]| -> usize {
+            let mut work = HeldWorkspace::<4>::new();
+            let (level, next) = work.buffers(held.len());
+            for (k, &i) in held.iter().enumerate() {
+                let (ctr, bytes) = hashers[i].held_group().unwrap();
+                let refs: [&[u8; CHUNK_LEN]; ALONE_CHUNKS] = core::array::from_fn(|j| bytes[j * CHUNK_LEN..(j + 1) * CHUNK_LEN].try_into().unwrap());
+                Platform::detect().hash_many(
+                    &refs,
+                    hashers[i].domain().key(),
+                    ctr,
+                    IncrementCounter::Yes,
+                    hashers[i].domain().flags(),
+                    CHUNK_START,
+                    CHUNK_END,
+                    level[k * ALONE_CHUNKS..(k + 1) * ALONE_CHUNKS].as_flattened_mut(),
+                );
+            }
+            let mut levels = 0usize;
+            reduce_held_parents_with(hashers, held, level, next, |hs, per_message, src, dst| {
+                levels += 1;
+                for (j, slot) in dst.iter_mut().enumerate() {
+                    let h = &hs[held[j / per_message]];
+                    let mut cv = *h.domain().key();
+                    let blk: &[u8; crate::BLOCK_LEN] = src.as_flattened()[j * crate::BLOCK_LEN..(j + 1) * crate::BLOCK_LEN].try_into().unwrap();
+                    Platform::detect().compress_in_place(&mut cv, blk, 64, 0, h.domain().flags() | crate::PARENT);
+                    *slot = crate::hasher::le_bytes(&cv);
+                }
+            });
+            levels
+        };
+
+        // 1. All-first tile (both at counter 0): strictly 3 levels.
+        let mut h_first = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
+        h_first[0].stage(&data[..crate::STAGE_LEN]);
+        h_first[1].stage(&data[..crate::STAGE_LEN]);
+        assert_eq!(count_levels(&mut h_first, &[0, 1]), 3, "all-first-group tile must skip 4th parent layer");
+        // Extending after commit still produces exact digests.
+        h_first[0].update(&data[crate::STAGE_LEN..]);
+        assert_eq!(h_first[0].finalize(), crate::convenience::hash(&data));
+        assert_eq!(h_first[1].finalize(), crate::convenience::hash(&data[..crate::STAGE_LEN]));
+
+        // 2. Mixed tile (h0 at counter 16, h1 at counter 0): 4 levels, both exact.
+        let mut h_mixed = [Hasher::new(Mode::Plain, None), Hasher::new(Mode::Plain, None)];
+        h_mixed[0].update(&data[..crate::STAGE_LEN]);
+        h_mixed[0].stage(&data[crate::STAGE_LEN..2 * crate::STAGE_LEN]);
+        h_mixed[1].stage(&data[..crate::STAGE_LEN]);
+        assert_eq!(count_levels(&mut h_mixed, &[0, 1]), 4, "mixed tile must run 4th parent layer");
+        h_mixed[0].update(&data[2 * crate::STAGE_LEN..]);
+        assert_eq!(h_mixed[0].finalize(), crate::convenience::hash(&data));
+        assert_eq!(h_mixed[1].finalize(), crate::convenience::hash(&data[..crate::STAGE_LEN]));
+    }
+
+    /// Grouped `update_each` and `finalize_each` honor `Hasher::on_this_core()`
+    /// across all-pinned, all-unpinned, and both permutations of mixed cohorts
+    /// (zero SME2 kernel entries whenever any participating hasher is pinned).
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn grouped_ops_honor_on_this_core_regardless_of_order() {
+        crate::initialize();
+        if !crate::platform::sme2_detected() {
+            return;
+        }
+        let mut sme2: std::collections::BTreeSet<usize> = crate::sme2::entries().into_iter().map(|(_, e)| e as usize).collect();
+        sme2.insert(crate::ffi_output::entry_chunks_keyed() as usize);
+        let data = std::vec![0x5Au8; crate::STAGE_LEN];
+        let key = [0x3Cu8; 32];
+
+        // 1. Held plain & mixed-key cohorts in `update_each` (both mixed orders).
+        // Feed in two 8 KiB halves so all 3 stages fill and enter one held cohort together.
+        let half = crate::STAGE_LEN / 2;
+        for &(case_name, pin_mask, keyed_second, expect_sme2) in &[
+            ("all_unpinned_plain", 0u8, false, true),
+            ("all_pinned_plain", 0b111, false, false),
+            ("mixed_pinned_first_plain", 0b001, false, false),
+            ("mixed_unpinned_first_plain", 0b100, false, false),
+            ("all_unpinned_mixed_mode", 0u8, true, true),
+            ("mixed_pinned_first_keyed", 0b001, true, false),
+            ("mixed_unpinned_first_keyed", 0b010, true, false),
+        ] {
+            let mk = |idx: usize, keyed: bool| {
+                let h = if keyed { Hasher::new(Mode::Keyed(&key), None) } else { Hasher::new(Mode::Plain, None) };
+                if (pin_mask & (1 << idx)) != 0 { h.on_this_core() } else { h }
+            };
+            let mut hs = [mk(0, false), mk(1, keyed_second), mk(2, false)];
+            update_each(&mut hs, &[(0, &data[..half]), (1, &data[..half]), (2, &data[..half])]);
+            crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+            update_each(&mut hs, &[(0, &data[half..]), (1, &data[half..]), (2, &data[half..])]);
+            let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+            assert_eq!(!ran.is_disjoint(&sme2), expect_sme2, "update_each {case_name}: ran={ran:?}");
+        }
+
+        // 2. Staged plain `finalize_each` across the SME2 batch threshold (20 items of 1024 B).
+        let msg = std::vec![0x77u8; CHUNK_LEN];
+        for &(case_name, pin_idx, expect_sme2) in &[
+            ("finalize_all_unpinned", None, true),
+            ("finalize_all_pinned", Some(usize::MAX), false),
+            ("finalize_pinned_first", Some(0), false),
+            ("finalize_pinned_last", Some(19), false),
+        ] {
+            let mut hs: std::vec::Vec<Hasher> = (0..20)
+                .map(|i| {
+                    let h = Hasher::new(Mode::Plain, None);
+                    let mut h = if pin_idx == Some(usize::MAX) || pin_idx == Some(i) { h.on_this_core() } else { h };
+                    h.update(&msg);
+                    h
+                })
+                .collect();
+            let idxs: std::vec::Vec<usize> = (0..20).collect();
+            let mut out = [[0u8; OUT_LEN]; 20];
+            crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+            finalize_each(&mut hs, &idxs, &mut out);
+            let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+            assert_eq!(!ran.is_disjoint(&sme2), expect_sme2, "finalize_each {case_name}: ran={ran:?}");
+            let want = crate::convenience::hash(&msg);
+            for d in &out {
+                assert_eq!(d, want.as_bytes());
+            }
+        }
     }
 }

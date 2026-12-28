@@ -141,10 +141,18 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'hash_xof_drop_update',
         'src/convenience.rs',
-        '    let mut hasher = crate::Hasher::new(mode, None);\n    hasher.update(input);\n    hasher.finalize_xof()',
-        '    let _ = input;\n    let hasher = crate::Hasher::new(mode, None);\n    hasher.finalize_xof()',
+        '    let mut out = crate::subtree_output(input, key, 0, flags, turn.platform());',
+        '    let mut out = crate::subtree_output(&[], key, 0, flags, turn.platform());',
         'RootAndApi',
         'dev',
+    ),
+    (
+        'hash_xof_wrong_counter',
+        'src/convenience.rs',
+        '    let mut out = crate::subtree_output(input, key, 0, flags, turn.platform());',
+        '    let mut out = crate::subtree_output(input, key, 1, flags, turn.platform());',
+        'RootAndApi',
+        'release',
     ),
     (
         'tree_hasher_hasher_ignore_on_this_core',

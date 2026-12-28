@@ -558,7 +558,7 @@ pub(crate) fn finalize_each(hashers: &mut [Hasher], which: &[usize], out: &mut [
     use crate::output_common::FINALIZE_BATCH;
     const FULL_CHUNK_BATCH: usize = 32;
     const SHORT_PAIR_MIN_LEN: usize = 2 * BLOCK_LEN;
-    let platform = Platform::detect();
+    let platform = crate::each::cohort_platform(hashers, which);
     let block_lanes = crate::pair::takes_platform(platform);
     let output_width = lanes(platform);
     #[cfg(test)]
@@ -724,7 +724,6 @@ mod tests {
     #[test]
     fn packed_groups_take_the_independent_kernel() {
         crate::initialize();
-        use crate::block::Prepared;
         use crate::throughput::hash_many;
         let platform = Platform::detect();
         let width = lanes(platform);
@@ -818,7 +817,8 @@ mod tests {
                         }
                     });
                     let mut out = std::vec![[0u8; OUT_LEN]; count];
-                    let slot = batch.slot();
+                    let part = batch.as_part();
+                    let slot = part.slot();
                     for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("x86-short-last")] {
                         let (kw, fl) = match mode {
                             crate::Mode::Plain => (*crate::IV, 0u8),
@@ -830,7 +830,7 @@ mod tests {
                             crate::Mode::DeriveKeyWith(_) => unreachable!(),
                         };
                         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                        crate::many::hash_many_on(batch.bytes(), len, slot, &kw, fl, &mut out, plat);
+                        crate::many::hash_many_on(part.bytes(), len, slot, &kw, fl, &mut out, plat);
                         let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                         if pw == 0 || count < 4 {
                             assert!(!ran.contains(&e16) && !ran.contains(&e8), "{plat:?} {count} x {len} B should stay serial");
