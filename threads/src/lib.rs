@@ -700,6 +700,14 @@ pub mod throughput {
         // The short path first and inline, so a small input costs what
         // hash costs; everything the pool needs is behind the call after.
         if input.len() < crate::lanes::MIN_SPLIT_LEN {
+            // On AArch64, multi-chunk inputs below 32 KiB suffer 30-50% cold
+            // I-cache misses across the NEON hybrid / SME2 kernels on
+            // occasional calls (`OneMessage`); route them through
+            // `convenience::hash_with` to reuse its kernel-code prefetch.
+            #[cfg(target_arch = "aarch64")]
+            if (blake3_servil_core::CHUNK_LEN + 1..32 * 1024).contains(&input.len()) {
+                return blake3_servil_core::convenience::hash_with(mode, input.as_bytes());
+            }
             return hash_blocks(mode, input);
         }
         let (kind, key, ctx_key, context) = crate::lanes::parts(mode);

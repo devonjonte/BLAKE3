@@ -409,3 +409,26 @@ fn test_hash_many_multithreaded_whole_blocks() {
         }
     }
 }
+
+/// `hash_multithreaded` across the AArch64 cold-prefetch window boundaries
+/// (`CHUNK_LEN + 1 .. 32 KiB`) matches `convenience::hash_with` in every mode.
+#[test]
+fn test_hash_multithreaded_prefetch_window_boundaries() {
+    crate::initialize_multithreaded(None);
+    let key = [0x5Au8; 32];
+    let ctx = "blake3-servil hash_multithreaded prefetch window test";
+    let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)];
+    let max_len: usize = 32 * 1024 + 65;
+    let data: Vec<u8> = (0usize..max_len).map(|i| (i.wrapping_mul(37) ^ (i >> 7)) as u8).collect();
+    for len in [0usize, 64, 1024, 1025, 1536, 2048, 3072, 4096, 4470, 7935, 8192, 16384, 32767, 32768, 32769] {
+        let mut storage = vec![Block::ZERO; len.div_ceil(64)];
+        let slice = &data[..len];
+        for (dst, src) in storage.iter_mut().zip(slice.chunks(64)) {
+            dst.0[..src.len()].copy_from_slice(src);
+        }
+        let blocks = crate::throughput::Blocks::from_mut(&mut storage, len);
+        for &mode in &modes {
+            assert_eq!(throughput::hash_multithreaded(mode, blocks), crate::convenience::hash_with(mode, slice), "len={len}");
+        }
+    }
+}

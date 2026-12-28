@@ -2,6 +2,9 @@
 
 ## Faster
 
+- **AArch64 `throughput::hash_multithreaded` kernel-code prefetch for `1025 B .. 32 KiB`:**
+  - Gains: eliminates cold I-cache misses on occasional multi-chunk `blake3-servil-mt` calls (`OneMessage`) by routing `(CHUNK_LEN + 1..32 * 1024)` through `convenience::hash_with`, speeding up `OneMessage|3 KiB .. 16 KiB` by `-20.8%` to `-48.6%` on Apple M6 and `-19.0%` to `-47.5%` on Apple M4 (`0` cells slower on full `--cells all` gates).
+  - Trade-off: adds one range check on AArch64 below `MIN_SPLIT_LEN` (`0` instructions changed on x86-64 or single-chunk inputs `<= 1 KiB`).
 - **AArch64 `FEAT_SHA3` compact rolled 3-lane hybrid (`x3_sha3_one_block`) for `ManyMessages` `n = 3..=15` (`n % 4 != 0`):**
   - Gains: recovers warm `BriefIdleManyMessages|3, 6` by `-40.3%` to `-41.2%` on Apple M6 and `-35.6%` to `-36.8%` on Apple M4 Max, cold `ManyMessages|3, 6` by `-11.2%` to `-15.8%` on M6, `IdleManyMessages|6` by `-5.1%` on M4 Max, and `BriefIdleManyMessages|4` by `-5.3%` on M4 Max via an out-of-line non-multiple-of-4 dispatch split (`0` cells slower across full `--cells all` gates on M6 and M4 Max).
   - Trade-off: adds `~1.6 KiB` (`373` instructions + `112 B` round schedule) of cold `.text` in `c/blake3_packed_neon_aarch64.S` (leaving `x4_one_block` untouched for `n in {4, 8, 12}` and non-`FEAT_SHA3` CPUs).
