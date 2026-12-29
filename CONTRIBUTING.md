@@ -254,6 +254,40 @@ before they are pushed, each against its parent, and a run of them also
 last against first, which sees slowdowns each step kept under the
 margin.
 
+### Evaluating performance and simplicity trade-offs
+
+When a change speeds up some workloads while slowing others, evaluate it along
+three dimensions of simplicity together — **API simplicity**, **implementation
+simplicity**, and **simplicity of the performance mental model** (smooth,
+predictable curves across neighboring sizes and closely related APIs):
+
+1. **Smooth mental model:** Favor changes that remove cliffs or surprises
+   between neighboring sizes or equivalent APIs (for example,
+   `update_multithreaded` matching `update` below the parallel split
+   threshold). Treat single-size magic exceptions with skepticism, since
+   programmers benchmark one size and expect nearby sizes to behave similarly.
+2. **Real-program cost, not raw percentage ratios:** Weigh absolute wall time,
+   cycles, instruction and energy cost, duty cycle (a tight nonstop loop vs. a
+   5 ms deep-sleep wakeup), and whether the change simplifies or complicates
+   the implementation. Avoid arbitrary percentage ceilings: a larger slowdown
+   in a rare or tiny-cost corner can still earn its place when the upside is
+   clearly worth it, and a smaller percentage loss can still be a reject when
+   absolute time, energy, or complexity gets worse.
+3. **Preserve clean API escape hatches:** Where cold-call latency and hot-loop
+   throughput genuinely conflict, keep separate, predictable paths (such as
+   `convenience` for occasional cold calls with kernel-code prefetch, and
+   `throughput::hash_blocks` / `Pipeline` for tight nonstop loops without it).
+4. **Pareto for autonomous landing; explicit judgment for trade-offs:**
+   - **0 slower cells:** land autonomously.
+   - **Clear non-winners** (the win vanishes across link layouts, or complexity
+     and sustained throughput both get worse): discard and record the evidence.
+   - **Real trade-offs with a genuine win:** never silently discard a candidate
+     solely because a strict-Pareto gate flags a slower cell. Finish Stage 2
+     (64-pair) confirmation and bring the exact table (`%`, absolute
+     nanoseconds, cycles, instructions, workload regime, and code-complexity
+     delta) to Zooko or the maintainer for an explicit keep-or-drop call,
+     recording any accepted cost in `CHANGELOG.md`.
+
 ## Branches and changes
 
 Before opening a pull request or kicking the landing gates, run through
