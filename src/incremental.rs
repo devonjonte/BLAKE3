@@ -969,6 +969,13 @@ impl Hasher {
     /// this `Hasher` is poisoned: later hashing operations panic rather than
     /// silently hashing truncated bytes ([after a panic](Hasher#after-a-panic)).
     pub(crate) fn update_with(&mut self, input: &[u8], min_len: usize, halves: &dyn Fn(&TreeHasher, u32, u64, &[u8]) -> [Cv; 2]) -> &mut Self {
+        // Below `min_len`, `gather` can never hand a slice to `halves`; delegate
+        // directly to `update` so serial fast paths (x86-64 `pad_first_block`,
+        // AArch64 fresh-hasher `prefetch_cold`, framed prefix+body bridge) apply
+        // identically to `update` and `update_multithreaded`.
+        if self.stage.len().saturating_add(input.len()) < min_len {
+            return self.update(input);
+        }
         self.gather(input, Some(&Pool { min_len, halves }))
     }
 
@@ -1213,6 +1220,50 @@ mod test {
     /// (`a_staged_group_is_held_to_the_threshold_by_its_own_length`). At
     /// the threshold the callback is asked
     /// (`pool_halves_use_the_subtrees_nonzero_place`), and above it too.
+    #[test]
+    fn update_with_below_min_len_takes_serial_fast_paths_and_keeps_poison_fail_stop() {
+        crate::initialize();
+        let input = painted();
+        let panic_halves = |_: &TreeHasher, _: u32, _: u64, _: &[u8]| -> [Cv; 2] { panic!("halves must not run below min_len") };
+        #[cfg(target_arch = "x86_64")]
+        {
+            crate::COUNTED.with(|c| c[crate::Counted::PaddedFirstBlock as usize].set(0));
+            let mut h = Hasher::new(Mode::Plain, None);
+            h.update_with(&input[..BLOCK_LEN], 512 * 1024, &panic_halves);
+            assert_eq!(crate::COUNTED.with(|c| c[crate::Counted::PaddedFirstBlock as usize].get()), 1);
+            assert_eq!(h.finalize(), crate::convenience::hash(&input[..BLOCK_LEN]));
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            crate::platform::PREFETCHED.with(|p| p.borrow_mut().replace(std::vec::Vec::new()));
+            let mut h = Hasher::new(Mode::Plain, None);
+            h.update_with(&input[..4 * CHUNK_LEN], 512 * 1024, &panic_halves);
+            let prefetched = crate::platform::PREFETCHED.with(|p| p.borrow_mut().take()).unwrap_or_default();
+            assert_eq!(
+                !prefetched.is_empty(),
+                crate::neon_hybrid::sha3_detected(),
+                "update_with below min_len must match Hasher::update prefetch behavior on AArch64"
+            );
+            assert_eq!(h.finalize(), crate::convenience::hash(&input[..4 * CHUNK_LEN]));
+        }
+        // Verify digest equivalence across short, multi-chunk, and framed prefix+body sizes below min_len.
+        for len in [0usize, 1, 64, 65, CHUNK_LEN, 4 * CHUNK_LEN, STAGE_LEN, 2 * STAGE_LEN] {
+            let mut h = Hasher::new(Mode::Plain, None);
+            h.update_with(&input[..len], 512 * 1024, &panic_halves);
+            assert_eq!(h.finalize(), crate::convenience::hash(&input[..len]), "len={len}");
+        }
+        // A poisoned hasher must still panic fail-stop even on short update_with (< min_len).
+        let mut poisoned = Hasher::new(Mode::Plain, None);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            poisoned.update_with(&input[..STAGE_LEN], STAGE_LEN, &panic_halves);
+        }));
+        assert!(res.is_err());
+        let after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            poisoned.update_with(&input[..BLOCK_LEN], 512 * 1024, &panic_halves);
+        }));
+        assert!(after.is_err(), "poisoned hasher must remain fail-stop on short update_with");
+    }
+
     #[test]
     fn an_update_below_the_pools_threshold_is_the_serial_update() {
         crate::initialize();

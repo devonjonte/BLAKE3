@@ -2,6 +2,9 @@
 
 ## Faster
 
+- **Delegate `Hasher::update_with` (`throughput::update_multithreaded`) below `min_len` to `Hasher::update`:**
+  - Gains: removes the divergent serial path below `MIN_SPLIT_LEN` (`512 KiB`) so `update_multithreaded` shares `Hasher::update`'s AArch64 fresh-hasher code prefetch (`-31.3%` on Apple M6 and `-27.8%` on Apple M4 `IncrementalMessage|4 KiB`), x86-64 `PaddedFirstBlock` fast path (`-13.6%` on Ryzen 7 9700X `IncrementalMessage|64 B`, `-11.2%` instructions on `LentIncrementalMessage|64 B`), and `#782` framed prefix+body bridge.
+  - Trade-off: brings `blake3-servil-mt` `LentIncrementalMessage|4 KiB` to parity with `blake3-servil-st`'s existing AArch64 `prefetch_cold` cost (`+1.3%` on Apple M4, `+1.9%` on Apple M6; `0` slower across all 4 full `--cells all` gates).
 - **AArch64 `throughput::hash_multithreaded` kernel-code prefetch for `1025 B .. 32 KiB`:**
   - Gains: eliminates cold I-cache misses on occasional multi-chunk `blake3-servil-mt` calls (`OneMessage`) by routing `(CHUNK_LEN + 1..32 * 1024)` through `convenience::hash_with`, speeding up `OneMessage|3 KiB .. 16 KiB` by `-20.8%` to `-48.6%` on Apple M6 and `-19.0%` to `-47.5%` on Apple M4 (`0` cells slower on full `--cells all` gates).
   - Trade-off: adds one range check on AArch64 below `MIN_SPLIT_LEN` (`0` instructions changed on x86-64 or single-chunk inputs `<= 1 KiB`).
