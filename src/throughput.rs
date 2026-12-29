@@ -1130,6 +1130,109 @@ impl TreeHasher {
         crate::many::try_whole_group(count, input, self.domain.key(), self.domain.flags(), self.platform, output)
     }
 
+    /// Hash a variable-length or non-power-of-two `Pipeline` member group
+    /// (`2..=64` members) across SIMD lanes using `hash_by_blocks` (`<= 1 KiB`)
+    /// and `hash_each_on` (for `>= 4` two-chunk `1025..=2048 B` items, which
+    /// otherwise run scalar in `TreeHasher::hash`). Items `> 2 KiB` already
+    /// fill multi-chunk intra-message SIMD lanes in `TreeHasher::hash` and
+    /// bypass wave bookkeeping.
+    ///
+    /// Returns `false` without writing if the group has no SIMD-eligible cohort
+    /// and should run one message at a time. Exposed cross-crate only through
+    /// `crate::__private::tree_try_hash_group_each`.
+    #[inline(never)]
+    pub(crate) fn try_hash_group_each<'a>(&self, count: usize, input: impl Fn(usize) -> &'a [u8], mut output: impl FnMut(usize, [u8; OUT_LEN])) -> bool {
+        const GROUP_CAP: usize = 64;
+        const TWO_CHUNKS: usize = 2 * CHUNK_LEN;
+        let platform = self.platform;
+        #[cfg(target_arch = "x86_64")]
+        let platform_takes = crate::pair::takes_platform(platform);
+        #[cfg(target_arch = "aarch64")]
+        let platform_takes = true;
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let platform_takes = false;
+        if !platform_takes || !(2..=GROUP_CAP).contains(&count) {
+            return false;
+        }
+        let mut slices = crate::stack_vec::StackVec::<&'a [u8], GROUP_CAP>::new();
+        let mut n_small = 0usize;
+        let mut n_two = 0usize;
+        let mut any_gt_block = false;
+        for i in 0..count {
+            let s = input(i);
+            let len = s.len();
+            if len <= CHUNK_LEN {
+                n_small += 1;
+                if len > crate::BLOCK_LEN {
+                    any_gt_block = true;
+                }
+            } else if len <= TWO_CHUNKS {
+                n_two += 1;
+            }
+            slices.push(s);
+        }
+        let key = self.domain.key();
+        let flags = self.domain.flags();
+        if n_two >= 4 {
+            let mut digests = [[0u8; OUT_LEN]; GROUP_CAP];
+            if n_small + n_two == count {
+                crate::each::hash_each_on(key, flags, &slices, &mut digests[..count], platform, |s| self.hash(s));
+                for (i, &digest) in digests[..count].iter().enumerate() {
+                    output(i, digest);
+                }
+            } else {
+                let mut elig_idx = crate::stack_vec::StackVec::<usize, GROUP_CAP>::new();
+                let mut elig_slices = crate::stack_vec::StackVec::<&'a [u8], GROUP_CAP>::new();
+                for (i, &s) in slices.iter().enumerate() {
+                    if s.len() <= TWO_CHUNKS {
+                        elig_idx.push(i);
+                        elig_slices.push(s);
+                    } else {
+                        output(i, *self.hash(s).as_bytes());
+                    }
+                }
+                let n_elig = elig_slices.len();
+                crate::each::hash_each_on(key, flags, &elig_slices, &mut digests[..n_elig], platform, |s| self.hash(s));
+                for (&i, &digest) in elig_idx.iter().zip(&digests[..n_elig]) {
+                    output(i, digest);
+                }
+            }
+            return true;
+        }
+        #[cfg(target_arch = "aarch64")]
+        let single_block_simd = crate::neon_hybrid::sha3_detected();
+        #[cfg(target_arch = "x86_64")]
+        let single_block_simd = n_small >= 4;
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let single_block_simd = false;
+        if n_small >= 2 && (any_gt_block || single_block_simd) {
+            let mut digests = [[0u8; OUT_LEN]; GROUP_CAP];
+            if n_small == count {
+                crate::each::hash_by_blocks(&slices, key, flags, &mut digests[..count], platform);
+                for (i, &digest) in digests[..count].iter().enumerate() {
+                    output(i, digest);
+                }
+            } else {
+                let mut small_idx = crate::stack_vec::StackVec::<usize, GROUP_CAP>::new();
+                let mut small_slices = crate::stack_vec::StackVec::<&'a [u8], GROUP_CAP>::new();
+                for (i, &s) in slices.iter().enumerate() {
+                    if s.len() <= CHUNK_LEN {
+                        small_idx.push(i);
+                        small_slices.push(s);
+                    } else {
+                        output(i, *self.hash(s).as_bytes());
+                    }
+                }
+                crate::each::hash_by_blocks(&small_slices, key, flags, &mut digests[..n_small], platform);
+                for (&i, &digest) in small_idx.iter().zip(&digests[..n_small]) {
+                    output(i, digest);
+                }
+            }
+            return true;
+        }
+        false
+    }
+
     /// The hash of each message, of any lengths, as [`hash_each`] gives
     /// them, in this `TreeHasher`'s mode: `out[i]` becomes the hash of
     /// `items[i]`.

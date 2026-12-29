@@ -4424,9 +4424,15 @@ impl Task {
             // Sound: each member has its own output, kept until completion.
             unsafe { members[i].out.cast::<[u8; crate::OUT_LEN]>().write(digest) };
         };
-        if members.len() >= 2 && blake3_servil_core::__private::tree_try_hash_group(tree, members.len(), input, output) {
-            crate::ran(crate::Ran::EqualMembers);
-            return;
+        if members.len() >= 2 {
+            if blake3_servil_core::__private::tree_try_hash_group(tree, members.len(), input, output) {
+                crate::ran(crate::Ran::EqualMembers);
+                return;
+            }
+            if blake3_servil_core::__private::tree_try_hash_group_each(tree, members.len(), input, output) {
+                crate::ran(crate::Ran::GroupedMembers);
+                return;
+            }
         }
         crate::ran(crate::Ran::MemberAlone);
         for i in 0..members.len() {
@@ -4645,9 +4651,10 @@ mod test {
                                 }
                                 crate::RAN.with(|r| r.set(0));
                                 unsafe { task.run_members(&tree) };
-                                // Which path (BLAKE3 #219): one length, two
-                                // members or more, a power-of-two block length
-                                // (64 B to 1 KiB): side by side; else one at a time.
+                                // Which path: exact power-of-two equal-length groups (64..=1024 B)
+                                // take `EqualMembers`; other groups with SIMD-eligible `<= 1 KiB`
+                                // or `>= 4` two-chunk items take `GroupedMembers`; remaining groups
+                                // run `MemberAlone`.
                                 let side_by_side = !mixed && count >= 2 && matches!(len, 64 | 128 | 256 | 512 | 1024);
                                 let ran = crate::RAN.with(|r| r.get());
                                 assert_eq!(
@@ -4656,9 +4663,9 @@ mod test {
                                     "on_this_core={on_this_core}, {count} x {len}, mixed {mixed}: side by side"
                                 );
                                 assert_eq!(
-                                    ran & crate::Ran::MemberAlone as u32 != 0,
+                                    ran & (crate::Ran::GroupedMembers as u32 | crate::Ran::MemberAlone as u32) != 0,
                                     !side_by_side,
-                                    "on_this_core={on_this_core}, {count} x {len}, mixed {mixed}: one at a time"
+                                    "on_this_core={on_this_core}, {count} x {len}, mixed {mixed}: non-equal path"
                                 );
                                 assert_eq!(
                                     &out[1..count + 1],
@@ -4674,6 +4681,53 @@ mod test {
             }
         }
         golden.check(0xd9842e3410d3c4ae);
+    }
+
+    #[test]
+    fn grouped_variable_members_dispatch_and_match_reference() {
+        crate::initialize();
+        let key = [0x42u8; 32];
+        let modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("grouped variable members")];
+        let cases: &[(&str, &[usize], bool)] = &[
+            ("32B x 16", &[32; 16], true),
+            ("100B x 8", &[100; 8], true),
+            ("1500B x 11 (two-chunk)", &[1500; 11], true),
+            ("3839B x 5 (four-chunk stays alone)", &[3839; 5], false),
+            ("4KiB x 4 (four-chunk stays alone)", &[4096; 4], false),
+            ("mixed small + two-chunk + large", &[0, 32, 100, 1500, 1500, 1500, 1500, 3839, 4096, 20000], true),
+            ("mixed small + large (no two-chunk wave)", &[17, 100, 700, 3839, 8192], true),
+        ];
+        for &(name, lens, expect_grouped) in cases {
+            let inputs: Vec<Vec<u8>> = lens.iter().enumerate().map(|(m, &l)| (0..l).map(|i| ((m * 97 + i * 13) & 0xff) as u8).collect()).collect();
+            for &mode in &modes {
+                let tree = TreeHasher::new(mode);
+                let expected: Vec<[u8; crate::OUT_LEN]> = inputs.iter().map(|buf| *crate::convenience::hash_with(mode, buf).as_bytes()).collect();
+                let mut out = vec![[0xAAu8; crate::OUT_LEN]; lens.len() + 2];
+                let mut task = Task::members(None);
+                task.members = lens.len();
+                let base = out.as_mut_ptr();
+                for (m, buf) in inputs.iter().enumerate() {
+                    let dst = unsafe { base.add(m + 1) }.cast::<u8>();
+                    task.member[m] = Member { input: buf.as_ptr(), len: buf.len(), out: dst };
+                }
+                crate::RAN.with(|r| r.set(0));
+                unsafe { task.run_members(&tree) };
+                assert_eq!(&out[1..lens.len() + 1], &expected[..], "{name}");
+                assert_eq!(out[0], [0xAA; crate::OUT_LEN]);
+                assert_eq!(out[lens.len() + 1], [0xAA; crate::OUT_LEN]);
+                let ran = crate::RAN.with(|r| r.get());
+                #[cfg(target_arch = "x86_64")]
+                let simd_host = is_x86_feature_detected!("avx2");
+                #[cfg(target_arch = "aarch64")]
+                let simd_host = !name.starts_with("32B");
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+                let simd_host = false;
+                if simd_host {
+                    assert_eq!(ran & crate::Ran::GroupedMembers as u32 != 0, expect_grouped, "{name}: GroupedMembers");
+                    assert_eq!(ran & crate::Ran::MemberAlone as u32 != 0, !expect_grouped, "{name}: MemberAlone");
+                }
+            }
+        }
     }
 
     #[test]

@@ -1053,6 +1053,19 @@ pub mod __private {
         tree.try_hash_group(count, input, output)
     }
 
+    /// Hash a variable-length or non-power-of-two `Pipeline` member group
+    /// (`<= 1 KiB` and `>= 4` two-chunk `1025..=2048 B` items) across SIMD
+    /// lanes, returning `false` without writing if no SIMD cohort applies.
+    #[inline]
+    pub fn tree_try_hash_group_each<'a>(
+        tree: &crate::throughput::TreeHasher,
+        count: usize,
+        input: impl Fn(usize) -> &'a [u8],
+        output: impl FnMut(usize, [u8; crate::OUT_LEN]),
+    ) -> bool {
+        tree.try_hash_group_each(count, input, output)
+    }
+
     /// Hash `count` independent single-block (`0..=64` B) messages, each under
     /// its own prepared [`TreeHasher`](crate::throughput::TreeHasher), using
     /// per-lane independent-CV SIMD (`output16`/`output8` on x86-64,

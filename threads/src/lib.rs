@@ -326,6 +326,7 @@ pub(crate) enum Ran {
     Pool = 1,
     EqualMembers = 4,
     MemberAlone = 8,
+    GroupedMembers = 16,
 }
 #[cfg(test)]
 std::thread_local! {
