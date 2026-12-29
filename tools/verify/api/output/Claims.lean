@@ -1,0 +1,28 @@
+import OutputAndStack
+import KeyedAndCompressor
+
+#print axioms OutputVerify.le_bytes_exact
+#print axioms OutputVerify.words_from_le_bytes_32_exact
+#print axioms OutputVerify.le_bytes_words_roundtrip
+#print axioms OutputVerify.words_le_bytes_roundtrip
+#print axioms OutputVerify.output_chaining_value_exact
+#print axioms OutputVerify.output_root_bytes_exact
+#print axioms OutputVerify.output_root_hash_exact
+#print axioms OutputVerify.parent_output_exact
+#print axioms OutputVerify.ones_exact
+#print axioms OutputVerify.cv_stack_clear_exact
+#print axioms OutputVerify.cv_stack_value_refuses_oob
+#print axioms OutputVerify.cv_stack_value_row_exact
+#print axioms OutputVerify.cv_stack_value_cv_exact
+#print axioms OutputVerify.cv_stack_push_refuses_full
+#print axioms OutputVerify.cv_stack_push_exact
+#print axioms OutputVerify.cv_stack_push_then_value
+#print axioms OutputVerify.tree_hasher_compressor_exact
+#print axioms OutputVerify.tree_hasher_hash_blocks_exact
+#print axioms OutputVerify.compressor_compress_at_exact
+#print axioms OutputVerify.compressor_compress_at_16_exact
+#print axioms OutputVerify.hash_blocks_exact
+#print axioms OutputVerify.hash_many_keyed_one_refuses_len_mismatch
+#print axioms OutputVerify.hash_many_keyed_one_empty
+#print axioms OutputVerify.hash_many_keyed_one_short_exact
+#print axioms OutputVerify.hash_many_keyed_one_long_exact

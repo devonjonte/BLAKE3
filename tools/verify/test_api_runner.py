@@ -935,6 +935,216 @@ class ApiRunnerTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 hex_controls.verify_witness_axioms("fixture", bad_ax)
 
+    def test_output_drivers_fail_closed_and_hardening(self):
+        output_check = import_module("output_check")
+        output_controls = import_module("output_controls")
+        output_witnesses = import_module("output_witnesses")
+        # 1. Disjoint work directory guard (including case-insensitive alias if present).
+        for bad in (REPO, REPO.parent, REPO / "target" / "output-out"):
+            with self.assertRaises(SystemExit):
+                output_check.ensure_disjoint_from_root(bad)
+        alt = Path(str(REPO).swapcase())
+        if alt.exists() and alt.samefile(REPO):
+            with self.assertRaises(SystemExit):
+                output_check.ensure_disjoint_from_root(alt / "nested-out")
+        # 2. Unsupported target refused before creating output directory.
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "should-not-exist"
+            r = subprocess.run(
+                [sys.executable, "-I", "-B", str(API / "output_check.py"), str(out), "x86_64-unknown-linux-gnu"],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("unsupported target", r.stderr)
+            self.assertFalse(out.exists())
+        # 3. `-O` and existing output directory refused for both check and controls drivers.
+        for driver in ("output_check.py", "output_controls.py"):
+            with self.subTest(driver=driver, mode="-O"):
+                r = subprocess.run(
+                    [sys.executable, "-O", "-I", "-B", str(API / driver)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("do not use -O", r.stderr)
+            with self.subTest(driver=driver, mode="existing"), tempfile.TemporaryDirectory() as td:
+                out = Path(td) / "previous"
+                out.mkdir()
+                sentinel = out / "keep"
+                sentinel.write_text("old result")
+                r = subprocess.run(
+                    [sys.executable, "-I", "-B", str(API / driver), str(out)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("FileExistsError", r.stderr)
+                self.assertEqual(sentinel.read_text(), "old result")
+        # 4. `bind_output`: exact imports, scoped release casts, and adversarial boundary rejection.
+        base_dev = (
+            "public import Aeneas\n"
+            "public import Api.Types\n"
+            "public import Api.FunsExternal\n"
+            "namespace output_api\n"
+            "def hasher.CvStack.is_row (self : hasher.CvStack) (i : Std.Usize) : Result Bool := do\n"
+            "  let i1 ← self.wide >>> i\n"
+            "  let i2 ← lift (i1 &&& 1#u64)\n"
+            "  ok (i2 = 1#u64)\n"
+            "def hasher.CvStack.push (self : hasher.CvStack) (cv : Array Std.U8 32#usize) : Result hasher.CvStack := do\n"
+            "  let self1 ← hasher.CvStack.set self self.len cv\n"
+            "  let i ← 1#u64 <<< self1.len\n"
+            "  let i1 ← lift (~~~ i)\n"
+            "  let i2 ← lift (self1.wide &&& i1)\n"
+            "  let i3 ← self1.len + 1#usize\n"
+            "  ok { self1 with len := i3, wide := i2 }\n"
+            "def hasher.Output.root_hash (self : hasher.Output) : Result Hash := do\n"
+            "  massert (self.counter = 0#u64)\n"
+            "  let a ← hasher.Output.root_bytes self\n"
+            "  ok a\n"
+            'def msg_lit : String := "one -- digest"\n'
+            "end output_api\n"
+        )
+        base_rel = (
+            base_dev
+            .replace("  let i1 ← self.wide >>> i\n", "  let i1 ← lift (Std.U64.wrapping_shr self.wide i)\n", 1)
+            .replace("  let i ← 1#u64 <<< self1.len\n", "  let i ← lift (Std.U64.wrapping_shl 1#u64 self1.len)\n", 1)
+            .replace("  let i3 ← self1.len + 1#usize\n", "  let i3 ← lift (Std.Usize.wrapping_add self1.len 1#usize)\n", 1)
+            .replace("  massert (self.counter = 0#u64)\n", "", 1)
+        )
+        bound_dev = output_check.bind_output(base_dev, "dev")
+        bound_rel = output_check.bind_output(base_rel, "release")
+        self.assertIn("variable [OutputHost]\n", bound_dev)
+        self.assertEqual(bound_rel.count("UScalar.cast .U32 "), 2)
+        # Single-line ASCII quoted identifiers such as `«end»` are permitted.
+        self.assertIn("«end»", output_check.bind_output(base_dev.replace("def msg_lit", "def «end»"), "dev"))
+        for bad_funs, prof in (
+            (base_dev.replace("public import Api.Types\n", "", 1), "dev"),
+            (base_dev.replace("public import Api.FunsExternal\n", "", 1), "dev"),
+            ("public import Extra\n" + base_dev, "dev"),
+            (base_dev + "\tdef tab_sneak : Nat := 0\n", "dev"),
+            (base_dev + "axiom bad_top : False\n", "dev"),
+            (base_dev + "#eval 1\n", "dev"),
+            (base_dev.replace('"one -- digest"', 'r#"raw"#'), "dev"),
+            (base_dev.replace('"one -- digest"', '"line1\n  massert (self.counter = 0#u64)\n"'), "dev"),
+            (base_dev.replace('def msg_lit', 'def «multi\n  massert (self.counter = 0#u64)\n»'), "dev"),
+            (base_dev.replace('def msg_lit', 'def «π»'), "dev"),
+            (base_dev.replace('def msg_lit', '@[reducible,\n  inline] axiom bad_attr : False\ndef msg_lit'), "dev"),
+            (base_dev.replace('def msg_lit', '@[reducible,\n  axiom inside_attr : True\n]\ndef msg_lit'), "dev"),
+            (base_dev.replace('def msg_lit', '@[reducible,\n  axiom close_attr : True]\ndef msg_lit'), "dev"),
+            (base_dev.replace('ok a\n', 'ok a #check Nat\n'), "dev"),
+            (base_dev.replace('ok a\n', 'let x1 := 1; x1#u8\n'), "dev"),
+            (base_rel.replace("def hasher.CvStack.is_row ", "def hasher.CvStack.is_row' ", 1), "release"),
+            (base_rel.replace("def hasher.CvStack.push ", "def hasher.CvStack.other ", 1), "release"),
+            (base_rel + "\ndef extra := do\n  let i ← lift (Std.U64.wrapping_shl 1#u64 self1.len)\n", "release"),
+        ):
+            with self.assertRaises(RuntimeError):
+                output_check.bind_output(bad_funs, prof)
+        # Strict validate_types rejects extra imports, multiline attr tails, same-line #check, constructor tails, and axioms (B2).
+        valid_types = "module\npublic import Aeneas\npublic import Api.TypesExternal\nnamespace output_api\ninductive P where\n| A : P\nend output_api\n"
+        self.assertEqual(output_check.validate_types(valid_types), valid_types)
+        for bad_types in (
+            "public import Api.TypesExternal\n",
+            valid_types + "axiom extra : Nat\n",
+            "public import Extra\n" + valid_types,
+            valid_types + "#eval 1\n",
+            valid_types.replace("| A : P\n", "| A : P axiom sneak : True\n"),
+            valid_types.replace("end output_api\n", "@[reducible,\n  inline] axiom sneak : False\nend output_api\n"),
+            valid_types.replace("end output_api\n", "@[reducible,\n  axiom inside : True\n]\nend output_api\n"),
+            valid_types.replace("end output_api\n", "@[reducible,\n  axiom close : True]\nend output_api\n"),
+            valid_types.replace("end output_api\n", "def T := Unit #check Unit\nend output_api\n"),
+            valid_types.replace("end output_api\n", "def T := x1#u8\nend output_api\n"),
+        ):
+            with self.assertRaises(RuntimeError):
+                output_check.validate_types(bad_types)
+        # 5. Ordered profile delta + live-code counting + B1/B2/B3/B4/B5 regressions.
+        delta = output_check.check_profile_delta_texts("T", "T", bound_dev, bound_rel)
+        self.assertEqual(delta["total_defs"], 4)
+        self.assertEqual(delta["release_wrapping_ops"], 3)
+        relocated = bound_rel.replace(
+            'def msg_lit : String := "one -- digest"\nend output_api\n',
+            'end output_api\ndef msg_lit : String := "one -- digest"\n',
+            1,
+        )
+        for bad_rel in (
+            bound_rel.replace("wrapping_add self1.len 1#usize", "wrapping_add self1.len 2#usize", 1),
+            relocated,
+        ):
+            with self.assertRaises(AssertionError):
+                output_check.check_profile_delta_texts("T", "T", bound_dev, bad_rel)
+        # String-only wrapping/massert tokens do not inflate live-code counts (B1).
+        str_dev = bound_dev.replace('"one -- digest"', '"wrapping_add massert "')
+        str_rel = bound_rel.replace('"one -- digest"', '"wrapping_add massert "')
+        str_delta = output_check.check_profile_delta_texts("T", "T", str_dev, str_rel)
+        self.assertEqual((str_delta["dev_wrapping_ops"], str_delta["release_wrapping_ops"]), (0, 3))
+        # B3: Lean --json structured records reject split error+info, path-only, wrong-file, and plain-text.
+        import json as _json
+        good_json = _json.dumps({
+            "severity": "error", "fileName": "tools/verify/api/output/KeyedAndCompressor.lean",
+            "pos": {"line": 49, "column": 6},
+            "data": "Tactic `rewrite` failed\n  OutputHost.compress_one_at 32#usize input 0#u64\n  OutputHost.compress_one_at 32#usize input counter",
+        }) + "\n"
+        self.assertIn(
+            "KeyedAndCompressor.lean:49:6",
+            output_controls.verify_rejection("compressor_compress_at_zero_counter", "KeyedAndCompressor", 1, good_json),
+        )
+        split_json = (
+            _json.dumps({
+                "severity": "error", "fileName": "tools/verify/api/output/KeyedAndCompressor.lean",
+                "pos": {"line": 49, "column": 6},
+                "data": "Tactic `rewrite` failed\n  OutputHost.compress_one_at 32#usize input 0#u64",
+            }) + "\n"
+            + _json.dumps({
+                "severity": "information", "fileName": "tools/verify/api/output/KeyedAndCompressor.lean",
+                "pos": {"line": 50, "column": 2},
+                "data": "OutputHost.compress_one_at 32#usize input counter",
+            }) + "\n"
+        )
+        path_only_json = _json.dumps({
+            "severity": "error",
+            "fileName": "/tmp/OutputHost.compress_one_at 32#usize input 0#u64/OutputHost.compress_one_at 32#usize input counter/KeyedAndCompressor.lean",
+            "pos": {"line": 1, "column": 1},
+            "data": "Type mismatch\n  unrelated goal",
+        }) + "\n"
+        for bad_diag in (split_json, path_only_json, "plain text error without json\n"):
+            with self.assertRaises(AssertionError):
+                output_controls.verify_rejection("compressor_compress_at_zero_counter", "KeyedAndCompressor", 1, bad_diag)
+        # B4: strict witness and check axiom grammar (no empty/malformed brackets or unknown targets).
+        for bad_wit in (
+            "'OutputWitness.refutes' depends on axioms: [sorryAx]\n",
+            "'OutputWitness.refutes' depends on axioms: []\n",
+            "'OutputWitness.refutes' depends on axioms: [,,]\n",
+            "'OutputWitness.refutes' depends on axioms: [propext,,propext,]\n",
+            "'Other.thm' depends on axioms: [propext]\n",
+        ):
+            with self.assertRaises(AssertionError):
+                output_controls.verify_witness_axioms("fixture", bad_wit)
+        clean_ax = "\n".join(
+            f"'{c}' depends on axioms: [propext, Classical.choice, Quot.sound]"
+            for c in output_check.CLAIMS
+        )
+        with self.assertRaises(AssertionError):
+            output_check.check_axioms(clean_ax + "\n'Extra.thm' depends on axioms: [propext]\n")
+        # B5: verify_profile refuses existing profile directory and preserves sentinel (no rmtree).
+        with tempfile.TemporaryDirectory() as td:
+            prof_dir = Path(td) / "dev"
+            prof_dir.mkdir()
+            sentinel = prof_dir / "keep"
+            sentinel.write_text("intact")
+            with self.assertRaises(FileExistsError):
+                output_check.verify_profile("dev", "aarch64-apple-darwin", Path(td), Path(td), {}, Path(td), Path(td))
+            self.assertEqual(sentinel.read_text(), "intact")
+        # Full 15/15 START_FROM coverage + witness completeness.
+        case_names = {c[0] for c in output_controls.CASES}
+        self.assertEqual(set(output_controls.CASE_ROOTS), case_names)
+        self.assertEqual(set(output_controls.CASE_EVIDENCE), case_names)
+        self.assertEqual(set(output_witnesses.WITNESS_BODIES), case_names)
+        for root in output_check.START_FROM:
+            self.assertIn(root, set(output_controls.CASE_ROOTS.values()), f"missing control for {root}")
+        self.assertEqual(
+            output_controls.verify_witness_axioms(
+                "fixture", "'OutputWitness.refutes' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+            ),
+            ["Classical.choice", "Quot.sound", "propext"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

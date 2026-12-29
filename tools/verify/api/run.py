@@ -87,6 +87,7 @@ SUITES: dict[str, tuple[str, ...]] = {
     "range": ("range_check.py",),
     "merkle": ("merkle_check.py",),
     "hex": ("hex_check.py",),
+    "output": ("output_check.py",),
     "stdio": ("stdio_check.py",),
     "x86_scalar": ("x86_scalar_check.py", "x86_64-unknown-linux-gnu"),
 }
