@@ -119,17 +119,53 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
     }
 }
 
+/// Compress `prefix` whole blocks (`64 B` each, `0..=16`) followed by an
+/// optional trailing block (`last`, `last_len`, `last_flags`) into `cv` using
+/// the Z3-proved Zen 5 rolled-scalar + AVX-512 `vpermd` assembly kernel
+/// (`c/blake3_zen5_scalar_x86-64_unix.S`).
+///
+/// # Safety
+/// Caller must have verified AVX-512F support (`Platform::AVX512`).
+#[inline(always)]
+pub(crate) unsafe fn zen5_scalar_run(
+    cv: &mut CVWords,
+    prefix: &[[u8; BLOCK_LEN]],
+    last: Option<(&[u8; BLOCK_LEN], u8, u8)>,
+    counter: u64,
+    flags: u8,
+    flags_start: u8,
+) {
+    assert!(prefix.len() <= CHUNK_LEN / BLOCK_LEN, "prefix blocks fit in one chunk");
+    let (last_ptr, last_len, last_flags) = match last {
+        Some((blk, len, lf)) => {
+            assert!(usize::from(len) <= BLOCK_LEN, "last block length <= 64");
+            (blk.as_ptr(), len, lf)
+        }
+        None => (core::ptr::null(), 0, 0),
+    };
+    let packed = u64::from(flags) | (u64::from(flags_start) << 8) | (u64::from(last_len) << 16) | (u64::from(last_flags) << 24);
+    let prefix_ptr = if prefix.is_empty() { core::ptr::null() } else { prefix.as_ptr().cast::<u8>() };
+    crate::ran_kernel(ffi::blake3_servil_zen5_scalar_run as *const ());
+    // Sound: caller verified AVX-512F; `cv` holds 8 mutable u32s, `prefix_ptr`
+    // holds `prefix.len() * 64` readable bytes when `prefix.len() > 0`, and
+    // `last_ptr` is either null or points to 64 readable bytes.
+    unsafe {
+        ffi::blake3_servil_zen5_scalar_run(cv.as_mut_ptr(), prefix_ptr, prefix.len() as u64, last_ptr, counter, packed);
+    }
+}
+
 /// Multi-block single-chunk entry (`1..=15` prefix blocks + final block, i.e.
 /// `65..=1024 B`) for `Platform::AVX512`, matching `blake3_servil_avx512_chunk_root`'s
 /// exact 5-argument `sysv64` ABI so the 1-block (`<= 64 B`) hot path in
 /// `hash_serial_on` carries zero extra register saves, zero `DETECTED` load,
 /// and zero stack frame growth.
 ///
-/// On AMD Zen 5 (`wide_avx512()`), runs the compact rolled-scalar + `vpermd`
-/// kernel for `2..=15` prefix blocks (`129..=1024 B`) and tail-calls the
-/// compact `576 B` `blake3_servil_avx512_chunk_root` for `1` prefix block
-/// (`65..=128 B`, #801); on other AVX-512 CPUs (Intel Ice Lake, AMD Zen 4),
-/// tail-calls `blake3_servil_avx512_chunk_root` for all multi-block chunks.
+/// On AMD Zen 5 (`wide_avx512()`), runs the Z3-proved compact rolled-scalar +
+/// `vpermd` assembly kernel (`blake3_servil_zen5_scalar_run`) for `2..=15`
+/// prefix blocks (`129..=1024 B`) and tail-calls the compact `576 B`
+/// `blake3_servil_avx512_chunk_root` for `1` prefix block (`65..=128 B`, #801);
+/// on other AVX-512 CPUs (Intel Ice Lake, AMD Zen 4), tail-calls
+/// `blake3_servil_avx512_chunk_root` for all multi-block chunks.
 ///
 /// # Safety
 /// Caller must have verified `Platform::AVX512`; `input` holds `(packed >> 16) * 64`
@@ -137,7 +173,6 @@ unsafe fn load_under_16(p: *const u8, n: usize) -> (u64, u64) {
 /// `out` holds 32 writable bytes.
 #[inline(never)]
 unsafe extern "sysv64" fn chunk_root_avx512_multi(input: *const u8, key: *const u32, last: *const u8, packed: u64, out: *mut u8) {
-    #[cfg(not(target_os = "none"))]
     if (packed >> 16) > 1 && crate::platform::wide_avx512() {
         crate::ran_kernel(chunk_root_avx512_multi as *const ());
         let flags = packed as u8;
@@ -149,7 +184,7 @@ unsafe extern "sysv64" fn chunk_root_avx512_multi(input: *const u8, key: *const 
             let mut cv = *(key as *const CVWords);
             let prefix = core::slice::from_raw_parts(input.cast::<[u8; BLOCK_LEN]>(), prefix_blocks);
             let last_ref = &*(last.cast::<[u8; BLOCK_LEN]>());
-            Platform::compress_x86_zen5_scalar_run(&mut cv, prefix, Some((last_ref, last_len, crate::CHUNK_END | crate::ROOT)), 0, flags, crate::CHUNK_START);
+            zen5_scalar_run(&mut cv, prefix, Some((last_ref, last_len, crate::CHUNK_END | crate::ROOT)), 0, flags, crate::CHUNK_START);
             let bytes = crate::hasher::le_bytes(&cv);
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, OUT_LEN);
         }
@@ -216,6 +251,7 @@ pub(crate) mod ffi {
         pub fn blake3_servil_sse41_root32(input: *const u8, key: *const u32, unused: *const u8, flags: u64, out: *mut u8);
         pub fn blake3_servil_avx2_root32(input: *const u8, key: *const u32, unused: *const u8, flags: u64, out: *mut u8);
         pub fn blake3_servil_avx512_root32(input: *const u8, key: *const u32, unused: *const u8, flags: u64, out: *mut u8);
+        pub fn blake3_servil_zen5_scalar_run(cv: *mut u32, prefix: *const u8, prefix_blocks: u64, last: *const u8, counter: u64, packed: u64);
     }
 }
 

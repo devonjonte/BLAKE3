@@ -432,6 +432,76 @@ def prove_partial(so, kisa, last):
     return m.steps
 
 
+def prove_zen5_scalar_run(so, prefix_blocks, with_last):
+    """blake3_servil_zen5_scalar_run(cv, prefix, prefix_blocks, last, counter, packed):
+    compresses `prefix_blocks` whole 64-byte blocks followed by an optional
+    trailing block (`last`, `last_len`, `last_flags`), updating `cv` in place
+    with exact C2SP `spec.compress` across every entry-stack alignment."""
+    if not (0 <= prefix_blocks <= 16):
+        raise ValueError("zen5_scalar_run needs 0..=16 prefix blocks")
+    cv_bytes = byte_symbols("cv", 32)
+    prefix = byte_symbols("prefix", 64 * prefix_blocks)
+    last = byte_symbols("last", 64) if with_last else None
+    counter = BitVec("counter", 64)
+    flags = u8("flags")
+    flags_start = u8("flags_start")
+    last_len = u8("last_len") if with_last else BitVecVal(0, 8)
+    last_flags = u8("last_flags") if with_last else BitVecVal(0, 8)
+    packed = (
+        ZeroExt(56, flags)
+        | (ZeroExt(56, flags_start) << 8)
+        | (ZeroExt(56, last_len) << 16)
+        | (ZeroExt(56, last_flags) << 24)
+    )
+    regions = {
+        "cv": Region("cv", 32, True, lambda o: cv_bytes[o]),
+        "prefix": Region("prefix", 64 * prefix_blocks, False, lambda o: prefix[o]),
+    }
+    if with_last:
+        regions["last"] = Region("last", 64, False, lambda o: last[o])
+    args = [
+        Ptr("cv", 0),
+        Ptr("prefix", 0) if prefix_blocks > 0 else BitVecVal(0, 64),
+        BitVecVal(prefix_blocks, 64),
+        Ptr("last", 0) if with_last else BitVecVal(0, 64),
+        counter,
+        packed,
+    ]
+    s = Setup(so, "blake3_servil_zen5_scalar_run", regions, args)
+    d_row_facts(
+        s.m,
+        counter,
+        1,
+        [
+            ZeroExt(24, flags),
+            ZeroExt(24, flags | flags_start),
+            ZeroExt(24, last_len),
+            ZeroExt(24, flags | last_flags),
+            ZeroExt(24, flags | flags_start | last_flags),
+        ],
+    )
+    m = s.run()
+    cv = spec.words(cv_bytes)
+    cur_flags = ZeroExt(24, flags | flags_start)
+    for b in range(prefix_blocks):
+        cv = spec.compress(cv, spec.words(prefix[64 * b:64 * b + 64]), counter, BitVecVal(64, 32), cur_flags)[:8]
+        cur_flags = ZeroExt(24, flags)
+    if with_last:
+        cv = spec.compress(cv, spec.words(last), counter, ZeroExt(24, last_len), cur_flags | ZeroExt(24, last_flags))[:8]
+    cv_reg = m.regions["cv"]
+    if prefix_blocks == 0 and not with_last:
+        if cv_reg.bytes:
+            raise Unproved("zen5_scalar_run(0, None) modified cv")
+        return m.steps
+    if any(i not in cv_reg.bytes for i in range(32)):
+        raise Unproved("zen5_scalar_run did not write all 32 bytes of cv")
+    got = spec.words([cv_reg.bytes[i] for i in range(32)])
+    for w in range(8):
+        if not same(got[w], cv[w]):
+            raise Unproved(f"zen5_scalar_run cv word {w} differs from specification")
+    return m.steps
+
+
 def cases(only):
     out = []
     for isa in ("sse41", "avx512"):
@@ -454,6 +524,8 @@ def cases(only):
         out.append(("avx512", "xof_many", n))
     out += [(isa, "chunk_root", whole) for isa in ("sse41", "avx2", "avx512") for whole in range(16)]
     out += [(isa, "root32", None) for isa in ("sse41", "avx2", "avx512")]
+    out += [("avx512", "zen5_scalar", (n, False)) for n in range(17)]
+    out += [("avx512", "zen5_scalar", (n, True)) for n in range(16)]
     out += [("wide", "wide", (kernel, blocks)) for kernel in WIDE for blocks in range(1, 17)]
     out.append(("wide", "wide", ("k32", 16, True)))
     for t in (1, 2, 3):
@@ -487,6 +559,8 @@ def representative_cases():
     out += [("avx512", "xof_many", n) for n in range(1, 33)]
     out += [(isa, "chunk_root", whole) for isa in ("sse41", "avx2", "avx512") for whole in range(16)]
     out += [(isa, "root32", None) for isa in ("sse41", "avx2", "avx512")]
+    out += [("avx512", "zen5_scalar", (n, False)) for n in range(17)]
+    out += [("avx512", "zen5_scalar", (n, True)) for n in range(16)]
     out += [("wide", "wide", (kernel, blocks)) for kernel in WIDE for blocks in range(1, 17)]
     out.append(("wide", "wide", ("k32", 16, True)))
     for t in (1, 2, 3):
@@ -500,7 +574,7 @@ OBJS = {}
 
 def prove_case(case):
     isa, kind, arg = case
-    so = assemble("chunk_root" if kind in ("chunk_root", "root32") else isa)
+    so = assemble("zen5_scalar" if kind == "zen5_scalar" else ("chunk_root" if kind in ("chunk_root", "root32") else isa))
     try:
         if kind == "chunk_root":
             steps, _ = prove_chunk_root(so, isa, arg)
@@ -508,6 +582,10 @@ def prove_case(case):
         elif kind == "root32":
             steps, _ = prove_root32(so, isa)
             what = "32-byte root (m[8..15]==0 elided, zero stack)"
+        elif kind == "zen5_scalar":
+            prefix_blocks, with_last = arg
+            steps = prove_zen5_scalar_run(so, prefix_blocks, with_last)
+            what = f"zen5 scalar run, {prefix_blocks} prefix blocks{' + last' if with_last else ''}"
         elif kind == "partial":
             kisa, last = arg
             steps, what = prove_partial(so, kisa, last), f"{kisa}, snapshot after block {last}"
@@ -538,7 +616,7 @@ def main():
         assert len(args) >= 2 and args[1].isdigit() and int(args[1]) >= 1, "--workers takes a count of at least 1"
         count, args = int(args[1]), args[2:]
     todo = representative_cases() if args == ["--representative"] else cases(set(args))
-    for isa in {"chunk_root" if c[1] == "chunk_root" else c[0] for c in todo}:
+    for isa in {"zen5_scalar" if c[1] == "zen5_scalar" else ("chunk_root" if c[1] in ("chunk_root", "root32") else c[0]) for c in todo}:
         so = assemble(isa)
         x86.symbols(so)
         x86.image(so)
@@ -553,6 +631,8 @@ def main():
             return PARTIAL_WIDTH[arg[0]] * 16
         if kind == "wide":
             return WIDE[arg[0]][0] * arg[1] * 2  # 16-lane vectors twice over: the heaviest cases
+        if kind == "zen5_scalar":
+            return arg[0] + int(arg[1]) + 1
         return (arg or 0) + 1
     todo.sort(key=lambda c: -work(c))
     # A 32-input wide case holds up to 22 GB (k32 at 16 blocks, the VM,

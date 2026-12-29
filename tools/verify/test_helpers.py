@@ -193,8 +193,11 @@ class ConcreteCasesTests(unittest.TestCase):
     def test_representative_cases_are_the_declared_promotion_set(self):
         import prove_x86
         got = prove_x86.representative_cases()
-        self.assertEqual(len(got), 229)
-        self.assertEqual(len(set(got)), 229)
+        self.assertEqual(len(got), 262)
+        self.assertEqual(len(set(got)), 262)
+        self.assertIn(("avx512", "zen5_scalar", (0, False)), got)
+        self.assertIn(("avx512", "zen5_scalar", (16, False)), got)
+        self.assertIn(("avx512", "zen5_scalar", (15, True)), got)
         self.assertIn(("wide", "wide", ("k32", 16, True)), got)
         for t in (1, 2, 3):
             self.assertIn(("wide", "wide", ("k32", 16, True, t)), got)

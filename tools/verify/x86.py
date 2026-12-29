@@ -940,6 +940,14 @@ def vector(m, mnem, base, vex, ops, nxt):
             new = la[k & 3] + la[(k >> 2) & 3] + lb[(k >> 4) & 3] + lb[(k >> 6) & 3]
         else:
             new = la[k & 1] + lb[(k >> 1) & 1]
+    elif base == "permd":
+        idx, table = A(), B()
+        new = []
+        for j in range(w):
+            c = concrete(idx[j])
+            if c is None:
+                raise Unproved(f"{mnem} with indices that are not constant")
+            new.append(table[c & (w - 1)])
     elif base in ("permt2d", "permi2d"):
         idx = old if base == "permi2d" else A()
         tables = (A(), B()) if base == "permi2d" else (old, B())

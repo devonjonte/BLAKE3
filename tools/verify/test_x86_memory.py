@@ -157,6 +157,30 @@ class X86Memory(unittest.TestCase):
         with self.assertRaisesRegex(Unproved, "no pointer"):
             x86.step(m, 0, "mov", ["rax", "qword ptr [rdx]"], 0)
 
+    def test_vpermd_lane_selection_and_symbolic_index_refusal(self):
+        # 512-bit `vpermd` masks indices mod 16 and preserves symbolic table values.
+        m = machine()
+        idx = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]
+        # Set upper garbage bits on index lanes to verify low-4-bit masking.
+        m.v[0] = [BitVecVal((0xABCD_0000 | k), 32) for k in idx]
+        m.v[1] = [BitVec(f"m{j}", 32) for j in range(16)]
+        x86.step(m, 0, "vpermd", ["zmm2", "zmm0", "zmm1"], 0)
+        for j, k in enumerate(idx):
+            self.assertTrue(m.v[2][j].eq(m.v[1][k]))
+
+        # 256-bit `vpermd` masks indices mod 8 and zeros upper 256 bits.
+        m.v[3] = [BitVecVal(0x100 | (7 - j), 32) for j in range(8)] + [BitVecVal(0, 32)] * 8
+        x86.step(m, 0, "vpermd", ["ymm4", "ymm3", "ymm1"], 0)
+        for j in range(8):
+            self.assertTrue(m.v[4][j].eq(m.v[1][7 - j]))
+        for j in range(8, 16):
+            self.assertEqual(simplify(m.v[4][j]).as_long(), 0)
+
+        # Symbolic index lanes must fail closed.
+        m.v[0][0] = BitVec("sym_idx", 32)
+        with self.assertRaisesRegex(Unproved, "indices that are not constant"):
+            x86.step(m, 0, "vpermd", ["zmm2", "zmm0", "zmm1"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

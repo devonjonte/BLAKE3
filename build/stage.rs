@@ -12,6 +12,7 @@ fn kernels_for_arch(arch: &str) -> &'static [(&'static str, &'static str)] {
             ("c/blake3_avx2_x86-64_unix.S", "avx2"),
             ("c/blake3_partial_x86-64_unix.S", "partial"),
             ("c/blake3_chunk_root_x86-64_unix.S", "chunk_root"),
+            ("c/blake3_zen5_scalar_x86-64_unix.S", "zen5_scalar"),
             ("c/blake3_avx512_x86-64_unix.S", "avx512"),
             ("c/blake3_avx512_32.S", "avx512_32"),
             ("c/blake3_output16.S", "output16"),

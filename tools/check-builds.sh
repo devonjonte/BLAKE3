@@ -94,6 +94,7 @@ pairs = [
     ("tools/gen_sme2_hybrid.py", "c/blake3_sme2_hybrid_aarch64.S"),
     ("tools/gen_x86.py", "c/blake3_partial_x86-64_unix.S"),
     ("tools/gen_x86_chunk_root.py", "c/blake3_chunk_root_x86-64_unix.S"),
+    ("tools/gen_zen5_scalar.py", "c/blake3_zen5_scalar_x86-64_unix.S"),
     ("tools/gen_avx512_32.py", "c/blake3_avx512_32.S"),
     ("tools/gen_output16.py", "c/blake3_output16.S"),
     ("tools/gen_output8.py", "c/blake3_output8.S"),

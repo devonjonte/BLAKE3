@@ -483,6 +483,36 @@ def chunk_root_mutant_jobs():
     return out
 
 
+def zen5_scalar_mutant_jobs():
+    """Assembled mutants of c/blake3_zen5_scalar_x86-64_unix.S, proved via
+    `prove_zen5_scalar_run`."""
+    import prove_x86 as p
+    source = Path(p.ROOT_DIR, "c/blake3_zen5_scalar_x86-64_unix.S").read_text()
+    edits = [
+        ("prefix stride", (2, False), "        lea rax, [rdi + 64]\n", "        lea rax, [rdi + 60]\n", "differs from specification"),
+        ("six rounds", (1, False), "        mov dword ptr [rsp + 144], 7\n", "        mov dword ptr [rsp + 144], 6\n", "differs from specification"),
+        ("missing vpermd", (1, False), "        vpermd zmm1, zmm0, zmm1\n", "", "differs from specification"),
+        ("dropped flags_start", (1, False), "        or eax, ebx\n", "", "differs from specification"),
+        ("dropped feed-forward", (0, True), "        xor r15d, esi\n", "", "differs from specification"),
+    ]
+    root = Path(tempfile.mkdtemp(prefix="zen5-scalar-mutants-"))
+    out = []
+    for label, (prefix_blocks, with_last), before, after, reason in edits:
+        assert source.count(before) == 1, (label, source.count(before))
+        src, obj = root / (label.replace(" ", "-") + ".S"), root / (label.replace(" ", "-") + ".o")
+        src.write_text(source.replace(before, after, 1))
+        subprocess.run([p.CLANG, "-c", "--target=x86_64-linux-gnu", str(src), "-o", str(obj)], check=True)
+        so = p.x86.link(str(obj))
+        def prove(so=so, prefix_blocks=prefix_blocks, with_last=with_last, reason=reason):
+            try:
+                return p.prove_zen5_scalar_run(so, prefix_blocks, with_last)
+            except Unproved as error:
+                assert reason in str(error), str(error)
+                raise
+        out.append((f"zen5-scalar mutant, {label}", None, prove))
+    return out
+
+
 def wide_mutant_jobs():
     """Assembled mutants of the wide AVX-512 kernels (c/blake3_avx512_32.S),
     proved through k32 at two blocks (the start flag's block and the end's)
@@ -585,6 +615,9 @@ def main():
         print(line, flush=True)
         failures += failed
     for line, failed in workers.each(run, chunk_root_mutant_jobs(), 2, fork):
+        print(line, flush=True)
+        failures += failed
+    for line, failed in workers.each(run, zen5_scalar_mutant_jobs(), 2, fork):
         print(line, flush=True)
         failures += failed
     for line, failed in workers.each(run, wide_mutant_jobs(), 1, fork):

@@ -24,6 +24,7 @@ fn test_x86_macho_asm_preprocessing_and_symbol_invariants() {
         ("c/blake3_avx2_x86-64_unix.S", "avx2"),
         ("c/blake3_partial_x86-64_unix.S", "partial"),
         ("c/blake3_chunk_root_x86-64_unix.S", "chunk_root"),
+        ("c/blake3_zen5_scalar_x86-64_unix.S", "zen5_scalar"),
         ("c/blake3_avx512_x86-64_unix.S", "avx512"),
         ("c/blake3_avx512_32.S", "avx512_32"),
         ("c/blake3_output16.S", "output16"),
@@ -73,7 +74,7 @@ fn test_x86_macho_asm_preprocessing_and_symbol_invariants() {
         }
         assert_eq!(out.lines().last(), Some(".text"), "{rel}: preprocessed Mach-O asm must restore .text");
     }
-    assert_eq!(total_globals, 70, "expected all 70 x86-64 Mach-O assembly entry points");
+    assert_eq!(total_globals, 71, "expected all 71 x86-64 Mach-O assembly entry points");
 
     // Controls: AArch64 Mach-O keeps `.alt_entry` atom gluing and `brk #0`
     // sentinel, ELF keeps `.section .text.blake3_servil_asm` + bare symbols,
@@ -90,4 +91,11 @@ fn test_x86_macho_asm_preprocessing_and_symbol_invariants() {
     let coff_out = preprocess_asm("c/blake3_avx512_32.S", &k32_src, ObjFmt::Coff, true, "avx512_32");
     assert!(coff_out.contains(".section .rdata,\"dr\""), "COFF must rewrite .rodata");
     assert!(coff_out.contains(".seh_proc "), "COFF x86-64 must emit Win64 SEH unwind frames");
+
+    let zen5_src = std::fs::read_to_string(root.join("c/blake3_zen5_scalar_x86-64_unix.S")).unwrap();
+    let zen5_coff = preprocess_asm("c/blake3_zen5_scalar_x86-64_unix.S", &zen5_src, ObjFmt::Coff, true, "zen5_scalar");
+    assert!(zen5_coff.contains(".seh_proc "), "COFF zen5_scalar must emit Win64 SEH proc");
+    assert!(zen5_coff.contains(".seh_setframe rbp, 0"), "COFF zen5_scalar must set rbp frame");
+    assert!(zen5_coff.contains(".seh_endprologue"), "COFF zen5_scalar must end SEH prologue");
+    assert!(zen5_coff.contains(".seh_endproc"), "COFF zen5_scalar must close SEH proc");
 }

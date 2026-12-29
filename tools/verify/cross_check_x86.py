@@ -28,7 +28,7 @@ from z3 import BitVecVal
 import x86
 import aarch64
 
-FILES = ("sse41", "avx2", "avx512", "wide", "output", "output8", "packed")  # wide/output/packed: generated x86 kernels
+FILES = ("sse41", "avx2", "avx512", "partial", "chunk_root", "zen5_scalar", "wide", "output", "output8", "packed")  # partial/chunk_root/zen5_scalar/wide/output/packed: generated x86 kernels
 
 
 def forms(code):

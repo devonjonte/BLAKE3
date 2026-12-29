@@ -88,8 +88,9 @@ SUITES: dict[str, tuple[str, ...]] = {
     "merkle": ("merkle_check.py",),
     "hex": ("hex_check.py",),
     "stdio": ("stdio_check.py",),
+    "x86_scalar": ("x86_scalar_check.py", "x86_64-unknown-linux-gnu"),
 }
-# All remaining API proof suites target AArch64 Darwin.
+# All API proof suites target AArch64 Darwin except x86_scalar (x86_64 Linux).
 RUST_TARGETS = sorted({"aarch64-apple-darwin"} | {spec[1] for spec in SUITES.values() if len(spec) > 1})
 
 ENV_STRIP_EXACT = frozenset({

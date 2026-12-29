@@ -69,7 +69,7 @@ class ApiRunnerTests(unittest.TestCase):
                 api_run.main([*args, '--suite', 'aarch64'])
 
     def test_bootstrap_installs_all_missing_proof_targets_on_each_host(self):
-        wanted = {"aarch64-apple-darwin"}
+        wanted = {"aarch64-apple-darwin", "x86_64-unknown-linux-gnu"}
         version = "commit-hash: " + api_run.RUST_COMMIT
         components = "\n".join(api_run.RUST_COMPONENTS)
         for installed in ({"aarch64-unknown-linux-gnu"}, {"x86_64-unknown-linux-gnu"}, wanted):
@@ -103,7 +103,7 @@ class ApiRunnerTests(unittest.TestCase):
                 self.assertFalse(folder.exists())
 
     def test_stdio_drivers_refuse_existing_output_before_starting_work(self):
-        for driver in ("stdio_check.py", "stdio_controls.py"):
+        for driver in ("stdio_check.py", "stdio_controls.py", "x86_scalar_check.py", "x86_scalar_controls.py"):
             with self.subTest(driver=driver), tempfile.TemporaryDirectory() as td:
                 out = Path(td) / "previous"
                 out.mkdir()
@@ -116,6 +116,14 @@ class ApiRunnerTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("FileExistsError", result.stderr)
                 self.assertEqual(sentinel.read_text(), "old result")
+        for driver in ("x86_scalar_check.py", "x86_scalar_controls.py"):
+            with self.subTest(in_repo=driver):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", str(API / driver), str(REPO / "target" / "in-repo-forbidden")],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("must be outside repository root", result.stderr)
 
     def test_reported_totals_match_the_manifests(self):
         manual = (API / "README.md").read_text()

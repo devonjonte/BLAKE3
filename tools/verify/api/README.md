@@ -512,7 +512,29 @@ consistency of the four batch laws with a mathematical implementation. It
 does **not** establish them for production, or check hardware ownership or
 unsafe effects.
 
-## x86-64 Rust API, pure-Rust compression, and feature-lattice checks
+## Pure-Rust x86-64 scalar compression (`x86_scalar`)
+
+[x86_scalar_check.py](x86_scalar_check.py) runs the same offline dual-profile
+(`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline targeting
+`x86_64-unknown-linux-gnu` with **zero opaque cuts and zero assembly
+hypotheses**, checking **2** cryptographic source statements per profile:
+
+* **Full 7-round state and in-place feed-forward equivalence ([x86_scalar/ScalarCompress.lean](x86_scalar/ScalarCompress.lean)).**
+  Proves `X86Scalar.state_eq` (`Platform::compress_x86_scalar_le32_state`,
+  shared by `compress_in_place_x86_scalar_le32` and
+  `ffi_tweak::compress_merkle_path_x86_scalar`) matches the exact 16-word C2SP
+  7-round compression state across all seven rounds, quarter-round `g`,
+  `MSG_SCHEDULE` permutations, little-endian counter decoding, and zero-padded
+  `m[8..16]`, and proves `X86Scalar.compress_eq`
+  (`Platform::compress_in_place_x86_scalar_le32`) matches
+  `Blake3.first8 (Blake3.BLAKE3_COMPRESS ...)` for every zero-tail 64-byte block.
+* **Planted semantic fault controls ([x86_scalar_controls.py](x86_scalar_controls.py)).**
+  Six planted Rust faults in `src/platform.rs` (off-by-one rotation `16 → 15`,
+  swapped `MSG_SCHEDULE` entry, dropped round 6, swapped counter halves, wrong
+  IV word, and dropped feed-forward XOR), each translating cleanly and failing
+  in `ScalarCompress`.
+
+## x86-64 Rust API, pure-Rust compression, and feature-lattice checks (historical note)
 
 [x86_check.py](x86_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline for x86-64 targets (`x86_64-unknown-linux-gnu` by default, and `x86_64-apple-darwin` for Tier 2 Intel macOS), sharing target-independent Lean modules (including `Walk/`, `Chaining`, `ChunkProgram` and `Entry`) and [certificate.py](certificate.py). It checks **108** source statements per profile, including the [shared entry proofs](#reusing-a-derive-key-context):
 
@@ -835,6 +857,9 @@ python3 -I -B tools/verify/api/stream_controls.py "$HOME/tmp/controls-stream"
 # Incremental Hasher state machine, push/fill, Hash, and convenience::hash (16 statements, 6 fault controls):
 python3 -I -B tools/verify/api/hasher_check.py "$HOME/tmp/check-hasher"
 python3 -I -B tools/verify/api/hasher_controls.py "$HOME/tmp/controls-hasher"
+# Pure-Rust x86-64 scalar compression core (2 statements, 6 fault controls):
+python3 -I -B tools/verify/api/x86_scalar_check.py "$HOME/tmp/check-x86-scalar" x86_64-unknown-linux-gnu
+python3 -I -B tools/verify/api/x86_scalar_controls.py "$HOME/tmp/controls-x86-scalar"
 # Constant-time slice equality, C ABI descriptor, Domain/Mode, context_key, and parallel Merkle algebra (26 statements, 10 fault controls):
 python3 -I -B tools/verify/api/extra_check.py "$HOME/tmp/check-extra"
 python3 -I -B tools/verify/api/extra_controls.py "$HOME/tmp/controls-extra"
