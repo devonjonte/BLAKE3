@@ -1959,7 +1959,7 @@ mod dispatch {
         }
     }
 
-    /// Batches, by message length and count: one-block messages on `p2` at
+    /// Batches, by message length and count: one-block messages on `x2_sha3_one_block` at
     /// two, compact NEON `x4` for `3..=15`, SME2's direct-load `packed64` at
     /// sixteen (`ONE_BLOCK_PAD_MIN = 16`), and SME2's padded message kernel
     /// past whole groups from `ONE_BLOCK_PAD_AFTER_GROUPS` (5); two-chunk
@@ -1986,7 +1986,7 @@ mod dispatch {
         assert_eq!(crate::many::sme2_chunked_min(2 * CHUNK_LEN), 7);
         assert_eq!(crate::many::SME2_TAIL_MIN, 10);
         let cases: [(usize, usize, &[&str]); 19] = [
-            (64, 2, &["p2"]),
+            (64, 2, &["x2_sha3_one_block"]),
             (64, 3, &["x3_sha3_one_block"]),
             (64, 4, &["x4_one_block"]),
             (64, 8, &["x4_one_block"]),

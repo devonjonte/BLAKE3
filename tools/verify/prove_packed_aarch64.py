@@ -254,6 +254,56 @@ def prove_neon_x4_one_block(obj, groups, trunc16=False):
     return m.steps
 
 
+
+
+def prove_neon_x2_sha3_one_block(obj):
+    """Prove `blake3_servil_neon_x2_sha3_one_block` (compact ~0.76 KiB rolled
+    FEAT_SHA3 2-lane `xar` NEON kernel, all 16 message words resident in
+    `v16..v31`) for ALL symbolic `input` (2 x 64-byte slots), `key`, 8-bit
+    `flags`, and 8-bit `block_len` at `counter = 0` under AAPCS64."""
+    name = "blake3_servil_neon_x2_sha3_one_block"
+    n = 2
+    raw = byte_symbols("in_", n * 64)
+    key = byte_symbols("key", 32)
+    regions = {
+        "input": Region("input", n * 64, False, lambda o: raw[o]),
+        "key": Region("key", 32, False, lambda o: key[o]),
+        "out": Region("out", 32 * n, True, None),
+    }
+    real = aarch64.disassemble
+    aarch64.disassemble = lambda o, a, b: real(o, a, b, llvm=True)
+    try:
+        s = Setup(obj, name, "blake3_servil_neon_x2_sha3_one_block_end", regions)
+    finally:
+        aarch64.disassemble = real
+
+    flags = BitVec("flags", 8)
+    blen = BitVec("blen", 8)
+    m = s.m
+    m.x[0] = Ptr("input", 0)
+    m.x[1] = Ptr("key", 0)
+    m.x[2] = ZeroExt(56, flags) | (ZeroExt(56, blen) << 16)
+    m.x[3] = Ptr("out", 0)
+    s.run_and_check_abi()
+
+    out = m.regions["out"]
+    if any(i not in out.bytes for i in range(32 * n)):
+        raise Unproved(f"{name}: output not wholly written")
+
+    key_words = [simplify(w) for w in spec.words(key)]
+    ctr0 = BitVecVal(0, 64)
+    bl = ZeroExt(24, blen)
+    f32 = ZeroExt(24, flags)
+    for lane in range(n):
+        blk = raw[lane * 64:(lane + 1) * 64]
+        want = spec.compress(key_words, spec.words(blk), ctr0, bl, f32)[:8]
+        got = spec.words([out.bytes[32 * lane + j] for j in range(32)])
+        for wi in range(8):
+            if not same(got[wi], want[wi]):
+                raise Unproved(f"{name}: lane {lane} word {wi} differs!")
+    return m.steps
+
+
 def prove_neon_x3_sha3_one_block(obj, groups):
     """Prove `blake3_servil_neon_x3_sha3_one_block` (compact ~1.6 KiB rolled
     FEAT_SHA3 3-lane hybrid: 1 scalar lane + 2 dup-layout `xar` NEON lanes)
@@ -1070,6 +1120,14 @@ def main():
                 f"PROVED {'blake3_servil_neon_x3_sha3_one_block':38s} f32 groups={groups} ({3 * groups:2d} symbolic lanes, "
                 f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
             )
+        proved_neon.add("blake3_servil_neon_x2_sha3_one_block")
+        tk = time.monotonic()
+        steps = prove_neon_x2_sha3_one_block(neon_obj)
+        cases += 1
+        print(
+            f"PROVED {'blake3_servil_neon_x2_sha3_one_block':38s} f32 ( 2 symbolic lanes, "
+            f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+        )
 
     if r3_only:
         for trunc16 in (False, True):

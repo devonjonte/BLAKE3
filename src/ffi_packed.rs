@@ -968,11 +968,30 @@ pub(crate) fn hash_one_block_x4_aarch64(messages: &[u8], last_len: usize, key: &
     }
 }
 
+/// Hash 2 contiguous 64-byte zero-padded one-block messages (`last_len` in
+/// `0..=64`, `counter = 0`) on AArch64 `FEAT_SHA3` using the compact (~0.76 KiB)
+/// rolled 2-lane `xar` kernel (`blake3_servil_neon_x2_sha3_one_block`).
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+pub(crate) fn hash_one_block_x2_sha3_aarch64(messages: &[u8], last_len: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]]) {
+    assert_eq!(outputs.len(), 2, "x2 one-block requires 2 outputs");
+    assert!(last_len <= crate::BLOCK_LEN, "one-block last_len must be <= 64, got {last_len}");
+    assert!(messages.len() >= 2 * crate::BLOCK_LEN, "messages must hold 2 64-byte blocks");
+    assert!(crate::neon_hybrid::sha3_detected(), "x2_sha3 requires FEAT_SHA3");
+    let flags_len = u32::from(flags | CHUNK_START | CHUNK_END | ROOT) | ((last_len as u32) << 16);
+    crate::ran_kernel(ffi_neon::blake3_servil_neon_x2_sha3_one_block as *const ());
+    // Sound: `sha3_detected()` verified FEAT_SHA3; `messages` holds 128 readable bytes and `outputs` holds 64 writable bytes.
+    unsafe {
+        ffi_neon::blake3_servil_neon_x2_sha3_one_block(messages.as_ptr(), key.as_ptr(), flags_len, outputs.as_mut_ptr().cast());
+    }
+}
+
 #[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) fn entries_neon() -> [(&'static str, *const ()); 2] {
+pub(crate) fn entries_neon() -> [(&'static str, *const ()); 3] {
     [
         ("x4_one_block", ffi_neon::blake3_servil_neon_x4_one_block as *const ()),
         ("x3_sha3_one_block", ffi_neon::blake3_servil_neon_x3_sha3_one_block as *const ()),
+        ("x2_sha3_one_block", ffi_neon::blake3_servil_neon_x2_sha3_one_block as *const ()),
     ]
 }
 
@@ -1315,6 +1334,7 @@ mod ffi_neon {
         pub fn blake3_servil_neon_x4_packed_tweak64(input: *const u8, groups: u64, key: *const u32, flags: u32, out: *mut u8, counters: *const u64);
         pub fn blake3_servil_neon_x4_one_block(input: *const u8, groups: u64, key: *const u32, flags_len: u32, out: *mut u8);
         pub fn blake3_servil_neon_x3_sha3_one_block(input: *const u8, groups: u64, key: *const u32, flags_len: u32, out: *mut u8);
+        pub fn blake3_servil_neon_x2_sha3_one_block(input: *const u8, key: *const u32, flags_len: u32, out: *mut u8);
         pub fn blake3_servil_neon_p11_xof0(start_ctr: u64, groups: u64, key: *const u32, flags: u32, out: *mut u8);
     }
 }
@@ -2147,5 +2167,35 @@ pub(crate) mod tests {
             }
         }
         golden.check(0xea698a41b1c871b7);
+
+        // 3. Compact rolled 2-lane `FEAT_SHA3` one-block kernel (`hash_one_block_x2_sha3_aarch64`)
+        // across all modes, `last_len in 0..=64`, and both guard-page alignments.
+        if has_sha3 {
+            let x2_ob = ffi_neon::blake3_servil_neon_x2_sha3_one_block as *const () as usize;
+            for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil x2_sha3_one_block test")] {
+                let (mk, mf) = mode.key_and_flags();
+                for last_len in [0usize, 1, 16, 31, 32, 48, 63, 64] {
+                    for at_end in [false, true] {
+                        let mut input = Guarded::new(2 * crate::BLOCK_LEN, at_end);
+                        for (i, slot) in input.bytes().chunks_exact_mut(crate::BLOCK_LEN).enumerate() {
+                            slot.fill(0);
+                            for (j, b) in slot[..last_len].iter_mut().enumerate() {
+                                *b = ((i.wrapping_mul(71) ^ j.wrapping_mul(23) ^ last_len) & 0xff) as u8;
+                            }
+                        }
+                        let mut out = Guarded::new(2 * OUT_LEN, at_end);
+                        let out_s = out.bytes().as_chunks_mut::<OUT_LEN>().0;
+                        crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
+                        hash_one_block_x2_sha3_aarch64(input.bytes(), last_len, &mk, mf, out_s);
+                        let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
+                        assert!(ran.contains(&x2_ob), "expected x2_sha3_one_block kernel last_len={last_len}");
+                        for (i, got) in out_s.iter().enumerate() {
+                            let want = *crate::convenience::hash_with(mode, &input.bytes()[i * crate::BLOCK_LEN..][..last_len]).as_bytes();
+                            assert_eq!(*got, want, "x2_sha3_one_block mismatch lane={i} last_len={last_len}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

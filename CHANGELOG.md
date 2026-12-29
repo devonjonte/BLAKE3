@@ -2,6 +2,10 @@
 
 ## Faster
 
+- **AArch64 `FEAT_SHA3` compact rolled 2-lane kernel (`x2_sha3_one_block`) for `ManyMessages` `n = 2`:**
+  - Gains: replaces the `1,088 B`-frame pointer-table `p2` path on 2-message one-block batches with a compact `0.76 KiB` (`194` instructions, `80 B` stack frame, zero GP callee spills) rolled `xar` kernel holding all 16 message words in `v16..v31`, speeding up `ManyMessages|2` by `-41.6%` on Apple M6 (`64/64` pairs, `cycles -28.4%`, `instructions -1.9%`) and `-38.4%` on Apple M4 (`64/64` pairs, `cycles -28.5%`, `instructions -2.0%`), `IdleManyMessages|2` by `-21.2%` (`cycles -10.0%`, `instructions -2.0%`) on M4, and `BriefIdleManyMessages|2` by `-11.6%` (`cycles -3.2%`, `instructions -1.9%`) on M4 (`0` cells slower across full `--cells all` gates on both M6 and M4).
+  - Trade-off: adds `~0.76 KiB` (`194` instructions) of `.text` in `c/blake3_packed_neon_aarch64.S` (leaving `n >= 3` and non-`FEAT_SHA3` CPUs untouched).
+
 - **Delegate `Hasher::update_with` (`throughput::update_multithreaded`) below `min_len` to `Hasher::update`:**
   - Gains: removes the divergent serial path below `MIN_SPLIT_LEN` (`512 KiB`) so `update_multithreaded` shares `Hasher::update`'s AArch64 fresh-hasher code prefetch (`-31.3%` on Apple M6 and `-27.8%` on Apple M4 `IncrementalMessage|4 KiB`), x86-64 `PaddedFirstBlock` fast path (`-13.6%` on Ryzen 7 9700X `IncrementalMessage|64 B`, `-11.2%` instructions on `LentIncrementalMessage|64 B`), and `#782` framed prefix+body bridge.
   - Trade-off: brings `blake3-servil-mt` `LentIncrementalMessage|4 KiB` to parity with `blake3-servil-st`'s existing AArch64 `prefetch_cold` cost (`+1.3%` on Apple M4, `+1.9%` on Apple M6; `0` slower across all 4 full `--cells all` gates).

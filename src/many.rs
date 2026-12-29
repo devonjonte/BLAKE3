@@ -938,6 +938,11 @@ pub(crate) fn hash_run(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut 
         return false;
     }
     #[cfg(target_arch = "aarch64")]
+    if outputs.len() == 2 && crate::neon_hybrid::sha3_detected() {
+        crate::ffi_packed::hash_one_block_x2_sha3_aarch64(messages, BLOCK_LEN, key, flags, outputs);
+        return false;
+    }
+    #[cfg(target_arch = "aarch64")]
     if platform.is_sme2() {
         if outputs.len() > 16 && outputs.len() % 16 >= ONE_BLOCK_PAD_AFTER_GROUPS {
             hash_run_padded(messages, key, flags, outputs, BLOCK_LEN);
@@ -1061,6 +1066,11 @@ fn hash_run_short(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8;
     #[cfg(target_arch = "aarch64")]
     if (3..=15).contains(&outputs.len()) {
         crate::ffi_packed::hash_one_block_x4_aarch64(messages, last_len, key, flags, outputs);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if outputs.len() == 2 && crate::neon_hybrid::sha3_detected() {
+        crate::ffi_packed::hash_one_block_x2_sha3_aarch64(messages, last_len, key, flags, outputs);
         return;
     }
     #[cfg(target_arch = "aarch64")]

@@ -339,6 +339,23 @@ def jobs():
         {**x3_ob, x3_ror: (m_, o_[:2] + [f"#{aarch64.imm(o_[2]) - 1}"])},
         lambda: pp.prove_neon_x3_sha3_one_block(pobj, 1),
     ))
+    # Compact rolled FEAT_SHA3 2-lane kernel (`x2_sha3_one_block`): planted
+    # faults in both an `xar` rotation and the 8-cycle message permutation.
+    x2_end = psyms["blake3_servil_neon_x2_sha3_one_block_end"]
+    x2_ob = real(pobj, psyms["blake3_servil_neon_x2_sha3_one_block"], x2_end, llvm=True)
+    x2_xar = next(a for a, (m, _) in sorted(x2_ob.items()) if m == "xar")
+    m_, o_ = x2_ob[x2_xar]
+    out.append((
+        f"x2_sha3_one_block mutant, an xar rotation one bit off at {x2_xar:#x}",
+        {**x2_ob, x2_xar: (m_, o_[:3] + [f"#{aarch64.imm(o_[3]) + 1}"])},
+        lambda: pp.prove_neon_x2_sha3_one_block(pobj),
+    ))
+    x2_perm = next(a for a, (m, o) in sorted(x2_ob.items()) if m == "mov" and o == ["v16.16b", "v18.16b"])
+    out.append((
+        f"x2_sha3_one_block mutant, 8-cycle message permute dropped at {x2_perm:#x}",
+        {**x2_ob, x2_perm: ("nop", [])},
+        lambda: pp.prove_neon_x2_sha3_one_block(pobj),
+    ))
     return out
 
 
