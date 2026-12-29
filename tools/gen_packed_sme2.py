@@ -140,6 +140,12 @@ def emit_kernel(name, nbytes, tweak=False):
     e("mov w13, #4")
     e("mov w14, #8")
     e("mov w15, #12")
+    support_tail = (nbytes == 64 and not tweak)
+    if support_tail:
+        # Optional single-session overlapping tail count (0..=15) in w2[15:12].
+        # Zero-extends w9 into x9 so upper 32 bits of caller x2 are ignored.
+        e("lsr w9, w2, #12")
+        e("and w9, w9, #0xf")
 
     # Persistent IV in ZA2 rows 0..3.
     for i in range(4):
@@ -192,8 +198,18 @@ def emit_kernel(name, nbytes, tweak=False):
 
     if nbytes > 0:
         e(f"add x0, x0, #{16 * nbytes}")
-        e("cmp x4, #1")
-        e(f"b.eq {last_lbl}")
+        if support_tail:
+            pf_lbl = f"L_{name}_pf"
+            e("cmp x4, #1")
+            e(f"b.ne {pf_lbl}")
+            e(f"cbz x9, {last_lbl}")
+            e("mov x10, #16")
+            e("sub x10, x10, x9")
+            e("sub x0, x0, x10, lsl #6")
+            L.append(f"{pf_lbl}:")
+        else:
+            e("cmp x4, #1")
+            e(f"b.eq {last_lbl}")
 
         row_cursor = 0
         for r in range(7):
@@ -264,6 +280,23 @@ def emit_kernel(name, nbytes, tweak=False):
     L.append(f"L_{name}_next:")
     e("subs x4, x4, #1")
     e(f"b.ne {loop_lbl}")
+    if support_tail:
+        done_lbl = f"L_{name}_done"
+        tail_t16_lbl = f"L_{name}_tail_t16"
+        tail_go_lbl = f"L_{name}_tail_go"
+        e(f"cbz x9, {done_lbl}")
+        e("mov x10, #16")
+        e("sub x10, x10, x9")
+        e(f"tbnz w2, #8, {tail_t16_lbl}")
+        e("sub x3, x3, x10, lsl #5")
+        e(f"b {tail_go_lbl}")
+        L.append(f"{tail_t16_lbl}:")
+        e("sub x3, x3, x10, lsl #4")
+        L.append(f"{tail_go_lbl}:")
+        e("mov x9, #0")
+        e("mov x4, #1")
+        e(f"b {loop_lbl}")
+        L.append(f"{done_lbl}:")
 
     e("mov x0, #16")
     e("smstop za")

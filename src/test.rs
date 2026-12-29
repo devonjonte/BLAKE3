@@ -1386,7 +1386,11 @@ pub(crate) mod guard_pages {
                     assert!(got[count * OUT_LEN..].iter().all(|&byte| byte == 0xee), "a place past the run's values was written: {case}");
                     let left = count % crate::sme2::GROUP;
                     assert_eq!(ran.contains(&parents), count >= crate::sme2::GROUP, "the parent kernel: {case}");
-                    assert_eq!(ran.iter().any(|&entry| entry != parents), left > 0 && (count < crate::sme2::GROUP || left < 13), "a NEON kernel: {case}");
+                    assert_eq!(
+                        ran.iter().any(|&entry| entry != parents),
+                        left > 0 && (count < crate::sme2::GROUP || left < crate::sme2::BLOCK_RUN_OVERLAP_MIN),
+                        "a NEON kernel: {case}"
+                    );
                 }
             }
         }
@@ -2114,7 +2118,7 @@ mod dispatch {
             (64, 16, &["packed64"]),
             (64, 17, &["k1", "p1", "packed64"]),
             (64, 20, &["p4", "packed64"]),
-            (64, 21, &["hash16_messages"]),
+            (64, 21, &["packed64"]),
             (2 * CHUNK_LEN, 6, &["p3"]),
             (2 * CHUNK_LEN, 7, &["hash16_messages", "hash16_parents"]),
             (2 * CHUNK_LEN, 17, &["c1", "hash16_messages", "hash16_parents", "k2"]),

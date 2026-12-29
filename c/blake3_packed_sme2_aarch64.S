@@ -2487,6 +2487,8 @@ L_blake3_servil_sme2_packed64_za_ok:
     mov w13, #4
     mov w14, #8
     mov w15, #12
+    lsr w9, w2, #12
+    and w9, w9, #0xf
     mov w8, #58983
     movk w8, #27145, lsl #16
     dup z16.s, w8
@@ -2564,7 +2566,12 @@ L_blake3_servil_sme2_packed64_loop:
     mov { z28.s - z31.s }, za0v.s[w15, 0:3]
     add x0, x0, #1024
     cmp x4, #1
-    b.eq L_blake3_servil_sme2_packed64_last
+    b.ne L_blake3_servil_sme2_packed64_pf
+    cbz x9, L_blake3_servil_sme2_packed64_last
+    mov x10, #16
+    sub x10, x10, x9
+    sub x0, x0, x10, lsl #6
+L_blake3_servil_sme2_packed64_pf:
     add z0.s, z0.s, z4.s
     add z1.s, z1.s, z5.s
     add z2.s, z2.s, z6.s
@@ -3781,6 +3788,19 @@ L_blake3_servil_sme2_packed64_t16:
 L_blake3_servil_sme2_packed64_next:
     subs x4, x4, #1
     b.ne L_blake3_servil_sme2_packed64_loop
+    cbz x9, L_blake3_servil_sme2_packed64_done
+    mov x10, #16
+    sub x10, x10, x9
+    tbnz w2, #8, L_blake3_servil_sme2_packed64_tail_t16
+    sub x3, x3, x10, lsl #5
+    b L_blake3_servil_sme2_packed64_tail_go
+L_blake3_servil_sme2_packed64_tail_t16:
+    sub x3, x3, x10, lsl #4
+L_blake3_servil_sme2_packed64_tail_go:
+    mov x9, #0
+    mov x4, #1
+    b L_blake3_servil_sme2_packed64_loop
+L_blake3_servil_sme2_packed64_done:
     mov x0, #16
     smstop za
     smstop sm

@@ -36,8 +36,8 @@ def assemble(src_name, march=None):
     return obj
 
 
-def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False, tweak=False, lpg=16):
-    n = lpg * groups
+def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False, tweak=False, lpg=16, tail_rem=0):
+    n = lpg * groups + (tail_rem if groups > 0 else 0)
     out_stride = 16 if trunc16 else 32
     out_words = 4 if trunc16 else 8
     raw = byte_symbols("in_", max(n * nbytes, 1))
@@ -61,7 +61,7 @@ def prove_sme2_kernel(obj, name, nbytes, groups, trunc16=False, tweak=False, lpg
     m = s.m
     m.x[0] = Ptr("input", 0)
     m.x[1] = Ptr("key", 0)
-    m.x[2] = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
+    m.x[2] = ZeroExt(56, flags) | BitVecVal((0x100 if trunc16 else 0) | (tail_rem << 12), 64)
     m.x[3] = Ptr("out", 0)
     m.x[4] = BitVecVal(groups, 64)
     if tweak:
@@ -1020,6 +1020,19 @@ def main():
                             f"PROVED {name:38s} {mode} groups={groups} ({lpg * groups:2d} symbolic lanes, "
                             f"{steps:5d} steps) in {time.monotonic() - tk:.2f}s"
                         )
+        for trunc16 in (False, True):
+            for groups in (1, 2):
+                for tail_rem in (1, 5, 8, 15):
+                    tk = time.monotonic()
+                    steps = prove_sme2_kernel(
+                        sme2_obj, "blake3_servil_sme2_packed64", 64, groups, trunc16=trunc16, tweak=False, lpg=16, tail_rem=tail_rem
+                    )
+                    cases += 1
+                    mode = "t16" if trunc16 else "f32"
+                    print(
+                        f"PROVED blake3_servil_sme2_packed64         {mode} groups={groups} tail={tail_rem:2d} "
+                        f"({16 * groups + tail_rem:2d} symbolic lanes, {steps:5d} steps) in {time.monotonic() - tk:.2f}s"
+                    )
         for widths, prefix, tweak, lpg, end_name in (
             ((16, 32, 64), "blake3_servil_neon_p11_packed", False, 11, None),
             ((16, 32, 64), "blake3_servil_neon_p11_packed_tweak", True, 11, None),
