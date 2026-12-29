@@ -2487,6 +2487,9 @@ L_blake3_servil_sme2_packed64_za_ok:
     mov w13, #4
     mov w14, #8
     mov w15, #12
+    lsr w9, w2, #12
+    and w9, w9, #0xf
+    mov w11, #0
     mov w8, #58983
     movk w8, #27145, lsl #16
     dup z16.s, w8
@@ -2518,6 +2521,7 @@ L_blake3_servil_sme2_packed64_za_ok:
     dup z23.s, w8
     mov za3h.s[w12, 0:3], { z16.s - z19.s }
     mov za3h.s[w13, 0:3], { z20.s - z23.s }
+L_blake3_servil_sme2_packed64_preload:
     ld1w { za0h.s[w12, 0] }, p1/z, [x0]
     add x8, x0, #64
     ld1w { za0h.s[w12, 1] }, p1/z, [x8]
@@ -3723,6 +3727,7 @@ L_blake3_servil_sme2_packed64_ff:
     eor z1.d, z1.d, z9.d
     eor z2.d, z2.d, z10.d
     eor z3.d, z3.d, z11.d
+    cbnz w11, L_blake3_servil_sme2_packed64_tail_store
     tbnz w2, #8, L_blake3_servil_sme2_packed64_t16
     eor z4.d, z4.d, z12.d
     eor z5.d, z5.d, z13.d
@@ -3781,6 +3786,43 @@ L_blake3_servil_sme2_packed64_t16:
 L_blake3_servil_sme2_packed64_next:
     subs x4, x4, #1
     b.ne L_blake3_servil_sme2_packed64_loop
+    cbz x9, L_blake3_servil_sme2_packed64_done
+    mov w11, #16
+    sub w11, w11, w9
+    sub x0, x0, x11, lsl #6
+    mov x9, #0
+    mov x4, #1
+    b L_blake3_servil_sme2_packed64_preload
+L_blake3_servil_sme2_packed64_tail_store:
+    tbnz w2, #8, L_blake3_servil_sme2_packed64_tail_store_t16
+    eor z4.d, z4.d, z12.d
+    eor z5.d, z5.d, z13.d
+    eor z6.d, z6.d, z14.d
+    eor z7.d, z7.d, z15.d
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov za1v.s[w13, 0:3], { z4.s - z7.s }
+    mov x8, #8
+    whilelo p2.s, xzr, x8
+    mov w12, w11
+L_blake3_servil_sme2_packed64_tail_st32:
+    st1w { za1h.s[w12, 0] }, p2, [x3]
+    add x3, x3, #32
+    add w12, w12, #1
+    cmp w12, #16
+    b.lo L_blake3_servil_sme2_packed64_tail_st32
+    b L_blake3_servil_sme2_packed64_done
+L_blake3_servil_sme2_packed64_tail_store_t16:
+    mov za1v.s[w12, 0:3], { z0.s - z3.s }
+    mov x8, #4
+    whilelo p2.s, xzr, x8
+    mov w12, w11
+L_blake3_servil_sme2_packed64_tail_st16:
+    st1w { za1h.s[w12, 0] }, p2, [x3]
+    add x3, x3, #16
+    add w12, w12, #1
+    cmp w12, #16
+    b.lo L_blake3_servil_sme2_packed64_tail_st16
+L_blake3_servil_sme2_packed64_done:
     mov x0, #16
     smstop za
     smstop sm

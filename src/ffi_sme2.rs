@@ -66,12 +66,18 @@ pub const GROUP: usize = 16;
 /// (NEON: 424). 128 also keeps the walk's (`tree::wide`) stack arrays at 8 KiB.
 pub const DEGREE: usize = 128;
 
-/// Fewest one-block inputs left over after the SME2 groups that go to
-/// one more, overlapping, SME2 group rather than the NEON kernels: from 13
-/// (p9 + p4 and up), NEON runs past the SME unit's idle threshold. Below it
-/// the NEON kernels are cheaper than a second streaming session (M4 Max,
-/// probe/neon-cold job 129: 15 left over, overlap -19 to -28% on P-cores;
-/// 1 to 12 left over, +2 to +69% where the SME unit stayed fast).
+/// Fewest one-block inputs left over after whole SME2 groups in `hash_block_run`
+/// that fold into one overlapping tail iteration inside the same `packed64`
+/// streaming session (eliminating the second `smstart`/`smstop`, the 512 B stack
+/// buffer copy, and the `12 KiB` indirect-pointer `hash16_messages` path).
+pub(crate) const BLOCK_RUN_OVERLAP_MIN: usize = 5;
+
+/// Fewest one-block inputs left over after the SME2 groups in `hash_many` (table
+/// of non-contiguous borrows) that go to one more, overlapping, SME2 group rather
+/// than the NEON kernels: from 13 (p9 + p4 and up), NEON runs past the SME unit's
+/// idle threshold. Below it the NEON kernels are cheaper than a second streaming
+/// session (M4 Max, probe/neon-cold job 129: 15 left over, overlap -19 to -28% on
+/// P-cores; 1 to 12 left over, +2 to +69% where the SME unit stayed fast).
 const OVERLAP_MIN: usize = 13;
 
 /// Return the calling thread's streaming vector length in 32-bit lanes without
@@ -254,35 +260,32 @@ pub unsafe fn hash_block_run(run: &[u8], key: &CVWords, flags: u8, out: &mut [u8
     let (blocks, beyond) = run.as_chunks::<BLOCK_LEN>();
     assert!(beyond.is_empty() && blocks.len() <= out.len() / OUT_LEN, "whole blocks, and room for the value of each");
     let full_groups = blocks.len() / GROUP;
+    let rem = blocks.len() % GROUP;
+    let tail_rem = if full_groups > 0 && rem >= BLOCK_RUN_OVERLAP_MIN { rem } else { 0 };
     let mut done = 0;
     if full_groups > 0 {
         #[cfg(test)]
         let declined = PLANTED_SME2_DECLINE.load(core::sync::atomic::Ordering::Relaxed);
         #[cfg(not(test))]
         let declined = false;
-        // Sound: the kernel reads `full_groups * GROUP` contiguous 64-byte blocks
-        // directly from `run`'s first byte (no 128 B stack pointer table), with
-        // counter 0 and `flags as u32` (bit 8 clear -> full 32-byte outputs),
-        // and writes `full_groups * GROUP` digests to `out`; verified by the
-        // assertion above and Z3-proved in `prove_packed_aarch64.py`.
+        let packed_flags = flags as u32 | ((tail_rem as u32) << 12);
         let lanes = if declined {
             0
         } else {
-            unsafe { ffi::blake3_servil_sme2_packed64(run.as_ptr(), key.as_ptr(), flags as u32, out.as_mut_ptr(), full_groups as u64) }
+            // Sound: the kernel reads `full_groups * GROUP + tail_rem` contiguous
+            // 64-byte blocks directly from `run`'s first byte (no pointer table),
+            // with counter 0, `flags` in bits 0..8, bit 8 clear (32-byte outputs),
+            // and `tail_rem` (`0..=15`) in bits 12..16 for a single-session
+            // overlapping tail, and writes `full_groups * GROUP + tail_rem` digests
+            // to `out`; verified by the assertion above and Z3-proved in
+            // `prove_packed_aarch64.py`.
+            unsafe { ffi::blake3_servil_sme2_packed64(run.as_ptr(), key.as_ptr(), packed_flags, out.as_mut_ptr(), full_groups as u64) }
         };
         if accept(ffi::blake3_servil_sme2_packed64 as *const (), lanes) {
-            done = full_groups * GROUP;
+            done = full_groups * GROUP + tail_rem;
         }
     }
     let left = blocks.len() - done;
-    // The overlapping last group, for the reason `hash_many` gives.
-    if done > 0 && left >= OVERLAP_MIN {
-        let mut last = [0u8; GROUP * OUT_LEN];
-        // Sound: the caller's CPU, as this function requires.
-        let _ = unsafe { hash_block_run(&run[(blocks.len() - GROUP) * BLOCK_LEN..], key, flags, &mut last) };
-        out[done * OUT_LEN..blocks.len() * OUT_LEN].copy_from_slice(&last[(GROUP - left) * OUT_LEN..]);
-        return true;
-    }
     if left > 0 {
         for (chunk_idx, group) in blocks[done..].chunks(GROUP).enumerate() {
             let table: crate::stack_vec::StackVec<&[u8; BLOCK_LEN], GROUP> = group.iter().collect();

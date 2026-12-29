@@ -1300,7 +1300,11 @@ pub(crate) mod guard_pages {
                     assert!(got[count * OUT_LEN..].iter().all(|&byte| byte == 0xee), "a place past the run's values was written: {case}");
                     let left = count % crate::sme2::GROUP;
                     assert_eq!(ran.contains(&parents), count >= crate::sme2::GROUP, "the parent kernel: {case}");
-                    assert_eq!(ran.iter().any(|&entry| entry != parents), left > 0 && (count < crate::sme2::GROUP || left < 13), "a NEON kernel: {case}");
+                    assert_eq!(
+                        ran.iter().any(|&entry| entry != parents),
+                        left > 0 && (count < crate::sme2::GROUP || left < crate::sme2::BLOCK_RUN_OVERLAP_MIN),
+                        "a NEON kernel: {case}"
+                    );
                 }
             }
         }
@@ -1950,8 +1954,8 @@ mod dispatch {
 
     /// Batches, by message length and count: one-block messages on `x2_sha3_one_block` at
     /// two, compact NEON `x4` for `3..=15`, SME2's direct-load `packed64` at
-    /// sixteen (`ONE_BLOCK_PAD_MIN = 16`), and SME2's padded message kernel
-    /// past whole groups from `ONE_BLOCK_PAD_AFTER_GROUPS` (5); two-chunk
+    /// sixteen (`ONE_BLOCK_PAD_MIN = 16`) and with a single-session overlapping
+    /// tail past whole groups from `BLOCK_RUN_OVERLAP_MIN` (5); two-chunk
     /// messages on the plans up to six and SME2 from seven (`sme2_chunked_min`);
     /// 256-byte messages on the parent kernels up to nine and SME2 from ten
     /// (`SME2_TAIL_MIN`).
@@ -1987,7 +1991,7 @@ mod dispatch {
             (64, 16, &["packed64"]),
             (64, 17, &["k1", "p1", "packed64"]),
             (64, 20, &["p4", "packed64"]),
-            (64, 21, &["hash16_messages"]),
+            (64, 21, &["packed64"]),
             (2 * CHUNK_LEN, 6, &["p3"]),
             (2 * CHUNK_LEN, 7, &["hash16_messages", "hash16_parents"]),
             (2 * CHUNK_LEN, 17, &["c1", "hash16_messages", "hash16_parents", "k2"]),

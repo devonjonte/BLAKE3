@@ -140,6 +140,16 @@ def emit_kernel(name, nbytes, tweak=False):
     e("mov w13, #4")
     e("mov w14, #8")
     e("mov w15, #12")
+    support_tail = (nbytes == 64 and not tweak)
+    if support_tail:
+        # Optional single-session overlapping tail count (0..=15) in w2[15:12].
+        # Zero-extends w9 into x9 so upper 32 bits of caller x2 are ignored.
+        # w11 stays 0 for full groups and holds overlap = 16 - tail_rem (1..=15)
+        # on the final tail iteration so only the new tail lanes are stored
+        # (never overwriting group G-1's outputs inside the same SME session).
+        e("lsr w9, w2, #12")
+        e("and w9, w9, #0xf")
+        e("mov w11, #0")
 
     # Persistent IV in ZA2 rows 0..3.
     for i in range(4):
@@ -155,6 +165,9 @@ def emit_kernel(name, nbytes, tweak=False):
     e("mov za3h.s[w12, 0:3], { z16.s - z19.s }")
     e("mov za3h.s[w13, 0:3], { z20.s - z23.s }")
 
+    preload_lbl = f"L_{name}_preload"
+    if support_tail:
+        L.append(f"{preload_lbl}:")
     if nbytes > 0:
         for r_idx in range(16):
             L.extend(emit_load_row(r_idx, nbytes))
@@ -215,6 +228,8 @@ def emit_kernel(name, nbytes, tweak=False):
     L.append(f"{ff_lbl}:")
     for i in range(4):
         e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+    if support_tail:
+        e(f"cbnz w11, L_{name}_tail_store")
     e(f"tbnz w2, #8, L_{name}_t16")
     for i in range(4, 8):
         e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
@@ -264,6 +279,48 @@ def emit_kernel(name, nbytes, tweak=False):
     L.append(f"L_{name}_next:")
     e("subs x4, x4, #1")
     e(f"b.ne {loop_lbl}")
+    if support_tail:
+        done_lbl = f"L_{name}_done"
+        e(f"cbz x9, {done_lbl}")
+        e("mov w11, #16")
+        e("sub w11, w11, w9")
+        e("sub x0, x0, x11, lsl #6")
+        e("mov x9, #0")
+        e("mov x4, #1")
+        e(f"b {preload_lbl}")
+
+        # Non-overlapping store for the final tail group: write only lanes
+        # w11..16 (32 B or 16 B each) directly at x3 without touching any
+        # output cache lines written by the preceding full group.
+        L.append(f"L_{name}_tail_store:")
+        e(f"tbnz w2, #8, L_{name}_tail_store_t16")
+        for i in range(4, 8):
+            e(f"eor z{i}.d, z{i}.d, z{8 + i}.d")
+        e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+        e("mov za1v.s[w13, 0:3], { z4.s - z7.s }")
+        e("mov x8, #8")
+        e("whilelo p2.s, xzr, x8")
+        e("mov w12, w11")
+        L.append(f"L_{name}_tail_st32:")
+        e("st1w { za1h.s[w12, 0] }, p2, [x3]")
+        e("add x3, x3, #32")
+        e("add w12, w12, #1")
+        e("cmp w12, #16")
+        e(f"b.lo L_{name}_tail_st32")
+        e(f"b {done_lbl}")
+
+        L.append(f"L_{name}_tail_store_t16:")
+        e("mov za1v.s[w12, 0:3], { z0.s - z3.s }")
+        e("mov x8, #4")
+        e("whilelo p2.s, xzr, x8")
+        e("mov w12, w11")
+        L.append(f"L_{name}_tail_st16:")
+        e("st1w { za1h.s[w12, 0] }, p2, [x3]")
+        e("add x3, x3, #16")
+        e("add w12, w12, #1")
+        e("cmp w12, #16")
+        e(f"b.lo L_{name}_tail_st16")
+        L.append(f"{done_lbl}:")
 
     e("mov x0, #16")
     e("smstop za")

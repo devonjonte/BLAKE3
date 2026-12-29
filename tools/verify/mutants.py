@@ -356,6 +356,28 @@ def jobs():
         {**x2_ob, x2_perm: ("nop", [])},
         lambda: pp.prove_neon_x2_sha3_one_block(pobj),
     ))
+    # Single-session overlapping tail in `blake3_servil_sme2_packed64`: planted
+    # faults in the input and output step-back shifts for `tail_rem > 0`.
+    prev_objdump = aarch64.OBJDUMP
+    try:
+        sme2_pobj = pp.assemble("blake3_packed_sme2_aarch64.S", march="armv9-a+sme2")
+    finally:
+        aarch64.OBJDUMP = prev_objdump
+    sme2_psyms = aarch64.symbols(sme2_pobj)
+    p64_code = real(sme2_pobj, sme2_psyms["blake3_servil_sme2_packed64"], sme2_psyms["blake3_servil_sme2_packed64_end"], llvm=True)
+    p64_in_back = next(a for a, (m, o) in sorted(p64_code.items()) if m == "sub" and o[:2] == ["x0", "x0"])
+    m_, o_ = p64_code[p64_in_back]
+    out.append((
+        f"sme2_packed64 tail mutant, input step-back shift off at {p64_in_back:#x}",
+        {**p64_code, p64_in_back: (m_, o_[:3] + ["lsl #5"])},
+        lambda: pp.prove_sme2_kernel(sme2_pobj, "blake3_servil_sme2_packed64", 64, 1, trunc16=False, tweak=False, lpg=16, tail_rem=8),
+    ))
+    p64_out_step = next(a for a, (m, o) in sorted(p64_code.items()) if m == "add" and o[:2] == ["x3", "x3"] and aarch64.imm(o[2]) == 32)
+    out.append((
+        f"sme2_packed64 tail mutant, output store stride off at {p64_out_step:#x}",
+        {**p64_code, p64_out_step: ("add", ["x3", "x3", "#16"])},
+        lambda: pp.prove_sme2_kernel(sme2_pobj, "blake3_servil_sme2_packed64", 64, 1, trunc16=False, tweak=False, lpg=16, tail_rem=8),
+    ))
     return out
 
 

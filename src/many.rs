@@ -944,13 +944,11 @@ pub(crate) fn hash_run(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut 
     }
     #[cfg(target_arch = "aarch64")]
     if platform.is_sme2() {
-        if outputs.len() > 16 && outputs.len() % 16 >= ONE_BLOCK_PAD_AFTER_GROUPS {
-            hash_run_padded(messages, key, flags, outputs, BLOCK_LEN);
-            return false;
-        }
         // The messages are one block each and lie one after another: a run of
-        // blocks. SME2's parent kernel reads a group of sixteen through one
-        // pointer, so they go to it as that run, not as a table of sixteen borrows.
+        // blocks. SME2's direct-load `packed64` reads whole groups of sixteen
+        // and any overlapping tail (`rem >= BLOCK_RUN_OVERLAP_MIN`) in one
+        // streaming session through one pointer, avoiding `hash16_messages`'s
+        // pointer table and 12 KiB code footprint.
         let run = messages.as_chunks::<BLOCK_LEN>().0[..outputs.len()].as_flattened();
         // Sound: the caller found SME2 (`platform.is_sme2()`).
         return unsafe { crate::sme2::hash_block_run(run, key, flags | CHUNK_START | CHUNK_END | ROOT, outputs.as_flattened_mut()) };
@@ -1117,8 +1115,6 @@ fn hash_run_short(messages: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8;
 /// non-SME2 NEON CPUs at the cost of `+15.9%` M6 / `+6.6%` M4 on 5 ms
 /// deep-idle `IdleManyMessages|12` (tying official on M6).
 pub(crate) const ONE_BLOCK_PAD_MIN: usize = 16;
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-pub(crate) const ONE_BLOCK_PAD_AFTER_GROUPS: usize = 5;
 
 /// Fill `slots` with pointers to the first `count` slots of `stride` bytes in
 /// `messages`, then pad spare lanes repeating the last up to `lanes`; return
