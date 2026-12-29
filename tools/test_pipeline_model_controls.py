@@ -87,7 +87,7 @@ def emit_expected_failure():
         "a room piece is published done before it is hashed": (
             "shuttle_pipeline: messages_through_rooms_complete_with_their_own_digests\n"
             "thread 'test' panicked at threads/src/pipeline.rs:1:1:\n"
-            "a chaining value that was never set\n"
+            "internal error: entered unreachable code: completed piece has a value\n"
         ),
         "a room piece gives its room back before it has read it": (
             "shuttle_pipeline: messages_through_rooms_complete_with_their_own_digests\n"
