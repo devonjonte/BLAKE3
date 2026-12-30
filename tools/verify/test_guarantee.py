@@ -18,12 +18,22 @@ import run as api_run
 SERVICE = 'actual_api.RootCalls'
 
 
-def export(folder, theorems, given=None, plain=()):
+DEFAULT_LEAN_BUNDLE_CTORS = {
+    'Guarantee.CallerObligation.mk': ['OneBlock.Ready'],
+    'Guarantee.StdAxioms.mk': ['HashAll.Flag'],
+    'Guarantee.MachineChecked.mk': ['OneBlock.C1', 'Top.C1u', 'ChunkKernel.Calls', 'OneBlock.Short'],
+    'Guarantee.OpenAssumptions.mk': ['HashAll.Pairs', guarantee.KERNELS, 'Tweak.Groups', 'Serial.Prefetch'],
+}
+
+
+def export(folder, theorems, given=None, plain=(), ctors=None):
     """theorems: {name: (constants in the conclusion, constants only in the proof)}.
     given: {name: constants in one hypothesis}. Every hypothesis constant is declared as a
-    definition over the service class, except those in `plain`, which name nothing."""
+    definition over the service class, except those in `plain`, which name nothing.
+    ctors: {ctor_name: constants in leading binders}; defaults to `DEFAULT_LEAN_BUNDLE_CTORS`."""
     rows, names, exprs = [{'meta': {}}], {'': 0}, []
     given = given or {}
+    ctors = DEFAULT_LEAN_BUNDLE_CTORS if ctors is None else ctors
 
     def name(text):
         pre = 0
@@ -48,8 +58,19 @@ def export(folder, theorems, given=None, plain=()):
             top = len(exprs) - 1
         return top
 
-    rows.append({'inductive': {'types': [{'name': name(SERVICE), 'type': term(['Type'])}], 'ctors': [], 'recs': []}})
-    for c in sorted({c for cs in given.values() for c in cs} - {SERVICE}):
+    ctor_entries = []
+    for ctor_name, fields in ctors.items():
+        ty = term(['Prop'])
+        for c in reversed(fields):
+            exprs.append({'ie': len(exprs), 'forallE': {'type': term([c]), 'body': ty}})
+            exprs[-1]['ie'] = len(exprs) - 1
+            rows.append(exprs[-1])
+            ty = len(exprs) - 1
+        ctor_entries.append({'name': name(ctor_name), 'type': ty})
+
+    rows.append({'inductive': {'types': [{'name': name(SERVICE), 'type': term(['Type'])}], 'ctors': ctor_entries, 'recs': []}})
+    all_consts = {c for cs in given.values() for c in cs} | {c for cs in ctors.values() for c in cs}
+    for c in sorted(all_consts - {SERVICE}):
         rows.append({'def': {'name': name(c), 'type': term(['Prop']), 'value': term(['True'] if c in plain else [SERVICE])}})
     for theorem, (stated, proved) in theorems.items():
         statement = term(stated)
@@ -155,7 +176,7 @@ class GuaranteeTests(unittest.TestCase):
     def test_hypotheses_are_held_to_the_declared_premises_by_family(self):
         with tempfile.TemporaryDirectory() as td:
             path = export(td, {'T.a': ([HASH, SPEC], ['Nat'])}, {'T.a': ['Serial.Lower', 'HashAll.Inputs', 'Serial.Prefetch']},
-                          plain=('Serial.Prefetch',))
+                          plain=('Serial.Prefetch',), ctors={})
             found = guarantee.Export(path)
             # x86-64: `Serial.Lower` abbreviates `HashAll.Inputs`, and its `Prefetch` is `True`.
             self.assertEqual(guarantee.unexplained(found, 'x86', 'T.a', ['Serial.Lower']), ([], []))
@@ -235,12 +256,12 @@ class GuaranteeTests(unittest.TestCase):
                     guarantee.report(td, 'aarch64', 'check.py', set())
                 # A result cannot take a hypothesis about a service that its driver does not declare,
                 # in either profile, and cannot declare one that its statement does not name.
-                more = {**hyps, 'OneBlock.plain': ['OneBlock.Ready', 'OneBlock.C1', 'HashAll.Pairs']}
+                more = {**hyps, 'OneBlock.plain': ['OneBlock.Ready', 'OneBlock.C1', 'HashAll.Inputs']}
                 export(Path(td) / 'aarch64' / 'release', terms, more)
-                with self.assertRaisesRegex(AssertionError, r"OneBlock.plain takes a hypothesis its driver does not declare: \['HashAll.Pairs'\]"):
+                with self.assertRaisesRegex(AssertionError, r"OneBlock.plain takes a hypothesis its driver does not declare: \['HashAll.Inputs'\]"):
                     guarantee.report(td, 'aarch64', 'check.py', {'arm-chunk'})
                 # The same hypothesis is no premise when its definition does not reach a service.
-                export(Path(td) / 'aarch64' / 'release', terms, more, plain=('HashAll.Pairs',))
+                export(Path(td) / 'aarch64' / 'release', terms, more, plain=('HashAll.Inputs',))
                 guarantee.report(td, 'aarch64', 'check.py', {'arm-chunk'})
                 export(Path(td) / 'aarch64' / 'release', terms, {**hyps, 'Hot.hash': ['Hot.C1out']})
                 with self.assertRaisesRegex(AssertionError, r"Hot.hash declares a premise its statement does not name: \['Ready'\]"):
@@ -263,6 +284,42 @@ class GuaranteeTests(unittest.TestCase):
         checked, assumed = guarantee.classify(['Serial.Lower'], 'x86', {'x86-chunk'}, caller)
         self.assertEqual((set(checked), set(assumed), set(caller)),
                          ({'C1_x86 kernels'}, {'wide_avx512 returns', 'Backend.OpenRows'}, {'Ready'}))
+
+    def test_lean_guarantee_bundles_are_checked_and_classified_honestly(self):
+        # Lean-kernel-checked `Guarantee.*` theorems partition assumptions cleanly.
+        self.assertEqual(check.CLAIMS['Guarantee.zero_assumption_invariants'], [])
+        self.assertEqual(check.CLAIMS['Guarantee.assumptions_consistent'], [])
+        caller, library = {}, {}
+        checked, assumed = guarantee.classify(check.CLAIMS['Guarantee.machine_checked_api'], 'aarch64', {'arm-chunk'}, caller, library)
+        self.assertEqual(set(checked), {'C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true', 'OneBlock.Short'})
+        self.assertEqual((assumed, caller, library), ({}, {}, {}))
+        caller, library = {}, {}
+        checked, assumed = guarantee.classify(check.CLAIMS['Guarantee.machine_checked_api_after_init'], 'aarch64', {'arm-chunk'}, caller, library)
+        self.assertEqual(set(checked), {'C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true', 'OneBlock.Short'})
+        self.assertEqual((assumed, set(caller), library), ({}, {'Ready'}, {}))
+        caller, library = {}, {}
+        checked, assumed = guarantee.classify(check.CLAIMS['Guarantee.full_launch'], 'aarch64', {'arm-chunk'}, caller, library)
+        self.assertEqual(set(checked), {'C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true', 'OneBlock.Short'})
+        self.assertEqual(set(assumed), {'HashAll.Pairs', 'Walk.Batches', 'Tweak.Groups', 'Serial.Prefetch'})
+        self.assertEqual((caller, set(library)), ({}, {'HashAll.Flag'}))
+        # `verify_lean_bundles` holds each `Guarantee.*.mk` Lean constructor to exact 1-to-1 field equality.
+        with tempfile.TemporaryDirectory() as td:
+            ok_path = export(Path(td) / 'ok', {'T.a': ([HASH, SPEC], ['Nat'])})
+            guarantee.verify_lean_bundles(guarantee.Export(ok_path), 'aarch64')
+            smuggled = {**DEFAULT_LEAN_BUNDLE_CTORS,
+                        'Guarantee.MachineChecked.mk': [*DEFAULT_LEAN_BUNDLE_CTORS['Guarantee.MachineChecked.mk'], 'HashAll.Pairs']}
+            smuggled_path = export(Path(td) / 'smuggled', {'T.a': ([HASH, SPEC], ['Nat'])}, ctors=smuggled)
+            with self.assertRaisesRegex(AssertionError, r"Guarantee\.MachineChecked\.mk smuggles undeclared premise field\(s\): \['HashAll\.Pairs'\]"):
+                guarantee.verify_lean_bundles(guarantee.Export(smuggled_path), 'aarch64')
+            missing_field = {**DEFAULT_LEAN_BUNDLE_CTORS,
+                             'Guarantee.OpenAssumptions.mk': ['HashAll.Pairs', guarantee.KERNELS, 'Serial.Prefetch']}
+            missing_field_path = export(Path(td) / 'missing_field', {'T.a': ([HASH, SPEC], ['Nat'])}, ctors=missing_field)
+            with self.assertRaisesRegex(AssertionError, r"Guarantee\.OpenAssumptions\.mk lacks declared premise field\(s\): \['Tweak\.Groups'\]"):
+                guarantee.verify_lean_bundles(guarantee.Export(missing_field_path), 'aarch64')
+            missing_ctor = {k: v for k, v in DEFAULT_LEAN_BUNDLE_CTORS.items() if k != 'Guarantee.StdAxioms.mk'}
+            missing_ctor_path = export(Path(td) / 'missing_ctor', {'T.a': ([HASH, SPEC], ['Nat'])}, ctors=missing_ctor)
+            with self.assertRaisesRegex(AssertionError, r"Guarantee\.StdAxioms\.mk missing"):
+                guarantee.verify_lean_bundles(guarantee.Export(missing_ctor_path), 'aarch64')
 
     def test_the_driver_reports_only_the_machine_code_checks_it_ran(self):
         with tempfile.TemporaryDirectory() as td, ExitStack() as stack:

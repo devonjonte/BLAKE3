@@ -306,6 +306,39 @@ a theorem applies; read the theorem it names. A premise it does not know is
 an error. It covers the three entry suites, not yet the incremental hasher,
 output reader or stream suites, and nothing about translation, ABI or memory.
 
+### Lean-kernel-checked assumption ledger ([Guarantee.lean](Guarantee.lean))
+
+On AArch64, [Guarantee.lean](Guarantee.lean) moves the assumption partition and
+end-to-end public-API contract directly into Lean's kernel (`leanchecker` and
+`leanchecker-paranoid`, restricted to `[propext, Classical.choice, Quot.sound]`):
+
+- Four explicit `Prop` structures partition every assumption needed across the
+  suite: `Guarantee.CallerObligation` (`Ready`), `Guarantee.StdAxioms`
+  (`HashAll.Flag`), `Guarantee.MachineChecked` (the 5 premises discharged
+  against compiled release machine code under `--arm-chunk`: `C1`, `C1u`,
+  `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, and `OneBlock.Short`),
+  and `Guarantee.OpenAssumptions` (the 4 remaining open kernel/dispatch
+  premises: `HashAll.Pairs`, `Walk.Batches`, `Tweak.Groups`, and
+  `Serial.Prefetch`).
+- `Guarantee.assumptions_consistent` proves inside Lean that all four structures
+  hold simultaneously on a concrete model (non-vacuity).
+- `Guarantee.zero_assumption_invariants` proves pre-init fail-stop, `left_len`,
+  overlong one-block panics, and bad tweak width rejection with **zero**
+  assumptions.
+- `Guarantee.machine_checked_api` (and `Guarantee.machine_checked_api_after_init`)
+  bundle cold `initialize()` -> 0..=1,024 B hashing, 0..=1,024 B
+  `TreeHasher::hash`, and `Compressor::compress_at` / `compress_at_16` across
+  all 64-bit counters using **only** `Guarantee.MachineChecked` (zero
+  `OpenAssumptions`, zero `StdAxioms`).
+- `Guarantee.full_public_api` and `Guarantee.full_launch` state the full
+  arbitrary-length public-API contract explicitly parameterized by those four
+  records.
+- `guarantee.py` (`verify_lean_bundles`) additionally inspects each
+  `Guarantee.*.mk` constructor in both `dev` and `release` `proof.ndjson`
+  exports to enforce exact 1-to-1 field equality between Lean and the report,
+  so neither an undeclared field in Lean nor a stale entry in Python can slip
+  across the seam.
+
 ## From initialization to a short hash on x86-64
 
 x86-64 runs the same `initialize()`, barrier, publication and
@@ -875,7 +908,7 @@ export AEB=/absolute/path/to/aeneas-release/backends/lean
 export LEANBIN=/absolute/path/to/lean-4.36.0/bin
 export PATH="$AEB/../..:$LEANBIN:$PATH"
 mkdir -p "$HOME/tmp"
-# AArch64 (133 statements, 68 fault controls):
+# AArch64 (141 statements, 68 fault controls):
 python3 -I -B tools/verify/api/check.py "$HOME/tmp/check-aarch64"
 python3 -I -B tools/verify/api/controls.py "$HOME/tmp/controls-aarch64"
 # x86-64 Linux & Intel macOS, controls on the Linux extraction (108 statements each, 40 fault controls):

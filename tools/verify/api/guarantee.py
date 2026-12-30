@@ -81,6 +81,14 @@ PREMISES = {
     # Only a raw context string (`Mode::DeriveKey`) needs the first phase, an ordinary hash of the string.
     'DomainOf': (BUNDLE, ('Serial.Lower',)),
     'context_key': (BUNDLE, ('Serial.Lower',)),
+    # Lean-kernel-checked assumption records defined in `Guarantee.lean` (checked directly by
+    # `leanchecker` + `leanchecker-paranoid` with zero extra axioms).
+    'Guarantee.CallerObligation': (BUNDLE, ('Ready',)),
+    'Guarantee.StdAxioms': (BUNDLE, ('HashAll.Flag',)),
+    'Guarantee.MachineChecked': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true', 'OneBlock.Short')),
+    'Guarantee.MachineChecked after startup': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true', 'OneBlock.Short')),
+    'Guarantee.OpenAssumptions': (BUNDLE, ('HashAll.Pairs', 'Walk.Batches', 'Tweak.Groups', 'Serial.Prefetch')),
+    'Guarantee.OpenAssumptions after startup': (BUNDLE, ('HashAll.Pairs', 'Walk.Batches', 'Tweak.Groups', 'Serial.Prefetch')),
 }
 FAMILY = {'check.py': 'aarch64'}
 # A bundle that stands for a checked theorem: label -> (theorem, the definition its statement must name).
@@ -110,13 +118,22 @@ NAMED = {
     'Walk.Batches': (KERNELS,), 'Serial.Prefetch': ('Serial.Prefetch',), 'Tweak.Groups': ('Tweak.Groups',),
     'OneBlock.Short': ('OneBlock.Short',),
     'DomainOf': ('OneBlock.DomainOf',), 'context_key': ('actual_api.throughput.context_key',),
+    'Guarantee.CallerObligation': ('Guarantee.CallerObligation',),
+    'Guarantee.StdAxioms': ('Guarantee.StdAxioms',),
+    'Guarantee.MachineChecked': ('Guarantee.MachineChecked',),
+    'Guarantee.MachineChecked after startup': ('Guarantee.MachineChecked', 'Launch.after'),
+    'Guarantee.OpenAssumptions': ('Guarantee.OpenAssumptions',),
+    'Guarantee.OpenAssumptions after startup': ('Guarantee.OpenAssumptions', 'Launch.after'),
 }
 # x86/Route.lean: `Prefetch _ := True`. The shared entry theorems take it and x86-64 declares nothing for it.
 VACUOUS = {'x86': ('Serial.Prefetch',)}
 # Premises that exist in one family only. Reaching one from the other family is a wrong expansion.
 ONLY = {**dict.fromkeys(('ChunkKernel.Calls false', 'ChunkKernel.Calls true', 'C1', 'C1u', 'C1out', 'HashAll.Pairs',
                          'pair result', 'HashAll.Available', 'HashAll.Flag', 'Walk.Batches', 'Serial.Prefetch', 'Tweak.Groups',
-                         'OneBlock.Short', 'Dispatch.Laws'), 'aarch64'),
+                         'OneBlock.Short', 'Dispatch.Laws',
+                         'Guarantee.CallerObligation', 'Guarantee.StdAxioms',
+                         'Guarantee.MachineChecked', 'Guarantee.MachineChecked after startup',
+                         'Guarantee.OpenAssumptions', 'Guarantee.OpenAssumptions after startup'), 'aarch64'),
         **dict.fromkeys(('X86Chunk.Kernel', 'X86Chunk.Laws', 'X86Chunk.Padding', 'detected platform', 'C1_x86',
                          'C1_x86 kernels', 'wide_avx512 returns',
                          'Backend.OpenRows', 'Rows.Blocks', 'Wide'), 'x86')}
@@ -186,7 +203,11 @@ class Export:
 
     def hypotheses(self, claim):
         """The constants in the domains of the statement's leading binders: what the theorem is given."""
-        i, out = self.theorems[claim], set()
+        return self.binders(self.theorems[claim])
+
+    def binders(self, start):
+        """The constants in the domains of leading `forallE` binders starting at `start`."""
+        i, out = start, set()
         while self.binder[i]:
             out |= self.constants(self.edges[3*i])
             i = self.edges[3*i+1]
@@ -282,6 +303,41 @@ def classify(premises, family, ran, caller=None, library=None):
     return checked, assumed
 
 
+LEAN_BUNDLES = (
+    'Guarantee.CallerObligation',
+    'Guarantee.StdAxioms',
+    'Guarantee.MachineChecked',
+    'Guarantee.OpenAssumptions',
+)
+
+
+def verify_lean_bundles(export, family):
+    """Hold each Lean-kernel-checked `Guarantee.*` structure constructor (`*.mk`) to
+    the exact premise set declared in `PREMISES`, so neither a smuggled extra field
+    in Lean nor a stale entry in Python can slip across the seam."""
+    services = [s for s in SERVICES if s in export.types]
+    assert services, f'{export.path} has no service class'
+    neutral = set(services)
+    for name in VACUOUS.get(family, ()):
+        if name in export.values:
+            neutral.add(name)
+    reaching = export.reaching(services)
+    for label in LEAN_BUNDLES:
+        if ONLY.get(label, family) != family:
+            continue
+        ctor = f'{label}.mk'
+        assert ctor in export.types, f'{ctor} missing from {export.path}'
+        actual = (export.binders(export.types[ctor]) & reaching) - neutral
+        declared = set()
+        for member in PREMISES[label][1]:
+            entry = NAMED[member]
+            declared |= set(entry[family] if isinstance(entry, dict) else entry)
+        extra = sorted(actual - declared)
+        missing = sorted(declared - actual)
+        assert not extra, f'{ctor} smuggles undeclared premise field(s): {extra}'
+        assert not missing, f'{ctor} lacks declared premise field(s): {missing}'
+
+
 def report(out_dir, suite, script, ran):
     """Lines for one entry suite, the number of results with something still assumed,
     and the number of the others that rest on the caller's obligation."""
@@ -296,6 +352,8 @@ def report(out_dir, suite, script, ran):
             members = PREMISES[label][1]
             assert claims.get(theorem) == list(members), f'{theorem} must derive {label} from exactly {members}'
             assert all(conclusion in names[theorem] for names in found), f'{theorem} does not state {conclusion}'
+    for export in exports:
+        verify_lean_bundles(export, family)
     # What the report prints is declared by the driver. Hold each printed theorem, and each deriving one, to it.
     for claim in [row[0] for row in per[0]] + [theorem for label, (theorem, _) in DERIVED.items()
                                                  if ONLY.get(label, family) == family]:

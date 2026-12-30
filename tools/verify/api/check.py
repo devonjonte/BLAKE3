@@ -39,7 +39,7 @@ MODULES = ('Api/TypesExternal Api/Types Api/Block Api/Scratch Api/FunsExternal A
            'Checked Dispatch Split Walk/Cut Walk/Chunks Walk/Codec Walk/Contract Walk/Steps Walk/Wide Walk/Children '
            'Walk/Hash Walk/Model Window Bytes Chaining Key Initial Publication Kernel Encode Packed Public BlockClaims '
            'Root/Place Root/Last Root/Parent Root/Join Hot ChunkInput ChunkProgram ChunkSteps ChunkKernel '
-           'Backend HashRoute HashAll Tweak Route Entry Short Initialize Started Claims').split()
+           'Backend HashRoute HashAll Tweak Route Entry Short Initialize Started Guarantee Claims').split()
 # External correctness hypotheses, not ordinary domain conditions on inputs.
 CLAIMS = {'Split.left_len': [], 'Split.walk': [], 'Split.refused': []}
 NATIVE = ('not run here: --arm-chunk checks both scalar kernels of the release archive (separate and in place), '
@@ -89,6 +89,16 @@ CLAIMS['Launch.short'] = [ORDINARY]
 # The `ready` field of the bundle is supplied by the observed startup.
 CLAIMS['Launch.long'] = ['Serial.Lower after startup', 'Serial.Prefetch']
 CLAIMS.update(block.entry_claims(arm=True))
+CLAIMS.update({
+    'Guarantee.toLower': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked', 'Guarantee.OpenAssumptions'],
+    'Guarantee.toInputs': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked', 'Guarantee.OpenAssumptions'],
+    'Guarantee.assumptions_consistent': [],
+    'Guarantee.zero_assumption_invariants': [],
+    'Guarantee.machine_checked_api': ['Guarantee.MachineChecked'],
+    'Guarantee.machine_checked_api_after_init': ['Guarantee.CallerObligation', 'Guarantee.MachineChecked'],
+    'Guarantee.full_public_api': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked', 'Guarantee.OpenAssumptions'],
+    'Guarantee.full_launch': ['Guarantee.StdAxioms', 'Guarantee.MachineChecked after startup', 'Guarantee.OpenAssumptions after startup'],
+})
 REQUIRED = ['Blake3.'+n for n in ('BLAKE3_COMPRESS', 'blake3', 'keyed_hash', 'hash', 'derive_key', 'leftCount', 'tree.go')]
 REQUIRED += block.ENTRY_DEFS + ['Launch.invoke', 'Launch.expected', 'Launch.cold', 'Launch.warm',
                                 'actual_api.initialize', 'actual_api.platform.Platform.detect']

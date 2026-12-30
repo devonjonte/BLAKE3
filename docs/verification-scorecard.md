@@ -32,7 +32,7 @@ and assumption ledger.
 
 | Suite | Driver | Entry Roots | Proved Claims | Planted Controls |
 | --- | --- | ---: | ---: | ---: |
-| `aarch64` | `tools/verify/api/check.py` | 22 | 133 | 68 |
+| `aarch64` | `tools/verify/api/check.py` | 22 | 141 | 68 |
 | `hasher` | `tools/verify/api/hasher_check.py` | 9 | 16 | 6 |
 | `extra` | `tools/verify/api/extra_check.py` | 21 | 26 | 10 |
 | `threads` | `tools/verify/api/threads_check.py` | 24 | 26 | 12 |
@@ -46,7 +46,7 @@ and assumption ledger.
 | `core_complete` | `tools/verify/api/core_complete_check.py` | 31 | 72 | 38 |
 | `stdio` | `tools/verify/api/stdio_check.py` | 12 | 41 | 23 |
 | `x86_scalar` | `tools/verify/api/x86_scalar_check.py` | 2 | 2 | 6 |
-| **Total (14 suites)** | `tools/verify/api/run.py --suite all` | — | **470** | **288** |
+| **Total (14 suites)** | `tools/verify/api/run.py --suite all` | — | **478** | **288** |
 
 ### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)
 

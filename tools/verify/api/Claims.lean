@@ -7,6 +7,7 @@ import Hot
 import Entry
 import Short
 import Started
+import Guarantee
 
 #print axioms Split.left_len
 #print axioms Split.walk
@@ -141,3 +142,11 @@ import Started
 #print axioms Entry.equivalent
 #print axioms Entry.derive
 #print axioms Entry.window
+#print axioms Guarantee.toLower
+#print axioms Guarantee.toInputs
+#print axioms Guarantee.assumptions_consistent
+#print axioms Guarantee.zero_assumption_invariants
+#print axioms Guarantee.machine_checked_api
+#print axioms Guarantee.machine_checked_api_after_init
+#print axioms Guarantee.full_public_api
+#print axioms Guarantee.full_launch
