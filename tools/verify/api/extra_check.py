@@ -57,7 +57,6 @@ OPAQUE = (
     'crate::ct::eq_32',
     'crate::throughput::_::bare_parent_cv',
     'crate::hash_serial',
-    'crate::platform::words_from_le_bytes_32',
     'core::fmt',
     'core::panicking',
 )
@@ -72,6 +71,7 @@ CLAIMS = (
     'ExtraVerify.hash_as_slice_exact',
     'ExtraVerify.input_new_zero_pad',
     'ExtraVerify.context_key_c2sp',
+    'ExtraVerify.words_from_le_bytes_32_c2sp',
     'ExtraVerify.domain_plain_c2sp',
     'ExtraVerify.domain_from_mode_plain',
     'ExtraVerify.domain_from_mode_keyed',
@@ -100,6 +100,7 @@ DEFINITIONS = (
     'extra_api.Hash.as_slice',
     'extra_api.output_common.Input.new',
     'extra_api.throughput.context_key',
+    'extra_api.platform.words_from_le_bytes_32',
     'extra_api.domain.Domain.plain',
     'extra_api.domain.Domain.from_mode',
     'extra_api.domain.Domain.impl.key',
@@ -137,6 +138,23 @@ open Aeneas Aeneas.Std Result extra_api ExtraVerify
       ∃ ck : ContextKey,
         throughput.context_key context = ok ck ∧
         bytes ck.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes context.val) 32)
+#check (words_from_le_bytes_32_c2sp :
+    ∀ [ExtraRuntime] (k : CvBytes),
+      ∃ out : CV,
+        platform.words_from_le_bytes_32 k = ok out ∧
+        cvWords out = Blake3.wordsLE (bytes k.val) 0 8)
+#check (domain_from_mode_keyed :
+    ∀ [ExtraRuntime] (k : CvBytes),
+      ∃ d : domain.Domain,
+        domain.Domain.from_mode (.Keyed k) = ok d ∧
+        cvWords d.key = Blake3.wordsLE (bytes k.val) 0 8 ∧
+        UInt32.ofBitVec (d.flags.bv.zeroExtend 32) = Blake3.KEYED_HASH)
+#check (domain_from_mode_derive_key_with :
+    ∀ [ExtraRuntime] (ck : ContextKey),
+      ∃ d : domain.Domain,
+        domain.Domain.from_mode (.DeriveKeyWith ck) = ok d ∧
+        cvWords d.key = Blake3.wordsLE (bytes ck.val) 0 8 ∧
+        UInt32.ofBitVec (d.flags.bv.zeroExtend 32) = Blake3.DERIVE_KEY_MATERIAL)
 #check (domain_from_mode_derive_key :
     ∀ [rt : ExtraRuntime], ExtraContract rt → ∀ (ctx : Str),
       ∃ d : domain.Domain,

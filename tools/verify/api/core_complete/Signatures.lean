@@ -712,10 +712,10 @@ open Classical in
     (hdom : host.domain_from_mode mode = ok d),
     throughput.Compressor.new mode = ok { domain := d, platform := plat })
 
-#check (@CoreVerify.compressor_on_this_core_exact : ∀ [host : CoreHost]
-    (c : throughput.Compressor) (own : platform.Platform)
-    (hown : host.to_own_core c.platform = ok own),
-    throughput.Compressor.on_this_core c = ok { c with platform := own })
+#check (@CoreVerify.compressor_on_this_core_exact : ∀ [CoreHost]
+    (c : throughput.Compressor),
+    throughput.Compressor.on_this_core c =
+      ok { c with platform := match c.platform with | .SME2 => .NEON | p => p })
 
 #check (@CoreVerify.hash_many_nonzero_empty_batch_exact : ∀ [host : CoreHost]
     (th : throughput.TreeHasher) (mode : Mode)

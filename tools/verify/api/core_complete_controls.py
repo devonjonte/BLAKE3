@@ -342,6 +342,14 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
         'TreeAndEach',
         'release',
     ),
+    (
+        'to_own_core_keeps_sme2',
+        'src/platform.rs',
+        '        #[cfg(target_arch = "aarch64")]\n        if matches!(self, Platform::SME2) {\n            return Platform::NEON;\n        }',
+        '        #[cfg(target_arch = "aarch64")]\n        if matches!(self, Platform::SME2) {\n            return Platform::SME2;\n        }',
+        'TreeAndEach',
+        'dev',
+    ),
 )
 
 
@@ -384,6 +392,7 @@ CASE_ROOTS: dict[str, str] = {
     'throughput_finalize_each_windows_drop_tail': 'crate::each::finalize_each',
     'compressor_new_force_neon': 'crate::throughput::Compressor::new',
     'compressor_on_this_core_noop': 'crate::throughput::Compressor::on_this_core',
+    'to_own_core_keeps_sme2': 'crate::platform::Platform::to_own_core',
 }
 
 # Pairwise-distinct case-specific evidence requirements.
@@ -543,8 +552,12 @@ CASE_EVIDENCE: dict[str, tuple[tuple[str, ...], ...]] = {
         'platform := plat',
     ),),
     'compressor_on_this_core_noop': ((
-        'platform.Platform.to_own_core',
-        'ok c = ok { domain := c.domain, platform := own }',
+        'platform := platform.Platform.SME2',
+        'platform := platform.Platform.NEON',
+    ),),
+    'to_own_core_keeps_sme2': ((
+        'platform := platform.Platform.SME2',
+        'platform := platform.Platform.NEON',
     ),),
 }
 
@@ -591,6 +604,7 @@ CASE_DECLS: dict[str, frozenset[str]] = {
     'throughput_finalize_each_windows_drop_tail': frozenset({'finalize_each_windows_loop_exact', 'throughput_finalize_each_many'}),
     'compressor_new_force_neon': frozenset({'compressor_new_exact'}),
     'compressor_on_this_core_noop': frozenset({'compressor_on_this_core_exact'}),
+    'to_own_core_keeps_sme2': frozenset({'compressor_on_this_core_exact'}),
 }
 
 _VALID_SEVERITIES = frozenset(('error', 'warning', 'information'))

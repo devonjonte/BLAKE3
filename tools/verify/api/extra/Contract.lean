@@ -69,7 +69,8 @@ def c2spParentCv (key : Vector Blake3.Word 8) (flags : Blake3.Word)
     (Blake3.wordsLE (bytes left.val) 0 8)
     (Blake3.wordsLE (bytes right.val) 0 8)).cv
 
-/-- Explicit semantic contract for the 4 opaque hooks in `ExtraRuntime`. -/
+/-- Explicit semantic contract for the 3 opaque hooks in `ExtraRuntime`
+    (`words_from_le_bytes_32` is proved directly from extracted Rust in `DomainMode.lean`). -/
 structure ExtraContract (rt : ExtraRuntime) : Prop where
   ct_eq_32_exact : ∀ a b : CvBytes,
     rt.ct_eq_32 a b = ok (decide (a = b))
@@ -77,8 +78,6 @@ structure ExtraContract (rt : ExtraRuntime) : Prop where
     ∃ out : Hash,
       rt.hash_serial input key flags = ok out ∧
       bytes out.val = Blake3.blake3 (cvWords key) (UInt32.ofBitVec (flags.bv.zeroExtend 32)) (bytes input.val) 32
-  words_from_le_bytes_32_exact : ∀ k : CvBytes,
-    rt.words_from_le_bytes_32 k = ok (cvFromWords (Blake3.wordsLE (bytes k.val) 0 8))
   bare_parent_cv_exact : ∀ (th : throughput.TreeHasher) (left right : CvBytes),
     ∃ out : CvBytes,
       rt.bare_parent_cv th left right = ok out ∧
@@ -92,7 +91,6 @@ def exampleRuntime : ExtraRuntime where
   hash_serial input key flags :=
     let out := Blake3.blake3 (cvWords key) (UInt32.ofBitVec (flags.bv.zeroExtend 32)) (bytes input.val) 32
     if h : out.size = 32 then ok (digestOf out h) else fail .panic
-  words_from_le_bytes_32 k := ok (cvFromWords (Blake3.wordsLE (bytes k.val) 0 8))
   bare_parent_cv th left right :=
     let v := (Blake3.parentNode (cvWords th.domain.key)
       (UInt32.ofBitVec (th.domain.flags.bv.zeroExtend 32))
@@ -119,14 +117,13 @@ private theorem blake3_size_32 (k : Vector Blake3.Word 8) (f : Blake3.Word) (inp
 
 /-- **Theorem (`ExtraVerify.runtime_consistent`):** `ExtraContract` is constructively satisfiable. -/
 theorem runtime_consistent : ∃ rt : ExtraRuntime, ExtraContract rt := by
-  refine ⟨exampleRuntime, ⟨?_, ?_, ?_, ?_⟩⟩
+  refine ⟨exampleRuntime, ⟨?_, ?_, ?_⟩⟩
   · intro _ _; rfl
   · intro input key flags
     have hs := blake3_size_32 (cvWords key) (UInt32.ofBitVec (flags.bv.zeroExtend 32)) (bytes input.val)
     refine ⟨digestOf _ hs, ?_, bytes_digestOf _ hs⟩
     change (if h : _ then ok (digestOf _ h) else fail .panic) = _
     rw [dite_eq_left hs]
-  · intro _; rfl
   · intro th left right
     refine ⟨_, rfl, ?_⟩
     simp only [bytes, Std.Array.from_val, List.toList_toArray, map_byte_u8of, c2spParentCv]

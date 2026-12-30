@@ -55,7 +55,6 @@ class CoreHost where
   bytes_align_offset : Slice Std.U8 → Result Std.Usize
   -- Opaque runtime, SIMD kernel, and previously-proved crate boundaries.
   detect : Result platform.Platform
-  to_own_core : platform.Platform → Result platform.Platform
   sme2_take : platform.Platform → Bool → Result platform.Sme2Turn
   sme2_platform : platform.Sme2Turn → Result platform.Platform
   sme2_drop : platform.Sme2Turn → Result platform.Sme2Turn
@@ -105,7 +104,6 @@ variable [host : CoreHost]
 
 abbrev block.Block.bytes_align_offset := host.bytes_align_offset
 abbrev platform.Platform.detect := host.detect
-abbrev platform.Platform.to_own_core := host.to_own_core
 abbrev platform.Sme2Turn.take := host.sme2_take
 abbrev platform.Sme2Turn.impl.platform := host.sme2_platform
 abbrev platform.Sme2Turn.Insts.CoreOpsDropDrop.drop := host.sme2_drop

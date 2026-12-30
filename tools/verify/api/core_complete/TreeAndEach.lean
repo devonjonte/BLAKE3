@@ -2659,13 +2659,18 @@ theorem compressor_new_exact [host : CoreHost]
   rw [hdet, bind_ok, hdom, bind_ok]
 
 /-- **Theorem (`compressor_on_this_core_exact`):** `Compressor::on_this_core` preserves
-    `self.domain` and replaces `self.platform` with `Platform::to_own_core self.platform`. -/
-theorem compressor_on_this_core_exact [host : CoreHost]
-    (c : throughput.Compressor) (own : platform.Platform)
-    (hown : host.to_own_core c.platform = ok own) :
-    throughput.Compressor.on_this_core c = ok { c with platform := own } := by
-  unfold throughput.Compressor.on_this_core platform.Platform.to_own_core
-  rw [hown, bind_ok]
+    `self.domain` and downgrades `Platform::SME2` to `Platform::NEON` (leaving `NEON`
+    unchanged) directly through extracted Rust `Platform::to_own_core` with ZERO
+    runtime assumptions. -/
+theorem compressor_on_this_core_exact [CoreHost] (c : throughput.Compressor) :
+    throughput.Compressor.on_this_core c =
+      ok { c with platform := match c.platform with | .SME2 => .NEON | p => p } := by
+  unfold throughput.Compressor.on_this_core
+  cases c with
+  | mk dom plat =>
+    cases plat with
+    | NEON => simp only [platform.Platform.to_own_core, bind_ok, Bool.false_eq_true, ↓reduceIte]
+    | SME2 => simp only [platform.Platform.to_own_core, bind_ok, ↓reduceIte]
 
 /-- **Theorem (`hash_many_nonzero_empty_batch_exact`):** Regression witness establishing
     that a legal empty-message `Batch` backed by nonzero `0xff` storage satisfies

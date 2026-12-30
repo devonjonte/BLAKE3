@@ -34,7 +34,7 @@ and assumption ledger.
 | --- | --- | ---: | ---: | ---: |
 | `aarch64` | `tools/verify/api/check.py` | 22 | 141 | 68 |
 | `hasher` | `tools/verify/api/hasher_check.py` | 9 | 16 | 6 |
-| `extra` | `tools/verify/api/extra_check.py` | 21 | 26 | 10 |
+| `extra` | `tools/verify/api/extra_check.py` | 21 | 27 | 11 |
 | `threads` | `tools/verify/api/threads_check.py` | 24 | 26 | 12 |
 | `inc` | `tools/verify/api/inc_check.py` | 13 | 25 | 11 |
 | `tree` | `tools/verify/api/tree_check.py` | 16 | 29 | 17 |
@@ -43,10 +43,10 @@ and assumption ledger.
 | `merkle` | `tools/verify/api/merkle_check.py` | 15 | 20 | 21 |
 | `hex` | `tools/verify/api/hex_check.py` | 13 | 16 | 20 |
 | `output` | `tools/verify/api/output_check.py` | 15 | 25 | 24 |
-| `core_complete` | `tools/verify/api/core_complete_check.py` | 31 | 72 | 38 |
+| `core_complete` | `tools/verify/api/core_complete_check.py` | 32 | 72 | 39 |
 | `stdio` | `tools/verify/api/stdio_check.py` | 12 | 41 | 23 |
 | `x86_scalar` | `tools/verify/api/x86_scalar_check.py` | 2 | 2 | 6 |
-| **Total (14 suites)** | `tools/verify/api/run.py --suite all` | — | **478** | **288** |
+| **Total (14 suites)** | `tools/verify/api/run.py --suite all` | — | **479** | **290** |
 
 ### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)
 

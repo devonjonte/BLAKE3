@@ -13,6 +13,7 @@ open ExtraVerify
 #print axioms ExtraVerify.hash_as_slice_exact
 #print axioms ExtraVerify.input_new_zero_pad
 #print axioms ExtraVerify.context_key_c2sp
+#print axioms ExtraVerify.words_from_le_bytes_32_c2sp
 #print axioms ExtraVerify.domain_plain_c2sp
 #print axioms ExtraVerify.domain_from_mode_plain
 #print axioms ExtraVerify.domain_from_mode_keyed

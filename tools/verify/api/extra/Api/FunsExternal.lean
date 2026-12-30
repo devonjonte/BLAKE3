@@ -9,15 +9,67 @@ set_option linter.concreteInstances false
 namespace extra_api
 
 /-- Abstract runtime boundary for opaque constant-time assembly (`ct::eq_32`),
-    one-shot `hash_serial`, key word loading (`platform::words_from_le_bytes_32`,
-    separately proved in `Key.lean`), and `TreeHasher::bare_parent_cv`. -/
+    one-shot `hash_serial`, and `TreeHasher::bare_parent_cv`.
+    (`platform::words_from_le_bytes_32` is extracted and proved directly in
+    `DomainMode.lean` with zero runtime assumptions.) -/
 class ExtraRuntime where
   ct_eq_32 : Std.Array U8 32#usize → Std.Array U8 32#usize → Result Bool
   hash_serial : Slice U8 → Std.Array U32 8#usize → U8 → Result Hash
-  words_from_le_bytes_32 : Std.Array U8 32#usize → Result (Std.Array U32 8#usize)
   bare_parent_cv :
     throughput.TreeHasher → Std.Array U8 32#usize → Std.Array U8 32#usize →
       Result (Std.Array U8 32#usize)
+
+namespace Chunks
+
+def item {T : Type u} (n : Usize) (s : Slice T) (i : Fin (s.val.length / n.val)) : Std.Array T n :=
+  .from ((s.val.drop (i.val * n.val)).take n.val) (by
+    have h := Nat.mul_le_mul_right n.val i.isLt
+    have h' := Nat.div_mul_le_self s.val.length n.val
+    rw [Nat.succ_mul] at h
+    simp only [List.length_take, List.length_drop]; omega)
+
+def full {T : Type u} (n : Usize) (s : Slice T) : Slice (Std.Array T n) :=
+  .from (List.ofFn (item n s)) (by
+    rw [List.length_ofFn]; exact Nat.le_trans (Nat.div_le_self ..) s.property)
+
+def tail {T : Type u} (n : Usize) (s : Slice T) : Slice T :=
+  .from (s.val.drop (s.val.length / n.val * n.val)) (by
+    rw [List.length_drop]; exact Nat.le_trans (Nat.sub_le ..) s.property)
+
+end Chunks
+
+def core.slice.Slice.as_chunks {T : Type u} (n : Usize) (s : Slice T) :
+    Result (Slice (Std.Array T n) × Slice T) :=
+  if n.val = 0 then fail .panic else ok (Chunks.full n s, Chunks.tail n s)
+
+namespace core.iter
+open Aeneas.Std.core.iter
+
+structure traits.iterator.Iterator (I : Type u) (T : Type v) where
+  next : I → Result (Option T × I × (I → Option T → I))
+
+@[trait_default] def traits.iterator.Iterator.zip.trait_default {I T J U X : Type _}
+    (_ : traits.iterator.Iterator I T) (d : Aeneas.Std.core.iter.traits.collect.IntoIterator X U J)
+    (it : I) (s : X) : Result (adapters.zip.Zip I J × (adapters.zip.Zip I J → I)) := do
+  let jt ← d.into_iter s
+  ok (⟨it, jt⟩, fun z => z.fst)
+
+def adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.next {I T J U : Type _}
+    (l : traits.iterator.Iterator I T) (r : Aeneas.Std.core.iter.traits.iterator.Iterator J U)
+    (s : adapters.zip.Zip I J) : Result (Option (T × U) × adapters.zip.Zip I J ×
+      (adapters.zip.Zip I J → Option (T × U) → adapters.zip.Zip I J)) := do
+  let (a, i, f) ← l.next s.fst
+  let back := fun (z : adapters.zip.Zip I J) (v : Option (T × U)) =>
+    { z with fst := f z.fst (v.map Prod.fst) }
+  match a with
+  | none => ok (none, ⟨i, s.snd⟩, back)
+  | some x =>
+    let (b, j) ← r.next s.snd
+    match b with
+    | none => ok (none, ⟨i, j⟩, back)
+    | some y => ok (some (x, y), ⟨i, j⟩, back)
+
+end core.iter
 
 /-- UTF-8 byte-slice conversion for string literals inside `extra_api`, avoiding `by decide`
     string-literal reduction proofs in Lean 4.36 `leanchecker --from-export`. -/
@@ -96,7 +148,6 @@ def core.fmt.Formatter.write_fmt (f : core.fmt.Formatter) (_ : core.fmt.Argument
 
 def ct.eq_32 [rt : ExtraRuntime] := rt.ct_eq_32
 def hash_serial [rt : ExtraRuntime] := rt.hash_serial
-def platform.words_from_le_bytes_32 [rt : ExtraRuntime] := rt.words_from_le_bytes_32
 def throughput.TreeHasher.bare_parent_cv [rt : ExtraRuntime] := rt.bare_parent_cv
 
 end extra_api

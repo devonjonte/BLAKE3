@@ -70,12 +70,12 @@ START_FROM = (
     'crate::each::update_each',
     'crate::each::finalize_each',
     'crate::throughput::Compressor::new',
+    'crate::platform::Platform::to_own_core',
     'crate::throughput::Compressor::on_this_core',
 )
 
 OPAQUE = (
     'crate::platform::_::detect',
-    'crate::platform::_::to_own_core',
     'crate::platform::_::xof_many',
     'crate::platform::_::take',
     'crate::platform::_::platform',
@@ -260,6 +260,7 @@ DEFINITIONS = (
     'core_api.each.finalize_each_windows',
     'core_api.each.finalize_each',
     'core_api.throughput.Compressor.new',
+    'core_api.platform.Platform.to_own_core',
     'core_api.throughput.Compressor.on_this_core',
 )
 

@@ -2310,6 +2310,15 @@ class ApiRunnerTests(unittest.TestCase):
         # Standalone signatures renderer includes the Lean kernel constant-audit `#eval`.
         self.assertIn("allowOpaque := true", cc.render_standalone_signatures(sig_text))
 
+    def test_pure_rust_helpers_are_not_opaque_in_extra_and_core_complete(self):
+        extra = import_module("extra_check")
+        cc = import_module("core_complete_check")
+        self.assertNotIn("crate::platform::words_from_le_bytes_32", extra.OPAQUE)
+        self.assertIn("extra_api.platform.words_from_le_bytes_32", extra.DEFINITIONS)
+        self.assertIn("ExtraVerify.words_from_le_bytes_32_c2sp", extra.CLAIMS)
+        self.assertNotIn("crate::platform::_::to_own_core", cc.OPAQUE)
+        self.assertIn("core_api.platform.Platform.to_own_core", cc.DEFINITIONS)
+
 
 if __name__ == "__main__":
     unittest.main()

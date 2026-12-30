@@ -204,7 +204,6 @@ theorem checked_next_multiple_64 (x : Usize) (hx : x.val = 1 ∨ x.val = 64) :
 def mkHost
     (bytes_align_offset : Slice U8 → Result Usize := fun _ => ok 0#usize)
     (detect : Result platform.Platform := ok .NEON)
-    (to_own_core : platform.Platform → Result platform.Platform := fun _ => ok .NEON)
     (sme2_take : platform.Platform → Bool → Result platform.Sme2Turn := fun p _ => ok { platform := p, held := false })
     (sme2_platform : platform.Sme2Turn → Result platform.Platform := fun t => ok t.platform)
     (domain_from_mode : Mode → Result domain.Domain := fun _ => ok (dummyDomain 1#u8))
@@ -233,7 +232,6 @@ def mkHost
     : CoreHost where
   bytes_align_offset := bytes_align_offset
   detect := detect
-  to_own_core := to_own_core
   sme2_take := sme2_take
   sme2_platform := sme2_platform
   sme2_drop := fun t => ok t
@@ -1603,15 +1601,28 @@ theorem refutes :
 """,
     'compressor_on_this_core_noop': """
 theorem refutes :
-    letI : CoreHost := mkHost (to_own_core := fun _ => ok .NEON)
+    letI : CoreHost := mkHost
     let c : throughput.Compressor := { domain := dummyDomain 0#u8, platform := .SME2 }
     ∃ c' : throughput.Compressor, throughput.Compressor.on_this_core c = ok c' ∧ c'.platform ≠ .NEON := by
-  letI : CoreHost := mkHost (to_own_core := fun _ => ok .NEON)
+  letI : CoreHost := mkHost
   dsimp only
   apply Exists.intro _
   constructor
   · unfold throughput.Compressor.on_this_core
     rfl
+  · intro h; cases h
+""",
+    'to_own_core_keeps_sme2': """
+theorem refutes :
+    letI : CoreHost := mkHost
+    let c : throughput.Compressor := { domain := dummyDomain 0#u8, platform := .SME2 }
+    ∃ c' : throughput.Compressor, throughput.Compressor.on_this_core c = ok c' ∧ c'.platform ≠ .NEON := by
+  letI : CoreHost := mkHost
+  dsimp only
+  apply Exists.intro { domain := dummyDomain 0#u8, platform := .SME2 }
+  constructor
+  · unfold throughput.Compressor.on_this_core platform.Platform.to_own_core
+    simp only [bind_ok, ↓reduceIte]
   · intro h; cases h
 """,
 })

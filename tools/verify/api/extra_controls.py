@@ -47,6 +47,14 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
         'dev',
     ),
     (
+        'words_from_le_bytes_32_big_endian',
+        'src/platform.rs',
+        '        *word = u32::from_le_bytes(*chunk);',
+        '        *word = u32::from_be_bytes(*chunk);',
+        'DomainMode',
+        'dev',
+    ),
+    (
         'domain_keyed_wrong_flag',
         'src/lib.rs',
         '                Mode::Keyed(key) => Self { key: platform::words_from_le_bytes_32(key), flags: KEYED_HASH },',
