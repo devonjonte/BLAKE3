@@ -496,7 +496,9 @@ mod lanes {
                 REGISTERED.lock().unwrap().retain(|&at| at != slot);
             }
             pub(crate) fn set_producer_copying(&self, _copying: bool) {}
-            pub(crate) unsafe fn publish_actions(&self, context: *const (), args: &[u64], _near: bool) {
+            #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+            pub(crate) fn set_room_bytes(&self, _bytes: usize) {}
+            pub(crate) unsafe fn publish_actions_with_confine(&self, context: *const (), args: &[u64], _near: bool, _confine_ccx: bool) {
                 let mut waiting = self.waiting.lock().unwrap();
                 assert!(waiting.len() + args.len() <= self.actions, "more actions than the Source was made for");
                 waiting.extend(args.iter().map(|&arg| (context as usize, arg)));
