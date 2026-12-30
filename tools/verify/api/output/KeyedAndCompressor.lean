@@ -61,18 +61,79 @@ theorem compressor_compress_at_16_exact [host : OutputHost] (self : throughput.C
   simp only [bind_ok]
   exact hcomp
 
+/-- Exact key/flags specification for all 4 `Mode` variants (`Plain`, `Keyed`, and
+    `DeriveKeyWith` use zero host assumptions; only `DeriveKey` queries `context_key`). -/
+def ModeKeySpec [host : OutputHost] (mode : Mode) (key : CV) (flags : U8) : Prop :=
+  match mode with
+  | .Plain => key = IV ∧ flags = 0#u8
+  | .Keyed k => key = wordsFromLeSpec k ∧ flags = 16#u8
+  | .DeriveKey ctx =>
+      ∃ ck : ContextKey, host.context_key ctx = ok ck ∧ key = wordsFromLeSpec ck ∧ flags = 64#u8
+  | .DeriveKeyWith ck => key = wordsFromLeSpec ck ∧ flags = 64#u8
+
+private theorem keyed_flag_16 : KEYED_HASH = ok 16#u8 := by
+  unfold KEYED_HASH
+  obtain ⟨r, hr, hv, _⟩ := Checked.succeeds (U8.ShiftLeft_IScalar_spec 1#u8 4#i32 (by decide) (by decide))
+  rw [hr]; congr 1; apply UScalar.eq_of_val_eq; simpa [U8.size, U8.numBits] using hv
+
+private theorem derive_material_flag_64 : DERIVE_KEY_MATERIAL = ok 64#u8 := by
+  unfold DERIVE_KEY_MATERIAL
+  obtain ⟨r, hr, hv, _⟩ := Checked.succeeds (U8.ShiftLeft_IScalar_spec 1#u8 6#i32 (by decide) (by decide))
+  rw [hr]; congr 1; apply UScalar.eq_of_val_eq; simpa [U8.size, U8.numBits] using hv
+
+/-- **Theorem (`mode_key_exact`):** Extracted `Mode::key` / `Mode::key_and_flags` /
+    `Domain::from_mode` derive exact `(key, flags)` across all four `Mode` variants
+    via extracted `platform::words_from_le_bytes_32`. -/
+theorem mode_key_exact [host : OutputHost] (mode : Mode) (room : Option CV)
+    (key : CV) (flags : U8) (hm : ModeKeySpec mode key flags) :
+    ∃ room' : Option CV, Mode.key mode room = ok ((key, flags), room') := by
+  cases mode with
+  | Plain =>
+    obtain ⟨rfl, rfl⟩ := hm
+    refine ⟨room, ?_⟩
+    unfold Mode.key
+    rfl
+  | Keyed k =>
+    obtain ⟨rfl, rfl⟩ := hm
+    refine ⟨some (wordsFromLeSpec k), ?_⟩
+    unfold Mode.key Mode.key_and_flags domain.Domain.from_mode domain.Domain.impl.key
+      domain.Domain.impl.flags core.mem.maybe_uninit.MaybeUninit.write
+    dsimp only
+    rw [words_from_le_bytes_32_exact, bind_ok, keyed_flag_16, bind_ok]
+    simp only [bind_ok]; rfl
+  | DeriveKey ctx =>
+    obtain ⟨ck, hck, rfl, rfl⟩ := hm
+    refine ⟨some (wordsFromLeSpec ck), ?_⟩
+    unfold Mode.key Mode.key_and_flags domain.Domain.from_mode domain.Domain.impl.key
+      domain.Domain.impl.flags ContextKey.as_bytes throughput.context_key
+      core.mem.maybe_uninit.MaybeUninit.write
+    dsimp only
+    rw [hck, bind_ok, bind_ok, words_from_le_bytes_32_exact, bind_ok, derive_material_flag_64, bind_ok]
+    simp only [bind_ok]; rfl
+  | DeriveKeyWith ck =>
+    obtain ⟨rfl, rfl⟩ := hm
+    refine ⟨some (wordsFromLeSpec ck), ?_⟩
+    unfold Mode.key Mode.key_and_flags domain.Domain.from_mode domain.Domain.impl.key
+      domain.Domain.impl.flags ContextKey.as_bytes core.mem.maybe_uninit.MaybeUninit.write
+    dsimp only
+    rw [bind_ok, words_from_le_bytes_32_exact, bind_ok, derive_material_flag_64, bind_ok]
+    simp only [bind_ok]; rfl
+
 /-- **Theorem (`hash_blocks_exact`):** `throughput::hash_blocks` derives `(key, flags)`
-    via `mode.key` from an uninitialized slot, detects the platform, and passes them
-    verbatim to `hash_serial_blocks_on`. -/
+    through extracted `Mode::key` / `Domain::from_mode` / `words_from_le_bytes_32`,
+    detects the platform, and passes them verbatim to `hash_serial_blocks_on`. -/
 theorem hash_blocks_exact [host : OutputHost] (mode : Mode) (input : block.Blocks)
-    (plat : platform.Platform) (key : CV) (flags : U8) (room' : Option CV) (h : Hash)
-    (hm : host.mode_key mode none = ok ((key, flags), room'))
+    (plat : platform.Platform) (key : CV) (flags : U8) (h : Hash)
+    (hm : ModeKeySpec mode key flags)
     (hdet : host.detect = ok plat)
     (hs : host.hash_serial_blocks_on plat { input with _borrow := () } key flags = ok h) :
     throughput.hash_blocks mode input = ok h := by
-  unfold throughput.hash_blocks core.mem.maybe_uninit.MaybeUninit.uninit Mode.key
+  obtain ⟨_, hmk⟩ := mode_key_exact mode none key flags hm
+  unfold throughput.hash_blocks core.mem.maybe_uninit.MaybeUninit.uninit
     platform.Platform.detect hash_serial_blocks_on
-  simp only [bind_ok, hm, hdet]; exact hs
+  rw [bind_ok, hmk, bind_ok]
+  simp only [hdet, bind_ok]
+  exact hs
 
 /-! ### `throughput::hash_many_keyed_one` -/
 

@@ -17,7 +17,9 @@ set_option maxRecDepth 16000
 
 namespace output_api
 
-/-- Host boundary for the 8 opaque native/runtime dependencies of the `output` suite. -/
+/-- Host boundary for the 8 opaque native/runtime dependencies of the `output` suite.
+    (`Mode::key`, `Mode::key_and_flags`, `Domain::from_mode`, and
+    `platform::words_from_le_bytes_32` are extracted and proved directly.) -/
 class OutputHost where
   detect : Result platform.Platform
   take : platform.Platform → Bool → Result platform.Sme2Turn
@@ -31,9 +33,7 @@ class OutputHost where
     Slice (Array Std.U8 32#usize) → Array Std.U8 64#usize → Std.U8 →
     Slice (Array Std.U8 32#usize) → platform.Platform →
     Result (Std.Usize × Slice (Array Std.U8 32#usize))
-  mode_key :
-    Mode → Option (Array Std.U32 8#usize) →
-    Result ((Array Std.U32 8#usize × Std.U8) × Option (Array Std.U32 8#usize))
+  context_key : Str → Result ContextKey
   hash_serial_blocks_on :
     platform.Platform → block.Blocks → Array Std.U32 8#usize → Std.U8 → Result Hash
   hash_serial_on :
@@ -46,7 +46,7 @@ abbrev platform.Sme2Turn.take := host.take
 abbrev platform.Platform.compress_in_place := host.compress_in_place
 abbrev ffi_packed.compress_one_at := host.compress_one_at
 abbrev output_common.hash_many_keyed_one_block := host.hash_many_keyed_one_block
-abbrev Mode.key := host.mode_key
+abbrev throughput.context_key := host.context_key
 abbrev hash_serial_blocks_on := host.hash_serial_blocks_on
 abbrev hash_serial_on := host.hash_serial_on
 

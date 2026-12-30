@@ -61,7 +61,7 @@ OPAQUE = (
     'crate::platform::_::detect',
     'crate::platform::_::take',
     'crate::platform::_::drop',
-    'crate::_::key',
+    'crate::throughput::context_key',
     'crate::hash_serial_blocks_on',
     'crate::hash_serial_on',
 )
@@ -89,6 +89,7 @@ CLAIMS = (
     'OutputVerify.tree_hasher_hash_blocks_exact',
     'OutputVerify.compressor_compress_at_exact',
     'OutputVerify.compressor_compress_at_16_exact',
+    'OutputVerify.mode_key_exact',
     'OutputVerify.hash_blocks_exact',
     'OutputVerify.hash_many_keyed_one_refuses_len_mismatch',
     'OutputVerify.hash_many_keyed_one_empty',
@@ -115,6 +116,9 @@ DEFINITIONS = (
     'output_api.throughput.Compressor.impl.platform',
     'output_api.throughput.Compressor.compress_at',
     'output_api.throughput.Compressor.compress_at_16',
+    'output_api.Mode.key',
+    'output_api.Mode.key_and_flags',
+    'output_api.domain.Domain.from_mode',
     'output_api.throughput.hash_blocks',
     'output_api.throughput.hash_many_keyed_one',
 )
@@ -244,10 +248,16 @@ open Aeneas Aeneas.Std Result output_api OutputVerify
         self.platform = ok out →
       throughput.Compressor.compress_at_16 self input counter = ok out)
 
+#check (@mode_key_exact :
+    ∀ [OutputHost] (mode : Mode) (room : Option CV) (key : CV) (flags : U8),
+      ModeKeySpec mode key flags →
+      ∃ room' : Option CV,
+        Mode.key mode room = ok ((key, flags), room'))
+
 #check (@hash_blocks_exact :
     ∀ [host : OutputHost] (mode : Mode) (input : block.Blocks) (plat : platform.Platform)
-      (key : CV) (flags : U8) (room' : Option CV) (h : Hash),
-      host.mode_key mode none = ok ((key, flags), room') →
+      (key : CV) (flags : U8) (h : Hash),
+      ModeKeySpec mode key flags →
       host.detect = ok plat →
       host.hash_serial_blocks_on plat { input with _borrow := () } key flags = ok h →
       throughput.hash_blocks mode input = ok h)
@@ -937,9 +947,19 @@ def bind_output(raw_funs: str, prof: str) -> str:
     ]
     bound = ''.join(raw_lines[:ns_idx] + injected_lines + raw_lines[ns_idx + 1:])
 
-    # 2. On release, apply the two scoped shift casts strictly inside their target `def` bodies.
+    # 2. Qualify shadowed `domain` local in `Mode.key_and_flags` (if present), and on release
+    #    apply the two scoped shift casts strictly inside their target `def` bodies.
+    key_and_flags_edit = (
+        '  let a ← domain.Domain.impl.key domain\n  let i ← domain.Domain.impl.flags domain\n',
+        '  let a ← output_api.domain.Domain.impl.key domain\n  let i ← output_api.domain.Domain.impl.flags domain\n',
+        1,
+        'qualify Domain.impl.{key,flags} in Mode.key_and_flags',
+    )
+    chunks = _partition_funs_ordered(bound, allow_host_var=True)
+    has_key_and_flags = any(k == 'def' and n == 'Mode.key_and_flags' for k, n, _ in chunks)
+    if has_key_and_flags:
+        chunks = _edit_def_chunk(chunks, 'Mode.key_and_flags', (key_and_flags_edit,))
     if prof == 'release':
-        chunks = _partition_funs_ordered(bound, allow_host_var=True)
         for target_name, shift, cast in RELEASE_SHIFTS:
             chunks = _edit_def_chunk(
                 chunks,
@@ -947,6 +967,7 @@ def bind_output(raw_funs: str, prof: str) -> str:
                 ((shift + '\n', cast + '\n', 1, 'release shift cast'),),
                 forbid_outside=(shift.strip(),),
             )
+    if has_key_and_flags or prof == 'release':
         bound = ''.join(c for _, _, c in chunks)
 
     # 3. Verify explicit postconditions on live masked code.
@@ -964,13 +985,20 @@ def bind_output(raw_funs: str, prof: str) -> str:
 
     # 4. Verify exact byte-for-byte reversibility strictly on live spans back to raw_funs.
     restored = bound
-    if prof == 'release':
+    if has_key_and_flags or prof == 'release':
         rev_chunks = _partition_funs_ordered(restored, allow_host_var=True)
-        for target_name, shift, cast in RELEASE_SHIFTS:
+        if prof == 'release':
+            for target_name, shift, cast in RELEASE_SHIFTS:
+                rev_chunks = _edit_def_chunk(
+                    rev_chunks,
+                    target_name,
+                    ((cast + '\n', shift + '\n', 1, 'reverse shift'),),
+                )
+        if has_key_and_flags:
             rev_chunks = _edit_def_chunk(
                 rev_chunks,
-                target_name,
-                ((cast + '\n', shift + '\n', 1, 'reverse shift'),),
+                'Mode.key_and_flags',
+                ((key_and_flags_edit[1], key_and_flags_edit[0], 1, 'reverse Mode.key_and_flags'),),
             )
         restored = ''.join(c for _, _, c in rev_chunks)
     rest_lines = restored.splitlines(keepends=True)

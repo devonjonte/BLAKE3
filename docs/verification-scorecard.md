@@ -42,11 +42,11 @@ and assumption ledger.
 | `range` | `tools/verify/api/range_check.py` | 5 | 7 | 13 |
 | `merkle` | `tools/verify/api/merkle_check.py` | 15 | 20 | 21 |
 | `hex` | `tools/verify/api/hex_check.py` | 13 | 16 | 20 |
-| `output` | `tools/verify/api/output_check.py` | 15 | 25 | 24 |
+| `output` | `tools/verify/api/output_check.py` | 15 | 26 | 25 |
 | `core_complete` | `tools/verify/api/core_complete_check.py` | 32 | 72 | 39 |
 | `stdio` | `tools/verify/api/stdio_check.py` | 12 | 41 | 23 |
 | `x86_scalar` | `tools/verify/api/x86_scalar_check.py` | 2 | 2 | 6 |
-| **Total (14 suites)** | `tools/verify/api/run.py --suite all` | — | **479** | **290** |
+| **Total (14 suites)** | `tools/verify/api/run.py --suite all` | — | **480** | **291** |
 
 ### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)
 

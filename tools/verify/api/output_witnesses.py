@@ -40,7 +40,7 @@ def baseHost : OutputHost := {
   compress_in_place := fun _ _ _ _ _ _ => ok zeroCV
   compress_one_at := fun out _ _ _ _ _ => ok (Array.repeat out 0#u8)
   hash_many_keyed_one_block := fun _ _ _ o _ => ok (0#usize, o)
-  mode_key := fun _ _ => ok ((zeroCV, 0#u8), none)
+  context_key := fun _ => ok zeroBytes32
   hash_serial_blocks_on := fun _ _ _ _ => ok zeroBytes32
   hash_serial_on := fun _ _ _ _ => ok zeroBytes32
 }
@@ -787,20 +787,38 @@ theorem refutes :
   rw [hcomp]
   exact res_fail_ne_ok _ _
 """,
+    # 18b. `Mode::key`: returns nonzero flags (1) for `Mode::Plain`.
+    'mode_key_plain_nonzero_flags': """
+theorem refutes :
+    @Mode.key baseHost Mode.Plain none ≠ ok ((IV, 0#u8), none) := by
+  unfold Mode.key
+  intro h
+  have h1 := congrArg (fun p => p.1.2) (res_ok_inj h)
+  cases h1
+""",
     # 19. `hash_blocks`: passes flags = 0 instead of `flags`.
-    'hash_blocks_zero_flags': """
+    'hash_blocks_zero_flags': WORDS_LE_HELPER + """
 def blocksHost : OutputHost := { baseHost with
-  mode_key := fun _ _ => ok ((zeroCV, 16#u8), none)
   hash_serial_blocks_on := fun _ _ _ fl =>
     if fl = 16#u8 then ok zeroBytes32 else fail .panic
 }
 
 theorem refutes :
-    @throughput.hash_blocks blocksHost Mode.Plain sampleBlocks ≠ ok zeroBytes32 := by
-  have hm : @Mode.key blocksHost Mode.Plain none = ok ((zeroCV, 16#u8), none) := rfl
+    @throughput.hash_blocks blocksHost (Mode.Keyed zeroBytes32) sampleBlocks ≠ ok zeroBytes32 := by
+  obtain ⟨w, hw⟩ := words_from_le_terminates zeroBytes32
+  have h16 : KEYED_HASH = ok 16#u8 := by
+    unfold KEYED_HASH
+    obtain ⟨r, hr, hv, _⟩ := Checked.succeeds (U8.ShiftLeft_IScalar_spec 1#u8 4#i32 (by decide) (by decide))
+    rw [hr]; congr 1; apply UScalar.eq_of_val_eq; simpa [U8.size, U8.numBits] using hv
+  have hm : @Mode.key blocksHost (Mode.Keyed zeroBytes32) none = ok ((w, 16#u8), some w) := by
+    unfold Mode.key Mode.key_and_flags domain.Domain.from_mode domain.Domain.impl.key
+      domain.Domain.impl.flags core.mem.maybe_uninit.MaybeUninit.write
+    dsimp only
+    rw [hw, bind_ok, h16, bind_ok]
+    simp only [bind_ok]; rfl
   have hdet : @platform.Platform.detect blocksHost = ok output_api.platform.Platform.NEON := rfl
   have hs : @hash_serial_blocks_on blocksHost output_api.platform.Platform.NEON
-      { sampleBlocks with _borrow := () } zeroCV 0#u8 = fail .panic := by
+      { sampleBlocks with _borrow := () } w 0#u8 = fail .panic := by
     change (if 0#u8 = 16#u8 then ok zeroBytes32 else fail .panic) = fail .panic; simp
   unfold throughput.hash_blocks core.mem.maybe_uninit.MaybeUninit.uninit
   rw [bind_ok, hm, bind_ok]

@@ -21,6 +21,7 @@ import KeyedAndCompressor
 #print axioms OutputVerify.tree_hasher_hash_blocks_exact
 #print axioms OutputVerify.compressor_compress_at_exact
 #print axioms OutputVerify.compressor_compress_at_16_exact
+#print axioms OutputVerify.mode_key_exact
 #print axioms OutputVerify.hash_blocks_exact
 #print axioms OutputVerify.hash_many_keyed_one_refuses_len_mismatch
 #print axioms OutputVerify.hash_many_keyed_one_empty

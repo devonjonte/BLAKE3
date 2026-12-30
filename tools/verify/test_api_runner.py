@@ -2313,11 +2313,16 @@ class ApiRunnerTests(unittest.TestCase):
     def test_pure_rust_helpers_are_not_opaque_in_extra_and_core_complete(self):
         extra = import_module("extra_check")
         cc = import_module("core_complete_check")
+        out = import_module("output_check")
         self.assertNotIn("crate::platform::words_from_le_bytes_32", extra.OPAQUE)
         self.assertIn("extra_api.platform.words_from_le_bytes_32", extra.DEFINITIONS)
         self.assertIn("ExtraVerify.words_from_le_bytes_32_c2sp", extra.CLAIMS)
         self.assertNotIn("crate::platform::_::to_own_core", cc.OPAQUE)
         self.assertIn("core_api.platform.Platform.to_own_core", cc.DEFINITIONS)
+        self.assertNotIn("crate::_::key", out.OPAQUE)
+        self.assertIn("output_api.Mode.key", out.DEFINITIONS)
+        self.assertIn("output_api.domain.Domain.from_mode", out.DEFINITIONS)
+        self.assertIn("OutputVerify.mode_key_exact", out.CLAIMS)
 
 
 if __name__ == "__main__":

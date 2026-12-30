@@ -177,6 +177,14 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
         'release',
     ),
     (
+        'mode_key_plain_nonzero_flags',
+        'src/lib.rs',
+        '            Mode::Plain => (IV, 0),',
+        '            Mode::Plain => (IV, 1),',
+        'KeyedAndCompressor',
+        'dev',
+    ),
+    (
         'hash_blocks_zero_flags',
         'src/throughput.rs',
         '    crate::hash_serial_blocks_on(crate::platform::Platform::detect(), input, key, flags)',
@@ -245,6 +253,7 @@ CASE_ROOTS: dict[str, str] = {
     'tree_hasher_hash_blocks_zero_flags': 'crate::throughput::TreeHasher::hash_blocks',
     'compressor_compress_at_zero_counter': 'crate::throughput::Compressor::compress_at',
     'compressor_compress_at_16_zero_counter': 'crate::throughput::Compressor::compress_at_16',
+    'mode_key_plain_nonzero_flags': 'crate::Mode::key',
     'hash_blocks_zero_flags': 'crate::throughput::hash_blocks',
     'hash_many_keyed_one_drop_len_check': 'crate::throughput::hash_many_keyed_one',
     'hash_many_keyed_one_strict_block_len': 'crate::throughput::hash_many_keyed_one',
@@ -326,6 +335,10 @@ CASE_EVIDENCE: dict[str, tuple[str, ...]] = {
     'compressor_compress_at_16_zero_counter': (
         'OutputHost.compress_one_at 16#usize input 0#u64',
         'OutputHost.compress_one_at 16#usize input counter',
+    ),
+    'mode_key_plain_nonzero_flags': (
+        'ok ((IV, 1#u8), room)',
+        'ok ((IV, 0#u8), room)',
     ),
     'hash_blocks_zero_flags': (
         'OutputHost.hash_serial_blocks_on plat { ptr := input.ptr, len := input.len, _borrow := () } key 0#u8',
