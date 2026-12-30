@@ -127,8 +127,7 @@ def prove_neon_kernel(obj, name, nbytes, groups, trunc16=False, tweak=False, lpg
     m.x[2] = Ptr("key", 0)
     m.x[3] = ZeroExt(56, flags) | BitVecVal(0x100 if trunc16 else 0, 64)
     m.x[4] = Ptr("out", 0)
-    if tweak:
-        m.x[5] = Ptr("counters", 0)
+    m.x[5] = Ptr("counters", 0) if tweak else BitVecVal(0, 64)
     s.run_and_check_abi()
 
     out = m.regions["out"]
@@ -1084,7 +1083,7 @@ def main():
                         f"({16 * groups + tail_rem:2d} symbolic lanes, {steps:5d} steps) in {time.monotonic() - tk:.2f}s"
                     )
         for widths, prefix, tweak, lpg, end_name in (
-            ((16, 32, 64), "blake3_servil_neon_p11_packed", False, 11, None),
+            ((16, 32, 64), "blake3_servil_neon_p11_packed_tweak", False, 11, None),
             ((16, 32, 64), "blake3_servil_neon_p11_packed_tweak", True, 11, None),
             ((16, 32, 64), "blake3_servil_neon_x4_packed_tweak", True, 4, "blake3_servil_neon_x4_end"),
         ):
