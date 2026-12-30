@@ -117,15 +117,18 @@ class ScorecardTests(unittest.TestCase):
 
             # 3. prove_thumb detects dropped base MVE kernel (despite default arg in signature!) & control
             th_src = (VERIFY / 'prove_thumb.py').read_text(encoding='utf-8')
-            for drop_row, sym in [
-                ('("blake3_servil_compress4_mve", 16, 8),', 'blake3_servil_compress4_mve'),
-                ('("blake3_servil_compress4_w12_mve", 12, 8),', 'blake3_servil_compress4_w12_mve'),
+            for drop_rows, sym in [
+                (
+                    ('("blake3_servil_compress4_mve", 16, 8),', '("blake3_servil_compress4_mve", 16, 16),'),
+                    'blake3_servil_compress4_mve',
+                ),
+                (('("blake3_servil_compress4_w12_mve", 12, 8),',), 'blake3_servil_compress4_w12_mve'),
             ]:
                 mut_th = d / f'prove_thumb_{sym}.py'
-                mut_th.write_text(
-                    th_src.replace(drop_row, '').replace('    prove_mve_xof_control()\n', '    pass\n'),
-                    encoding='utf-8',
-                )
+                mut_txt = th_src.replace('    prove_mve_xof_control()\n', '    pass\n')
+                for drop_row in drop_rows:
+                    mut_txt = mut_txt.replace(drop_row, '')
+                mut_th.write_text(mut_txt, encoding='utf-8')
                 proved, exported, has_ctrl = scorecard._extract_thumb_spec(mut_th)
                 self.assertFalse(has_ctrl)
                 self.assertEqual(len(proved), len(exported) - 1)
@@ -249,7 +252,7 @@ class ScorecardTests(unittest.TestCase):
                 encoding='utf-8',
             )
             proved_nomve, exported_nomve, _ = scorecard._extract_thumb_spec(th_no_mve_call)
-            self.assertEqual(len(proved_nomve), len(exported_nomve) - 5)
+            self.assertEqual(len(proved_nomve), len(exported_nomve) - 4)
 
             # 5. _count_lean_theorems skips line-start theorems inside nested block/line comments
             # and matches Lean attributes/modifiers.

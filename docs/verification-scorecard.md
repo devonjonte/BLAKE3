@@ -74,7 +74,7 @@ All **13** `tools/verify/prove_*.py` drivers are accounted for below:
 | x86-64 (AVX-512 / AVX2 output) | `prove_output.py`, `prove_output8.py` | 1 + 1 called output provers (4 + 4 planted fault controls) | 16-way AVX-512 & 8-way AVX2 independent per-lane output compression |
 | x86-64 (packed/tweak/xof0) | `prove_packed_x86.py` | 10 called `prove_*` kernel/tweak/Merkle/`xof_many` routines | AVX2 + AVX-512 packed, tweak, Merkle, `xof0`/`xof_many` |
 | RISC-V 64 (RV64I + RVV) | `prove_riscv.py` | scalar + `rvv_vlenb` (128,256) + 2 RVV kernels x 8 `(vlen, vl)` cases | Scalar complete; RVV proved at VLEN 128 (`vl` 3,4) & VLEN 256 (`vl` 5,8); open: VLEN 128 `vl` 2; VLEN 256 `vl` 2,3,4,6,7; VLEN >= 512 |
-| Arm Cortex-M (Thumb-2 + MVE) | `prove_thumb.py` | 11/11 exported `.global` entries proved + planted fault control | 11/11 exported Cortex-M entry points proved |
+| Arm Cortex-M (Thumb-2 + MVE) | `prove_thumb.py` | 9/9 exported `.global` entries proved + planted fault control | 9/9 exported Cortex-M entry points proved |
 
 ---
 
