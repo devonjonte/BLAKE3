@@ -43,9 +43,10 @@ and assumption ledger.
 | `merkle` | `tools/verify/api/merkle_check.py` | 15 | 20 | 21 |
 | `hex` | `tools/verify/api/hex_check.py` | 13 | 16 | 20 |
 | `output` | `tools/verify/api/output_check.py` | 15 | 25 | 24 |
+| `core_complete` | `tools/verify/api/core_complete_check.py` | 31 | 72 | 38 |
 | `stdio` | `tools/verify/api/stdio_check.py` | 12 | 41 | 23 |
 | `x86_scalar` | `tools/verify/api/x86_scalar_check.py` | 2 | 2 | 6 |
-| **Total (13 suites)** | `tools/verify/api/run.py --suite all` | — | **398** | **250** |
+| **Total (14 suites)** | `tools/verify/api/run.py --suite all` | — | **470** | **288** |
 
 ### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)
 
