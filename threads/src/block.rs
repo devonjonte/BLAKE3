@@ -1,4 +1,4 @@
-//! Owning heap-backed batch types for `blake3-servil`: [`OwnedBatch`] and
+//! Owning heap-backed batch types for `blake3-servil-multithreaded`: [`OwnedBatch`] and
 //! [`Packed`], both implementing `blake3-servil-core`'s single [`Prepared`]
 //! trait alongside the re-exported zero-alloc [`Batch`], [`Block`], and [`Part`].
 
@@ -8,7 +8,7 @@ pub use blake3_servil_core::throughput::{Batch, Block, Blocks, Part, Prepared};
 
 /// Sealed marker for `'static` batch types whose backing storage is immutable
 /// and address-stable across moves, required by [`Pipeline::batch`](crate::throughput::Pipeline::batch).
-/// Lives exclusively in `blake3-servil` so `blake3-servil-core`'s [`Prepared`]
+/// Lives exclusively in `blake3-servil-multithreaded` so `blake3-servil-core`'s [`Prepared`]
 /// trait stays 100% safe.
 pub(crate) mod sealed {
     pub unsafe trait PipelineBatch: super::Prepared + 'static {}
@@ -35,8 +35,8 @@ impl PipelineBatch for Part<'static> {}
 /// and [`Pipeline`](crate::throughput::Pipeline).
 ///
 /// ```
-/// # blake3_servil::initialize();
-/// use blake3_servil::{Mode, convenience, throughput::{self, OwnedBatch}};
+/// # blake3_servil_multithreaded::initialize();
+/// use blake3_servil_multithreaded::{Mode, convenience, throughput::{self, OwnedBatch}};
 /// let mut batch = OwnedBatch::new(100, 3);
 /// for i in 0..3 {
 ///     batch.set(i, &[i as u8; 100]);
@@ -214,23 +214,23 @@ impl<const N: usize> Packed<N> {
     ///
     /// Invalid widths (including retired `8`/`24`/`40`/`48`) fail at compile time:
     /// ```compile_fail,E0080
-    /// use blake3_servil::throughput::Packed;
+    /// use blake3_servil_multithreaded::throughput::Packed;
     /// let _ = Packed::<17>::new(1);
     /// ```
     /// ```compile_fail,E0080
-    /// use blake3_servil::throughput::Packed;
+    /// use blake3_servil_multithreaded::throughput::Packed;
     /// let _ = Packed::<8>::new(1);
     /// ```
     /// ```compile_fail,E0080
-    /// use blake3_servil::throughput::Packed;
+    /// use blake3_servil_multithreaded::throughput::Packed;
     /// let _ = Packed::<24>::new(1);
     /// ```
     /// ```compile_fail,E0080
-    /// use blake3_servil::throughput::Packed;
+    /// use blake3_servil_multithreaded::throughput::Packed;
     /// let _ = Packed::<40>::new(1);
     /// ```
     /// ```compile_fail,E0080
-    /// use blake3_servil::throughput::Packed;
+    /// use blake3_servil_multithreaded::throughput::Packed;
     /// let _ = Packed::<48>::new(1);
     /// ```
     pub fn new(count: usize) -> Self {
@@ -469,7 +469,7 @@ mod test {
         batch.set(2, &[0x99u8; 100]);
         let mut out_core = [[0u8; 32]; 6];
         // Passing `&OwnedBatch` straight into `blake3_servil_core::throughput::hash_many`
-        // proves `blake3-servil` and `blake3-servil-core` share one unified `Prepared` trait.
+        // proves `blake3-servil-multithreaded` and `blake3-servil-core` share one unified `Prepared` trait.
         blake3_servil_core::throughput::hash_many(Mode::Plain, &batch, &mut out_core);
         let mut out_parts = [[0u8; 32]; 6];
         hash_many(Mode::Plain, &batch.part(0..2), &mut out_parts[..2]);

@@ -9,7 +9,7 @@ use crate::throughput::{Cv, TreeHasher};
 /// piece, in order, then [`finalize`](Hasher::finalize). The pieces may be
 /// of any lengths; the hash is the same as [`hash`](convenience::hash) of them all at once.
 /// Every call runs on the calling thread and returns with its input
-/// incorporated. For other cores, the crate `blake3-servil` has
+/// incorporated. For other cores, the crate `blake3-servil-multithreaded` has
 /// `throughput::update_multithreaded`; for many messages at once,
 /// `throughput::update_each`.
 ///

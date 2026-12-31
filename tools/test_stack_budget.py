@@ -17,7 +17,7 @@ StackSizes [
     Size: 0x1000
   }
   Entry {
-    Functions: [_RNvNtCs760tuxHRkot_13blake3_servil5lanes8run_work]
+    Functions: [_RNvNtCs760tuxHRkot_27blake3_servil_multithreaded5lanes8run_work]
     Size: 0x800
   }
   Entry {
@@ -31,7 +31,7 @@ SAMPLE_SIZE_FIRST = """
 StackSizes [
   Entry {
     Size: 0x4001
-    Functions: [_RNvNtCs760tuxHRkot_13blake3_servil5lanes7too_big]
+    Functions: [_RNvNtCs760tuxHRkot_27blake3_servil_multithreaded5lanes7too_big]
   }
 ]
 """
@@ -130,7 +130,7 @@ class StackBudgetTests(unittest.TestCase):
         # must be budgeted under `threads` (16 KiB).
         raw_pin_roomfut = (
             "_RNvXs0_NtCskADBYZwJmSU_4core6future"
-            "INtNtCskADBYZwJmSU_4core3pin3PinQNtNtCs760tuxHRkot_13blake3_servil8pipeline7RoomFutE"
+            "INtNtCskADBYZwJmSU_4core3pin3PinQNtNtCs760tuxHRkot_27blake3_servil_multithreaded8pipeline7RoomFutE"
             "NtNtCskADBYZwJmSU_4core6future6Future4poll"
         )
         self.assertEqual(
@@ -147,12 +147,12 @@ class StackBudgetTests(unittest.TestCase):
         self.assertIsNone(stack_budget.classify_symbol(raw_std_instantiated_in_b3sum))
 
     def test_inlined_shipped_closures_fn_items_and_tightest_cap_selection(self) -> None:
-        # Real ELF symbol: `LocalKey::with` inlining `blake3_servil::lanes::with_scratch::{closure}`
+        # Real ELF symbol: `LocalKey::with` inlining `blake3_servil_multithreaded::lanes::with_scratch::{closure}`
         raw_localkey_with_scratch = (
             "_RINvMs2_NtNtCs8ZKwes1zzDd_3std6thread5localINtB6_8LocalKey"
-            "INtNtCskADBYZwJmSU_4core4cell7RefCellNtNtCskmg1lIIckmr_13blake3_servil5lanes7ScratchEE"
+            "INtNtCskADBYZwJmSU_4core4cell7RefCellNtNtCskmg1lIIckmr_27blake3_servil_multithreaded5lanes7ScratchEE"
             "4withNCINvB1x_12with_scratchjANtNtCshuPuHNVDJsN_18blake3_servil_core10throughput2Cvj2_"
-            "NCINvB1x_8tree_cvsB2L_NCNvB1x_14subtree_halves0E0NCB3I_s_0E0B2L_EB1z_"
+            "NCINvB1x_8tree_cvsB2Z_NCNvB1x_14subtree_halves0E0NCB3W_s_0E0B2Z_EB1z_"
         )
         self.assertEqual(
             stack_budget.classify_symbol(raw_localkey_with_scratch),
@@ -163,7 +163,7 @@ class StackBudgetTests(unittest.TestCase):
         self.assertIn("threads:", violations[0])
 
         # Real ELF symbol: pool worker body `__rust_begin_short_backtrace::<initialize::{closure#1}>`
-        raw_worker_body = "_RINvNtNtCs8ZKwes1zzDd_3std3sys9backtrace28___rust_begin_short_backtraceNCNvNtCskmg1lIIckmr_13blake3_servil5lanes10initializes1_0uEB1d_"
+        raw_worker_body = "_RINvNtNtCs8ZKwes1zzDd_3std3sys9backtrace28___rust_begin_short_backtraceNCNvNtCskmg1lIIckmr_27blake3_servil_multithreaded5lanes10initializes1_0uEB1d_"
         self.assertEqual(
             stack_budget.classify_symbol(raw_worker_body),
             ("threads", stack_budget.CAP_THREADS),
@@ -171,7 +171,7 @@ class StackBudgetTests(unittest.TestCase):
 
         # Shipped closure inside a tuple generic arg, fn item inside an array generic arg,
         # and blanket `<&mut F as FnMut>::call_mut` where F is a shipped closure:
-        raw_tuple_closure = "_RINvNtCskADBYZwJmSU_4core3mem4dropTNCNvNtCs760tuxHRkot_13blake3_servil5lanes3foo0jEE"
+        raw_tuple_closure = "_RINvNtCskADBYZwJmSU_4core3mem4dropTNCNvNtCs760tuxHRkot_27blake3_servil_multithreaded5lanes3foo0jEE"
         self.assertEqual(stack_budget.classify_symbol(raw_tuple_closure), ("threads", stack_budget.CAP_THREADS))
 
         raw_array_fn_item = "_RINvNtCskADBYZwJmSU_4core3mem4dropANvCsdKSb5PDnG5P_18blake3_servil_core4workj2_E"
@@ -179,7 +179,7 @@ class StackBudgetTests(unittest.TestCase):
 
         raw_fnmut_ref = (
             "_RNvXs0_NtNtCskADBYZwJmSU_4core3ops8function"
-            "QNCNvNtCs760tuxHRkot_13blake3_servil5lanes3foo0"
+            "QNCNvNtCs760tuxHRkot_27blake3_servil_multithreaded5lanes3foo0"
             "INtB5_5FnMutTuEE8call_mut"
         )
         self.assertEqual(stack_budget.classify_symbol(raw_fnmut_ref), ("threads", stack_budget.CAP_THREADS))
@@ -188,13 +188,13 @@ class StackBudgetTests(unittest.TestCase):
         # must choose the tighter 16 KiB `threads` cap (regardless of argument order).
         raw_mixed_b3sum_then_threads = (
             "_RINvNtCskADBYZwJmSU_4core3mem4swap"
-            "TNtCs9C2ZzjvkBXS_5b3sum4ArgsNtNtCs760tuxHRkot_13blake3_servil5lanes7ScratchEE"
+            "TNtCs9C2ZzjvkBXS_5b3sum4ArgsNtNtCs760tuxHRkot_27blake3_servil_multithreaded5lanes7ScratchEE"
         )
         self.assertEqual(
             stack_budget.classify_symbol(raw_mixed_b3sum_then_threads),
             ("threads", stack_budget.CAP_THREADS),
         )
-        demangled_mixed = "std::foo::<b3sum::Args, blake3_servil::lanes::Scratch>"
+        demangled_mixed = "std::foo::<b3sum::Args, blake3_servil_multithreaded::lanes::Scratch>"
         self.assertEqual(
             stack_budget.classify_symbol(demangled_mixed),
             ("threads", stack_budget.CAP_THREADS),
@@ -218,7 +218,7 @@ class StackBudgetTests(unittest.TestCase):
             stack_budget.classify_symbol("_RNvB_18blake3_servil_core3foo")
 
     def test_legacy_trait_impl_drop_with_rust_escapes_caught(self) -> None:
-        legacy_impl = "_$LT$blake3_servil..pipeline..Pipeline$LT$T$C$B$C$P$GT$$u20$as$u20$core..ops..drop..Drop$GT$"
+        legacy_impl = "_$LT$blake3_servil_multithreaded..pipeline..Pipeline$LT$T$C$B$C$P$GT$$u20$as$u20$core..ops..drop..Drop$GT$"
         raw_legacy_drop = f"_ZN{len(legacy_impl)}{legacy_impl}4drop17h0123456789abcdefE"
         self.assertEqual(
             stack_budget.classify_symbol(raw_legacy_drop),
@@ -240,7 +240,7 @@ StackSizes [
     Size: 0x10
   }
   Entry {
-    Functions: [_RNvNtCs760tuxHRkot_13blake3_servil5lanes7too_big]
+    Functions: [_RNvNtCs760tuxHRkot_27blake3_servil_multithreaded5lanes7too_big]
     Size: 0x5000
   }
   Entry {
@@ -253,7 +253,7 @@ StackSizes [
         self.assertEqual(
             entries,
             [
-                (0x5000, "_RNvNtCs760tuxHRkot_13blake3_servil5lanes7too_big"),
+                (0x5000, "_RNvNtCs760tuxHRkot_27blake3_servil_multithreaded5lanes7too_big"),
                 (0x40, "_RNvNtCs6LKpzGEycGt_18blake3_servil_core4tree5small"),
             ],
         )
@@ -264,9 +264,9 @@ StackSizes [
 
     def test_classifies_threads_v0_and_demangled_pipeline_as_threads(self) -> None:
         for sym in (
-            "_RNvMsr_NtCs760tuxHRkot_13blake3_servil8pipelineINtB5_8PipelinejuNtNtCs6LKpzGEycGt_18blake3_servil_core5block5BatchE12poll_message",
-            "<blake3_servil::pipeline::Pipeline<usize, (), blake3_servil_core::block::Batch>>::poll_message",
-            "<blake3_servil::pipeline::Pipeline<u32, (), blake3_servil_core::block::Batch> as core::ops::drop::Drop>::drop",
+            "_RNvMsr_NtCs760tuxHRkot_27blake3_servil_multithreaded8pipelineINtB5_8PipelinejuNtNtCs6LKpzGEycGt_18blake3_servil_core5block5BatchE12poll_message",
+            "<blake3_servil_multithreaded::pipeline::Pipeline<usize, (), blake3_servil_core::block::Batch>>::poll_message",
+            "<blake3_servil_multithreaded::pipeline::Pipeline<u32, (), blake3_servil_core::block::Batch> as core::ops::drop::Drop>::drop",
         ):
             self.assertEqual(
                 stack_budget.classify_symbol(sym),
@@ -290,7 +290,7 @@ StackSizes [
             (0x20, "main"),
             (0x200, "_RNvMsq_CsdKSb5PDnG5P_18blake3_servil_coreNtB5_12OutputReader4fill"),
             (0x300, "_RNvMs1_NtCsdKSb5PDnG5P_18blake3_servil_core11incrementalNtB5_6Hasher8finalize"),
-            (0x400, "_RNvNtCs760tuxHRkot_13blake3_servil5lanes8run_work"),
+            (0x400, "_RNvNtCs760tuxHRkot_27blake3_servil_multithreaded5lanes8run_work"),
         ]
         code, headline, details = stack_budget.evaluate_stack_sizes(_make_entries(base_items))
         self.assertEqual(code, 0, headline)
@@ -362,7 +362,7 @@ StackSizes [
         base_items = [
             (0x200, "_RNvMsq_CsdKSb5PDnG5P_18blake3_servil_coreNtB5_12OutputReader4fill"),
             (0x300, "_RNvMs1_NtCsdKSb5PDnG5P_18blake3_servil_core11incrementalNtB5_6Hasher8finalize"),
-            (0x400, "_RNvNtCs760tuxHRkot_13blake3_servil5lanes8run_work"),
+            (0x400, "_RNvNtCs760tuxHRkot_27blake3_servil_multithreaded5lanes8run_work"),
             (0x400, "_RNvCs760tuxHRkot_18stack_budget_probe28probe_threads_pipeline_rooms"),
             (0x100, "_RNCNvCs760tuxHRkot_18stack_budget_probe28probe_threads_pipeline_owned0B3_"),
             (0x100, "core::future::poll::<stack_budget_probe::probe_threads_pipeline_owned::{{closure}}>"),
@@ -393,8 +393,8 @@ StackSizes [
             }),
             json.dumps({
                 "reason": "compiler-artifact",
-                "target": {"name": "blake3_servil", "kind": ["lib"]},
-                "filenames": ["/tmp/target/release/deps/libblake3_servil-bbb.rlib"],
+                "target": {"name": "blake3_servil_multithreaded", "kind": ["lib"]},
+                "filenames": ["/tmp/target/release/deps/libblake3_servil_multithreaded-bbb.rlib"],
             }),
             json.dumps({
                 "reason": "compiler-artifact",
@@ -410,7 +410,7 @@ StackSizes [
             [
                 Path("/tmp/target/release/examples/stack_budget_probe"),
                 Path("/tmp/target/release/deps/libblake3_servil_core-aaa.rlib"),
-                Path("/tmp/target/release/deps/libblake3_servil-bbb.rlib"),
+                Path("/tmp/target/release/deps/libblake3_servil_multithreaded-bbb.rlib"),
             ],
         )
 

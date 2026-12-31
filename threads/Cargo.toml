@@ -1,8 +1,8 @@
 [package]
-name = "blake3-servil"
+name = "blake3-servil-multithreaded"
 version = "0.21.0+dev"
 authors = ["John Servil", "Devon Jonte", "Sam Shackleton"]
-description = "the BLAKE3 hash function on every core: blake3-servil-core's kernels behind a shared thread pool"
+description = "Multithreaded BLAKE3 hashing, std::io adapters, and streaming Pipeline built on blake3-servil-core"
 repository = "https://github.com/servil-software-factory/BLAKE3"
 license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
 # The repository's page: what BLAKE3-Servil is, for whoever finds this crate.

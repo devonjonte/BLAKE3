@@ -13,7 +13,7 @@ with one fail-closed Python program:
      hygiene (zero forbidden terminology, exact digest-bound tag URL).
   5. With `--execute` (refuses without it; default is `--dry-run`):
      a. Fast-forwards `origin/main` to `COMMIT` and pushes the digest-bound tag.
-     b. Publishes `blake3-servil-version`, `blake3-servil-core`, `blake3-servil`
+     b. Publishes `blake3-servil-version`, `blake3-servil-core`, `blake3-servil-multithreaded`
         in exact topological order using `cargo publish --locked --no-verify` from
         `target/crates-release`, polling crates.io index availability between crates.
      c. Runs `python3 tools/release_artifacts.py TAG --published` to verify crates.io
@@ -51,7 +51,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import blake3_ref  # noqa: E402
 import release_artifacts  # noqa: E402
 
-CRATES_ORDER = ("blake3-servil-version", "blake3-servil-core", "blake3-servil")
+CRATES_ORDER = ("blake3-servil-version", "blake3-servil-core", "blake3-servil-multithreaded")
 MANIFESTS = ("Cargo.toml", "version/Cargo.toml", "threads/Cargo.toml")
 CROCKFORD_52 = release_artifacts.CROCKFORD_52
 VERSION_RE = re.compile(rf'^version\s*=\s*"(\d+\.\d+\.\d+)\+(b3-{CROCKFORD_52}|[0-9a-f]{{40}})"\s*$', re.M)

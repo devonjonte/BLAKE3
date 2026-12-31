@@ -14,8 +14,8 @@
 //! machine`); the order the pool serves sources in, which makes the
 //! shares fair, has its own test with no clock (lanes::sources::test).
 
-use blake3_servil::Mode;
-use blake3_servil::throughput::{Block, Blocks, hash_each_multithreaded, hash_multithreaded};
+use blake3_servil_multithreaded::Mode;
+use blake3_servil_multithreaded::throughput::{Block, Blocks, hash_each_multithreaded, hash_multithreaded};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
@@ -90,7 +90,7 @@ fn blocks(len: usize, seed: u8) -> Vec<Block> {
 
 #[test]
 fn two_callers_share_the_pool() {
-    blake3_servil::initialize_multithreaded(None);
+    blake3_servil_multithreaded::initialize_multithreaded(None);
     if std::thread::available_parallelism().map_or(1, |n| n.get()) < 4 {
         return; // a pool of one or two: nothing to share
     }

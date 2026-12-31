@@ -1,11 +1,11 @@
-use blake3_servil::{
+use blake3_servil_multithreaded::{
     Mode,
     convenience::{Hasher, hash_with},
     throughput::*,
 };
 #[test]
 fn splitting_work_across_threads_preserves_each_message() {
-    blake3_servil::initialize_multithreaded(Some(3.try_into().unwrap()));
+    blake3_servil_multithreaded::initialize_multithreaded(Some(3.try_into().unwrap()));
     const SPLIT: usize = 512 * 1024;
     for mode in [Mode::Plain, Mode::Keyed(&[4; 32]), Mode::DeriveKey("pool test")] {
         // Cross the total-size cutoff with small slots too, where pieces split between messages.

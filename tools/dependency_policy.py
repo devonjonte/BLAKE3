@@ -9,7 +9,7 @@
 What is checked is the locked release workspace (root `Cargo.toml`
 and `tools/release/Cargo.lock`), under every feature, covering all four crates
 in the workspace (`blake3-servil-version`, `blake3-servil-core`,
-`blake3-servil`, and `test_vectors`).
+`blake3-servil-multithreaded`, and `test_vectors`).
 
 Each invocation stages its own private temporary directory under target/ (cleaned up on exit), holding a
 copy of the tracked files as the working tree has them, so concurrent runs never collide and a planted
@@ -37,7 +37,7 @@ AUDITS = Path("tools") / "release" / "supply-chain"
 OURS = {
     "blake3-servil-version": "version",
     "blake3-servil-core": ".",
-    "blake3-servil": "threads",
+    "blake3-servil-multithreaded": "threads",
     "test_vectors": "test_vectors",
 }
 
@@ -238,7 +238,7 @@ def _write_path_crate(crate_dir, name, licence):
 
 def a_vulnerable_version(stage):
     # RUSTSEC-2026-0007 (vulnerability advisory on bytes 1.11.0, zero transitive deps).
-    # Plant it as a dev-dependency of blake3-servil in the release lock and exempt it at
+    # Plant it as a dev-dependency of blake3-servil-multithreaded in the release lock and exempt it at
     # safe-to-run so the vulnerability advisory is the sole failure.
     pkg_block = (
         '\n[[package]]\nname = "bytes"\nversion = "1.11.0"\n'
@@ -247,7 +247,7 @@ def a_vulnerable_version(stage):
     )
     checkout, lock = stage / "release" / "checkout", stage / "release" / "checkout" / "Cargo.lock"
     add_section_dep(checkout / "threads" / "Cargo.toml", "dev-dependencies", 'bytes = "=1.11.0"')
-    edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "bytes",\n')
+    edit(lock, r'(name = "blake3-servil-multithreaded"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "bytes",\n')
     with open(lock, "a") as f:
         f.write(pkg_block)
     strip_audit_evidence(stage, "bytes", replace_with=[("1.11.0", "agent-safe-to-run")])
@@ -262,7 +262,7 @@ def a_crate_by_path_inside(stage):
     checkout, lock = stage / "release" / "checkout", stage / "release" / "checkout" / "Cargo.lock"
     _write_path_crate(checkout / "copied", "copied", "MIT")
     add_section_dep(checkout / "threads" / "Cargo.toml", "dev-dependencies", 'copied = { path = "../copied" }')
-    edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "copied",\n')
+    edit(lock, r'(name = "blake3-servil-multithreaded"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "copied",\n')
     with open(lock, "a") as f:
         f.write('\n[[package]]\nname = "copied"\nversion = "0.1.0"\n')
 
@@ -274,7 +274,7 @@ def a_dev_only_gpl_crate_outside(stage):
     _write_path_crate(outside, "dev_gpl", "GPL-3.0-only")
     manifest, lock = stage / "release" / "checkout" / "threads" / "Cargo.toml", stage / "release" / "checkout" / "Cargo.lock"
     add_section_dep(manifest, "dev-dependencies", 'dev_gpl = { path = "../../../outside/dev_gpl" }')
-    edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "dev_gpl",\n')
+    edit(lock, r'(name = "blake3-servil-multithreaded"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "dev_gpl",\n')
     with open(lock, "a") as f:
         f.write('\n[[package]]\nname = "dev_gpl"\nversion = "0.1.0"\n')
 
@@ -309,17 +309,17 @@ def optional_feature_only_safe_to_run(stage):
 
 
 def hex_in_what_ships(stage):
-    """hex is safe-to-run only (tests); adding it to blake3-servil's normal dependencies must fail audits."""
+    """hex is safe-to-run only (tests); adding it to blake3-servil-multithreaded's normal dependencies must fail audits."""
     pkg = locked_package(stage / "release" / "checkout" / "Cargo.lock", "hex")
     ver = pkg["version"]
     strip_audit_evidence(stage, "hex", replace_with=[(ver, "agent-safe-to-run")])
     checkout, lock = stage / "release" / "checkout", stage / "release" / "checkout" / "Cargo.lock"
     add_section_dep(checkout / "threads" / "Cargo.toml", "dependencies", f'hex = "{ver}"')
-    edit(lock, r'(name = "blake3-servil"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "hex",\n')
+    edit(lock, r'(name = "blake3-servil-multithreaded"\nversion = "[^"]*"\ndependencies = \[\n)', r'\g<1> "hex",\n')
 
 
 def libc_in_what_ships(stage):
-    """libc is exempted at safe-to-run only (dev/test); promoting it to blake3-servil's
+    """libc is exempted at safe-to-run only (dev/test); promoting it to blake3-servil-multithreaded's
     normal [dependencies] must fail audits without changing the audit store."""
     ver = locked_version(stage / "release" / "checkout" / "Cargo.lock", "libc")
     checkout = stage / "release" / "checkout"

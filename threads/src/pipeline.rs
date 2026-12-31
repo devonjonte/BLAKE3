@@ -1178,8 +1178,8 @@ process_static! {
 /// done.
 ///
 /// ```
-/// # blake3_servil::initialize_multithreaded(None);
-/// use blake3_servil::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
+/// # blake3_servil_multithreaded::initialize_multithreaded(None);
+/// use blake3_servil_multithreaded::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
 /// // A client's next bytes, or the error of one that went away.
 /// async fn read(client: u32, into: &mut [u8]) -> std::io::Result<usize> {
 ///     if client == 1 {
@@ -1314,11 +1314,11 @@ impl<T, B: 'static, P: PipelineBatch> Pipeline<T, B, P> {
     /// batch type via [`Pipeline::batch`].
     ///
     /// ```
-    /// use blake3_servil::{Mode, throughput::{Limits, Pipeline}};
+    /// use blake3_servil_multithreaded::{Mode, throughput::{Limits, Pipeline}};
     /// fn pipeline_of<B: AsRef<[u8]> + 'static>(_first: B) -> Pipeline<(), B> {
     ///     Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 })
     /// }
-    /// # blake3_servil::initialize_multithreaded(None);
+    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
     /// let _ = pipeline_of(vec![0u8; 64]);
     /// ```
     ///
@@ -1326,7 +1326,7 @@ impl<T, B: 'static, P: PipelineBatch> Pipeline<T, B, P> {
     /// this fails for that reason):
     ///
     /// ```compile_fail
-    /// use blake3_servil::{Mode, throughput::{Limits, Pipeline}};
+    /// use blake3_servil_multithreaded::{Mode, throughput::{Limits, Pipeline}};
     /// fn pipeline_of<'a>(_first: &'a [u8]) -> Pipeline<(), &'a [u8]> {
     ///     Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 })
     /// }
@@ -2857,8 +2857,8 @@ fn prepare_thread() {
 /// Two messages open at once, fed in turns, with `Pipeline` called again while
 /// handling a completed event:
 /// ```
-/// # blake3_servil::initialize_multithreaded(None);
-/// use blake3_servil::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
+/// # blake3_servil_multithreaded::initialize_multithreaded(None);
+/// use blake3_servil_multithreaded::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
 ///
 /// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
 /// block_on(async {
@@ -2896,8 +2896,8 @@ fn prepare_thread() {
 /// A task holding a `Pipeline`, `Message`, and `Room` across `.await` is `Send`
 /// and `'static` (what `tokio::spawn` requires):
 /// ```
-/// # blake3_servil::initialize_multithreaded(None);
-/// use blake3_servil::{Mode, throughput::{Limits, Pipeline, block_on}};
+/// # blake3_servil_multithreaded::initialize_multithreaded(None);
+/// use blake3_servil_multithreaded::{Mode, throughput::{Limits, Pipeline, block_on}};
 /// fn assert_send_static<F: core::future::Future + Send + 'static>(f: F) -> F { f }
 /// async fn read(into: &mut [u8]) -> usize { into[..5].copy_from_slice(b"hello"); 5 }
 ///
@@ -2921,7 +2921,7 @@ fn prepare_thread() {
 ///
 /// A message used after `end` is refused by the compiler:
 /// ```compile_fail,E0382
-/// use blake3_servil::throughput::{Pipeline, Room};
+/// use blake3_servil_multithreaded::throughput::{Pipeline, Room};
 /// async fn bad(pipeline: &mut Pipeline<u64>, room: &mut Room) {
 ///     let mut m = pipeline.message(1, None).await;
 ///     pipeline.end(m);
@@ -2931,7 +2931,7 @@ fn prepare_thread() {
 ///
 /// A lent buffer cannot be freed while its [`Lent`] guard lives:
 /// ```compile_fail,E0505
-/// use blake3_servil::throughput::Pipeline;
+/// use blake3_servil_multithreaded::throughput::Pipeline;
 /// async fn bad(pipeline: &mut Pipeline<u64>) {
 ///     let buffer = vec![0u8; 1024];
 ///     let m = pipeline.message(1, None).await;
@@ -2944,7 +2944,7 @@ fn prepare_thread() {
 ///
 /// nor mutated while its [`Lent`] guard lives:
 /// ```compile_fail,E0502
-/// use blake3_servil::throughput::Pipeline;
+/// use blake3_servil_multithreaded::throughput::Pipeline;
 /// async fn bad(pipeline: &mut Pipeline<u64>) {
 ///     let mut buffer = vec![0u8; 1024];
 ///     let m = pipeline.message(1, None).await;
@@ -2957,8 +2957,8 @@ fn prepare_thread() {
 ///
 /// Held until the event exists, `lent` compiles and drops cleanly before the buffer:
 /// ```
-/// # blake3_servil::initialize_multithreaded(None);
-/// use blake3_servil::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
+/// # blake3_servil_multithreaded::initialize_multithreaded(None);
+/// use blake3_servil_multithreaded::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
 /// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
 /// block_on(async {
 ///     let buffer = vec![9u8; 1 << 20];
@@ -2974,7 +2974,7 @@ fn prepare_thread() {
 ///
 /// `Pipeline::new` (without owner type) exposes no `owned` method:
 /// ```compile_fail,E0599
-/// use blake3_servil::throughput::Pipeline;
+/// use blake3_servil_multithreaded::throughput::Pipeline;
 /// async fn bad(pipeline: &mut Pipeline<u64>) {
 ///     let m = pipeline.message(1, None).await;
 ///     pipeline.owned(m, ());
@@ -2983,7 +2983,7 @@ fn prepare_thread() {
 ///
 /// A batch over borrowed blocks is refused on the default pipeline (`OwnedBatch` required):
 /// ```compile_fail,E0308
-/// use blake3_servil::throughput::{Batch, Block, Pipeline};
+/// use blake3_servil_multithreaded::throughput::{Batch, Block, Pipeline};
 /// async fn bad(pipeline: &mut Pipeline<u64>, blocks: &[Block]) {
 ///     let batch = Batch::from_blocks(blocks, 64);
 ///     let m = pipeline.message(1, None).await;
@@ -2993,7 +2993,7 @@ fn prepare_thread() {
 ///
 /// Even a `Batch<'static>` pipeline refuses non-`'static` borrowed blocks:
 /// ```compile_fail,E0521
-/// use blake3_servil::throughput::{Batch, Block, Pipeline};
+/// use blake3_servil_multithreaded::throughput::{Batch, Block, Pipeline};
 /// async fn bad(pipeline: &mut Pipeline<u64, (), Batch<'static>>, blocks: &[Block]) {
 ///     let batch = Batch::from_blocks(blocks, 64);
 ///     let m = pipeline.message(1, None).await;
@@ -3003,7 +3003,7 @@ fn prepare_thread() {
 ///
 /// Two concurrent waits on one pipeline are refused (`&mut Pipeline`):
 /// ```compile_fail,E0499
-/// use blake3_servil::throughput::Pipeline;
+/// use blake3_servil_multithreaded::throughput::Pipeline;
 /// async fn bad(pipeline: &mut Pipeline<u64>) {
 ///     let slot = pipeline.message(1, None);
 ///     let ev = pipeline.ready();

@@ -1,4 +1,4 @@
-//! Trailing guard-page allocator suite for `blake3-servil` (Approved Default 4).
+//! Trailing guard-page allocator suite for `blake3-servil-multithreaded` (Approved Default 4).
 //!
 //! Runs multithreaded `update_multithreaded` (above the 512 KiB per-subtree
 //! pool-split threshold plus an odd tail) and `Pipeline` (`owned`, `lent`,
@@ -11,7 +11,7 @@ mod golden;
 #[path = "../../tools/guard_alloc_common.rs"]
 mod guard_alloc_common;
 
-use blake3_servil::{Mode, convenience::Hasher, initialize_multithreaded, throughput::*};
+use blake3_servil_multithreaded::{Mode, convenience::Hasher, initialize_multithreaded, throughput::*};
 use guard_alloc_common::{GuardAllocator, verify_guard_page_faults_on_overread};
 use std::num::NonZeroUsize;
 

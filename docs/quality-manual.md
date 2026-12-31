@@ -65,7 +65,7 @@ algorithm:
   (`platform::wide_cpu`: AMD Zen 5 and later); and batches across
   messages on upstream's kernels (`src/many.rs`);
 - a pool of worker threads for multithreaded hashing, in the crate
-  `blake3-servil` (`threads/src/lanes.rs`); every other item of this
+  `blake3-servil-multithreaded` (`threads/src/lanes.rs`); every other item of this
   list is in `blake3-servil-core`, which that crate contains;
 - batches of many messages in one call (`hash_many`, `src/many.rs`),
   collections of messages and many hashers at once (`throughput::hash_each`,
@@ -511,7 +511,7 @@ Z3 layer. Open at the kernel layer: counts or shapes outside each harness's
 stated contract.
 
 Above the assembly kernels, covered Rust entry points in `blake3-servil-core`
-and the `std::io` / owning-batch wrappers in `blake3-servil` (`threads/`)
+and the `std::io` / owning-batch wrappers in `blake3-servil-multithreaded` (`threads/`)
 are verified by the **Rust-to-C2SP Lean 4 API proof suites** under
 `tools/verify/api/` (see [`tools/verify/api/README.md`](../tools/verify/api/README.md)),
 using Charon `0.1.341` + Aeneas `nightly-2026.12.12-b89ab1e` + Rust
@@ -952,7 +952,7 @@ these model tests are run with Shuttle's own scheduling.
   batch tables, then set aside in favor of Shuttle concurrency models and
   Lean 4 API proofs.
 - **Charon + Aeneas to Lean 4**: actively deployed and CI-enforced across
-  `blake3-servil-core` and `blake3-servil`'s `std::io`/owning-batch wrappers
+  `blake3-servil-core` and `blake3-servil-multithreaded`'s `std::io`/owning-batch wrappers
   (`tools/verify/api/run.py`), checking unmodified Rust in both `dev` and
   `release` builds under `leanchecker` + `leanchecker-paranoid` alongside
   `--arm-chunk` release machine-code handoff verification and hundreds of

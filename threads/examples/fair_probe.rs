@@ -4,14 +4,14 @@
 //! over the faster's, and which caller won. Then both callers run free for
 //! a second, call after call: how many calls each completed (fair sharing
 //! completes about as many each). `fair_probe LEN ROUNDS`.
-use blake3_servil::Mode;
-use blake3_servil::throughput::{Block, hash_multithreaded};
+use blake3_servil_multithreaded::Mode;
+use blake3_servil_multithreaded::throughput::{Block, hash_multithreaded};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
 fn main() {
-    blake3_servil::initialize_multithreaded(None);
+    blake3_servil_multithreaded::initialize_multithreaded(None);
     let len: usize = std::env::args().nth(1).map_or(1 << 26, |a| a.parse().unwrap());
     let rounds: usize = std::env::args().nth(2).map_or(100, |a| a.parse().unwrap());
     let barrier = Arc::new(Barrier::new(2));

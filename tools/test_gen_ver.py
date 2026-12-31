@@ -24,7 +24,7 @@ def stub_b3(sha: str) -> str:
 MANIFESTS = {
     "version/Cargo.toml": ("blake3-servil-version", ""),
     "Cargo.toml": ("blake3-servil-core", 'blake3-servil-version = { version = "=0.8.0+dev", path = "version" }'),
-    "threads/Cargo.toml": ("blake3-servil", 'blake3-servil-core = { version = "=0.8.0+dev", path = ".." }'),
+    "threads/Cargo.toml": ("blake3-servil-multithreaded", 'blake3-servil-core = { version = "=0.8.0+dev", path = ".." }'),
 }
 
 
@@ -53,7 +53,7 @@ class Versions(unittest.TestCase):
             f'version = 4\n'
             f'\n[[package]]\nname = "blake3-servil-version"\nversion = "{DEV}"\n'
             f'\n[[package]]\nname = "blake3-servil-core"\nversion = "{DEV}"\ndependencies = [\n "blake3-servil-version",\n]\n'
-            f'\n[[package]]\nname = "blake3-servil"\nversion = "{DEV}"\ndependencies = [\n "blake3-servil-core",\n]\n'
+            f'\n[[package]]\nname = "blake3-servil-multithreaded"\nversion = "{DEV}"\ndependencies = [\n "blake3-servil-core",\n]\n'
         )
         support = tempfile.TemporaryDirectory(dir="/dev/shm" if Path("/dev/shm").is_dir() else None)
         self.addCleanup(support.cleanup)
@@ -158,7 +158,7 @@ class Versions(unittest.TestCase):
         self.assertEqual(self.git("cat-file", "-t", "refs/tags/" + expected_tag), "tag")
         self.assertIn(expected_tag, output)
         self.assertIn(f'blake3-servil-core = {{ git = "https://example.invalid/repo", rev = "{version_commit}", version = "={full}" }}', output)
-        self.assertIn(f'blake3-servil = {{ git = "https://example.invalid/repo", rev = "{version_commit}", version = "={full}" }}', output)
+        self.assertIn(f'blake3-servil-multithreaded = {{ git = "https://example.invalid/repo", rev = "{version_commit}", version = "={full}" }}', output)
         self.assertNotIn("a-secret-token", output)
         self.assertNotIn("a-clone", output)
         for path in MANIFESTS:

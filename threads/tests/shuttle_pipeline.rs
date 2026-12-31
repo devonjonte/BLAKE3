@@ -350,7 +350,7 @@ pub(crate) use blake3_servil_core::__private::assert_slots;
 pub(crate) use blake3_servil_core::BLOCK_LEN;
 pub(crate) use blake3_servil_core::{CHUNK_LEN, Hash, Mode, OUT_LEN, convenience};
 pub(crate) mod throughput {
-    pub use blake3_servil::throughput::*;
+    pub use blake3_servil_multithreaded::throughput::*;
 }
 
 /// The pool's stand-in.

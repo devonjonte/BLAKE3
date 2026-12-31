@@ -34,7 +34,7 @@ sh tools/ci-locked.sh check -p blake3-servil-core --lib
 sh tools/ci-locked.sh nextest run -p blake3-servil-core -P ci --no-fail-fast
 sh tools/ci-locked.sh nextest run -p blake3-servil-core -P ci --release --no-fail-fast
 sh tools/ci-locked.sh test --doc -p blake3-servil-core
-sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast
-sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --release
-sh tools/ci-locked.sh test --doc -p blake3-servil
+sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --no-fail-fast
+sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --release
+sh tools/ci-locked.sh test --doc -p blake3-servil-multithreaded
 sh tools/ci-locked.sh nextest run -p test_vectors

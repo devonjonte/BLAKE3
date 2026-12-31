@@ -78,10 +78,10 @@ class SeekCoverage(unittest.TestCase):
             for n in ('lib', 'io', 'wrappers', 'block'):
                 path = src / (n+'.rs')
                 path.write_text(n)
-                files.append(dict(crate_name='blake3_servil', name={'Local': 'threads/src/'+n+'.rs'}, contents=n))
+                files.append(dict(crate_name='blake3_servil_multithreaded', name={'Local': 'threads/src/'+n+'.rs'}, contents=n))
             target = dict(key=check.TARGET, value=dict(is_little_endian=True, target_pointer_size=8))
             runtime = dict(overflow_checks=False, ub_checks=False, contract_checks=False)
-            body = dict(crate_name='blake3_servil', preset='Aeneas', target_information=[target],
+            body = dict(crate_name='blake3_servil_multithreaded', preset='Aeneas', target_information=[target],
                         runtime_checks=runtime, files=files, dictionary=[1])
             doc = dict(charon_version=check.CHARON, has_errors=False, translated=body)
             raw = work / 'charon.llbc'

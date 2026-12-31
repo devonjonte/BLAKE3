@@ -4,8 +4,8 @@
 #[path = "../../tests/common/golden.rs"]
 mod golden;
 
-use blake3_servil::Mode;
-use blake3_servil::throughput::{Event, Limits, Pipeline, ROOM_LEN};
+use blake3_servil_multithreaded::Mode;
+use blake3_servil_multithreaded::throughput::{Event, Limits, Pipeline, ROOM_LEN};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,7 +20,7 @@ impl Wake for Count {
 
 #[test]
 fn an_outside_executor_finishes_on_a_one_thread_pool() {
-    blake3_servil::initialize_multithreaded(std::num::NonZeroUsize::new(1));
+    blake3_servil_multithreaded::initialize_multithreaded(std::num::NonZeroUsize::new(1));
     let woken = Arc::new(Count(AtomicUsize::new(0)));
     let waker = woken.clone().into();
     let mut cx = Context::from_waker(&waker);

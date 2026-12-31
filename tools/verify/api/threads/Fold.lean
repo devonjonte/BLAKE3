@@ -1,6 +1,6 @@
 import Contract
 
-/-! Proofs for `blake3-servil`'s multi-threaded pipeline Merkle piece folding
+/-! Proofs for `blake3-servil-multithreaded`'s multi-threaded pipeline Merkle piece folding
     (`threads/src/pipeline.rs`):
     - `pipeline::merge_pieces` (exact inductive lazy binary-counter Merkle merges)
     - `pipeline::push_piece` (exact lazy merge + push preserving stack prefix/height)
@@ -1424,7 +1424,7 @@ private theorem fold_multi_cvs_loop_ind [rt : ThreadsRuntime] (hc : ThreadsContr
     exact hloop'
 
 /-- **Theorem (`ThreadsVerify.fold_multi_cvs_c2sp`):** End-to-end C2SP Merkle-root
-    verification of unmodified `blake3_servil::pipeline::fold_multi_cvs`!
+    verification of unmodified `blake3_servil_multithreaded::pipeline::fold_multi_cvs`!
     For EVERY `1 ≤ whole.len < 64` valid equal-height subtree CVs at level
     `baseLevel` (`baseLevel + whole.len.log2 ≤ 53`) and right-edge `last`,
     the 6-slot stack `[const { None }; 6]` never overflows and `fold_multi_cvs`

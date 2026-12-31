@@ -3380,7 +3380,9 @@ fn no_pool() -> &'static Pool {
         POOL.get().expect("initialize_multithreaded created the pool")
     }
     #[cfg(not(test))]
-    panic!("blake3-servil: call blake3_servil::initialize_multithreaded(None) once, before any multithreaded call or stream: it starts the threads they use")
+    panic!(
+        "blake3-servil: call blake3_servil_multithreaded::initialize_multithreaded(None) once, before any multithreaded call or stream: it starts the threads they use"
+    )
 }
 
 #[cfg(test)]

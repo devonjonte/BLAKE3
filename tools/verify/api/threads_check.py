@@ -1,4 +1,4 @@
-"""Extract unmodified blake3-servil (`threads/`) multi-threaded lane-splitting,
+"""Extract unmodified blake3-servil-multithreaded (`threads/`) multi-threaded lane-splitting,
 FIFO wire-queue, room-refword, park/wake fanout, and lazy Merkle piece-fold APIs
 with Charon + Aeneas, prove 20 Lean claims against C2SP Blake3.lean, and replay
 the exported proof certificate with leanchecker in both dev and release profiles.

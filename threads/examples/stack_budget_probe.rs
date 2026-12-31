@@ -1,4 +1,4 @@
-//! Minimal linked consumer of `blake3-servil` and `blake3-servil-core`
+//! Minimal linked consumer of `blake3-servil-multithreaded` and `blake3-servil-core`
 //! compiled by `tools/stack_budget.py` with `-Z emit-stack-sizes` so every
 //! hot generic monomorphization (`Pipeline<T, B, P>::new`, `with_owners`,
 //! `with_batches`, `message`, `message_with`, `room`, `commit`, `owned`,
@@ -12,12 +12,14 @@
 
 use std::hint::black_box;
 
-use blake3_servil::throughput::{Block, Limits, OwnedBatch, Pipeline, block_on, hash_many_multithreaded, hash_multithreaded, update_multithreaded};
-use blake3_servil::{Mode, convenience};
+use blake3_servil_multithreaded::throughput::{
+    Block, Limits, OwnedBatch, Pipeline, block_on, hash_many_multithreaded, hash_multithreaded, update_multithreaded,
+};
+use blake3_servil_multithreaded::{Mode, convenience};
 
 #[inline(never)]
 fn probe_threads_initialize() {
-    blake3_servil::initialize_multithreaded(None);
+    blake3_servil_multithreaded::initialize_multithreaded(None);
 }
 
 #[inline(never)]

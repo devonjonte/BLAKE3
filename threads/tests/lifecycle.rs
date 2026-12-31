@@ -9,7 +9,7 @@
 //! The two tests start pools of different sizes, and the pool is the
 //! process's: they need a process each, which nextest gives them.
 
-use blake3_servil::{Mode, throughput::*};
+use blake3_servil_multithreaded::{Mode, throughput::*};
 
 #[path = "../../tests/common/golden.rs"]
 mod golden;
@@ -284,9 +284,9 @@ async fn without_owners(mode: Mode<'static>, limits: Limits, data: &[u8], g: &mu
     g.add(hash.as_bytes());
     drop(guard);
     {
-        let mut pb = Pipeline::<usize, (), blake3_servil::throughput::Packed<32>>::new(mode, Limits { messages: 1, rooms: 0 });
+        let mut pb = Pipeline::<usize, (), blake3_servil_multithreaded::throughput::Packed<32>>::new(mode, Limits { messages: 1, rooms: 0 });
         let mb = pb.message(0, None).await;
-        let mut packed = blake3_servil::throughput::Packed::<32>::new(4);
+        let mut packed = blake3_servil_multithreaded::throughput::Packed::<32>::new(4);
         for (i, item) in packed.iter_mut().enumerate() {
             item.fill(i as u8);
         }
@@ -351,7 +351,7 @@ async fn exercise() {
     g.check(0x19d6becb48421c8b);
 }
 fn run(n: usize) {
-    blake3_servil::initialize_multithreaded(Some(n.try_into().unwrap()));
+    blake3_servil_multithreaded::initialize_multithreaded(Some(n.try_into().unwrap()));
     block_on(exercise());
     outside(exercise());
 }
@@ -359,7 +359,7 @@ fn run(n: usize) {
 /// thread finishes the message, and the hash is the whole message's.
 #[test]
 fn a_pipeline_and_its_tokens_move_to_another_thread_mid_message() {
-    blake3_servil::initialize_multithreaded(Some(3.try_into().unwrap()));
+    blake3_servil_multithreaded::initialize_multithreaded(Some(3.try_into().unwrap()));
     let data: Vec<u8> = (0..ROOM_LEN + 37).map(|j| (j % 251) as u8).collect();
     let mode = MODES[1];
     let mut p = Pipeline::<usize, Vec<u8>>::new(mode, Limits { messages: 2, rooms: 2 });
@@ -381,11 +381,11 @@ fn a_pipeline_and_its_tokens_move_to_another_thread_mid_message() {
 }
 #[test]
 fn keyed_pipeline_with_owners_and_batches_mixes_owned_and_packed() {
-    blake3_servil::initialize_multithreaded(Some(3.try_into().unwrap()));
+    blake3_servil_multithreaded::initialize_multithreaded(Some(3.try_into().unwrap()));
     let mode = MODES[1];
-    let mut p = Pipeline::<usize, Vec<u8>, blake3_servil::throughput::Packed<32>>::new(mode, Limits { messages: 4, rooms: 0 });
+    let mut p = Pipeline::<usize, Vec<u8>, blake3_servil_multithreaded::throughput::Packed<32>>::new(mode, Limits { messages: 4, rooms: 0 });
     let owned_msg: Vec<u8> = (0..3000).map(|i| ((i * 19 + 5) & 0xff) as u8).collect();
-    let mut packed = blake3_servil::throughput::Packed::<32>::new(1030);
+    let mut packed = blake3_servil_multithreaded::throughput::Packed::<32>::new(1030);
     for i in 0..1030 {
         let idx = (i as u32).to_le_bytes();
         for j in 0..32 {

@@ -25,7 +25,7 @@ The latest release. Fixes are not carried back to earlier ones.
 
 ## What is in scope
 
-The two libraries (`blake3-servil-core`, `blake3-servil`), the C
+The two libraries (`blake3-servil-core`, `blake3-servil-multithreaded`), the C
 library, and the release tools that decide what users download
 (`tools/release_artifacts.py`, `tools/crates-release.sh`, and the workflows
 that run them). The `b3sum` CLI lives in

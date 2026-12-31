@@ -17,33 +17,39 @@ fn threads() -> usize {
 
 #[test]
 fn one_thread_starts_no_workers() {
-    blake3_servil::initialize();
+    blake3_servil_multithreaded::initialize();
     #[cfg(target_os = "linux")]
     let before = threads();
-    blake3_servil::initialize_multithreaded(Some(NonZeroUsize::MIN));
+    blake3_servil_multithreaded::initialize_multithreaded(Some(NonZeroUsize::MIN));
     let input: Vec<u8> = (0..8u32 << 20).map(|i| (i * 31 + i / 509) as u8).collect();
-    assert_eq!(blake3_servil::throughput::hash_multithreaded(blake3_servil::Mode::Plain, &input), blake3_servil::convenience::hash(&input));
-    blake3_servil::initialize_multithreaded(None);
-    blake3_servil::initialize_multithreaded(Some(NonZeroUsize::MIN));
-    assert_eq!(blake3_servil::throughput::hash_multithreaded(blake3_servil::Mode::Plain, &input), blake3_servil::convenience::hash(&input));
+    assert_eq!(
+        blake3_servil_multithreaded::throughput::hash_multithreaded(blake3_servil_multithreaded::Mode::Plain, &input),
+        blake3_servil_multithreaded::convenience::hash(&input)
+    );
+    blake3_servil_multithreaded::initialize_multithreaded(None);
+    blake3_servil_multithreaded::initialize_multithreaded(Some(NonZeroUsize::MIN));
+    assert_eq!(
+        blake3_servil_multithreaded::throughput::hash_multithreaded(blake3_servil_multithreaded::Mode::Plain, &input),
+        blake3_servil_multithreaded::convenience::hash(&input)
+    );
     // A collection on a pool of one: no spare thread, so lanes::hash_each
     // hashes it on the caller (BLAKE3 #238: no test took that path). Its
     // items below MIN_SPLIT_LEN (512 KiB) total 775 KB, over it, so they go
     // to lanes::hash_each; the 600,000-byte item hashes alone.
     let items: Vec<Vec<u8>> =
         [0usize, 1, 64, 1025, 4096, 70_000, 300_000, 400_000, 600_000].iter().enumerate().map(|(k, &n)| (0..n).map(|i| (i * 7 + k) as u8).collect()).collect();
-    let held: Vec<Vec<blake3_servil::throughput::Block>> = items
+    let held: Vec<Vec<blake3_servil_multithreaded::throughput::Block>> = items
         .iter()
         .map(|x| {
-            let mut b = vec![blake3_servil::throughput::Block::ZERO; x.len().div_ceil(64).max(1)];
-            blake3_servil::throughput::Block::bytes_mut(&mut b)[..x.len()].copy_from_slice(x);
+            let mut b = vec![blake3_servil_multithreaded::throughput::Block::ZERO; x.len().div_ceil(64).max(1)];
+            blake3_servil_multithreaded::throughput::Block::bytes_mut(&mut b)[..x.len()].copy_from_slice(x);
             b
         })
         .collect();
-    let refs: Vec<blake3_servil::throughput::Blocks<'_>> =
-        held.iter().zip(&items).map(|(b, x)| blake3_servil::throughput::Blocks::from_zero_padded(&b[..], x.len()).unwrap()).collect();
+    let refs: Vec<blake3_servil_multithreaded::throughput::Blocks<'_>> =
+        held.iter().zip(&items).map(|(b, x)| blake3_servil_multithreaded::throughput::Blocks::from_zero_padded(&b[..], x.len()).unwrap()).collect();
     let mut out = vec![[0u8; 32]; items.len()];
-    blake3_servil::throughput::hash_each_multithreaded(blake3_servil::Mode::Plain, &refs, &mut out);
+    blake3_servil_multithreaded::throughput::hash_each_multithreaded(blake3_servil_multithreaded::Mode::Plain, &refs, &mut out);
     let mut g = golden::Golden::new("hash_each_on_a_pool_of_one");
     g.add(out.as_flattened());
     g.check(0x36d8838896a1a882);
@@ -54,12 +60,12 @@ fn one_thread_starts_no_workers() {
     // bytes after a 1-byte update (subtrees cut at other counters).
     let big: Vec<u8> = (0..3usize << 20 | 6).map(|i| (i * 13 + i / 4093) as u8).collect();
     let mut g = golden::Golden::new("hasher_on_a_pool_of_one");
-    let mut h = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain);
-    blake3_servil::throughput::update_multithreaded(&mut h, &big[..1 << 20]);
+    let mut h = blake3_servil_multithreaded::convenience::Hasher::new(blake3_servil_multithreaded::Mode::Plain);
+    blake3_servil_multithreaded::throughput::update_multithreaded(&mut h, &big[..1 << 20]);
     g.add(h.finalize().as_bytes());
-    let mut h = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain);
-    blake3_servil::throughput::update_multithreaded(&mut h, &big[..1]);
-    blake3_servil::throughput::update_multithreaded(&mut h, &big[1..]);
+    let mut h = blake3_servil_multithreaded::convenience::Hasher::new(blake3_servil_multithreaded::Mode::Plain);
+    blake3_servil_multithreaded::throughput::update_multithreaded(&mut h, &big[..1]);
+    blake3_servil_multithreaded::throughput::update_multithreaded(&mut h, &big[1..]);
     g.add(h.finalize().as_bytes());
     g.check(0x43fd488273159b1a);
     // No other thread: no workers, no SME2 thread.
@@ -68,7 +74,7 @@ fn one_thread_starts_no_workers() {
     // Where panics unwind.
     #[cfg(panic = "unwind")]
     {
-        let other = std::panic::catch_unwind(|| blake3_servil::initialize_multithreaded(NonZeroUsize::new(3)));
+        let other = std::panic::catch_unwind(|| blake3_servil_multithreaded::initialize_multithreaded(NonZeroUsize::new(3)));
         assert!(other.is_err(), "another number panics");
     }
 }

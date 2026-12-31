@@ -78,7 +78,7 @@ if [ -n "$relock" ]; then
 	exit 0
 fi
 cp "$stage/checkout/tools/release/Cargo.lock" "$stage/checkout/Cargo.lock"
-packages="-p blake3-servil-version -p blake3-servil-core -p blake3-servil"
+packages="-p blake3-servil-version -p blake3-servil-core -p blake3-servil-multithreaded"
 # The dependencies' archives, exactly the lock's: the one step that asks
 # the network, and it may change nothing.
 cargo fetch --quiet --locked --manifest-path "$stage/checkout/Cargo.toml"

@@ -1,14 +1,11 @@
-//! `blake3-servil` is a fast [BLAKE3] implementation for 64-bit Arm and
-//! x86-64, implementing the mathematical [C2SP BLAKE3 specification][BLAKE3]
-//! (formalized in Lean 4 in `c2sp/BLAKE3/`), with a call for each way
-//! programs hash (the table below).
+//! `blake3-servil-multithreaded` adds multithreaded hashing, `std::io`
+//! adapters, owning batches, and the streaming [`throughput::Pipeline`] on top
+//! of [`blake3_servil_core`] (re-exported here whole), implementing the
+//! mathematical [C2SP BLAKE3 specification][BLAKE3] (formalized in Lean 4 in
+//! `c2sp/BLAKE3/`).
 //!
-//! It is two crates in one: [`blake3_servil_core`], which hashes on the
-//! calling thread (the assembly kernels, each proved against the
-//! specification, and every one-thread call), re-exported here whole; and
-//! this crate's own part, a pool of threads and the multithreaded form of
-//! each call. A program that wants no thread started depends on the core
-//! alone.
+//! Programs that only need single-threaded hashing depend on
+//! [`blake3_servil_core`] directly.
 //!
 //! See [`# Contract`](#contract) below for everything this crate promises
 //! callers — and what stays internal.
@@ -18,13 +15,13 @@
 //! ```
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! // Once per process, before any other call (see Startup self-test).
-//! blake3_servil::initialize();
+//! blake3_servil_multithreaded::initialize();
 //!
 //! // Hash an input all at once.
-//! let hash1 = blake3_servil::convenience::hash(b"foobarbaz");
+//! let hash1 = blake3_servil_multithreaded::convenience::hash(b"foobarbaz");
 //!
 //! // Hash an input incrementally.
-//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain);
+//! let mut hasher = blake3_servil_multithreaded::convenience::Hasher::new(blake3_servil_multithreaded::Mode::Plain);
 //! hasher.update(b"foo");
 //! hasher.update(b"bar");
 //! hasher.update(b"baz");
@@ -34,24 +31,24 @@
 //!
 //! // Extended output. OutputReader also implements Read and Seek.
 //! let mut output = [0; 1000];
-//! let mut hasher = blake3_servil::convenience::Hasher::new(blake3_servil::Mode::Plain);
+//! let mut hasher = blake3_servil_multithreaded::convenience::Hasher::new(blake3_servil_multithreaded::Mode::Plain);
 //! hasher.update(b"foobarbaz");
 //! let mut output_reader = hasher.finalize_xof();
 //! output_reader.fill(&mut output);
 //! assert_eq!(hash1, output[..32]);
 //!
 //! // Access the raw 32-byte digest.
-//! assert_eq!(hash1.as_bytes().len(), blake3_servil::OUT_LEN);
+//! assert_eq!(hash1.as_bytes().len(), blake3_servil_multithreaded::OUT_LEN);
 //!
 //! // Many short messages in one call: an OwnedBatch lays them out in Blocks.
-//! use blake3_servil::{throughput::{self, OwnedBatch}, Mode};
+//! use blake3_servil_multithreaded::{throughput::{self, OwnedBatch}, Mode};
 //! let mut batch = OwnedBatch::new(64, 3);
 //! for i in 0..3 {
 //!     batch.set(i, &[i as u8; 64]);
 //! }
 //! let mut hashes = [[0u8; 32]; 3];
 //! throughput::hash_many(Mode::Plain, &batch, &mut hashes);
-//! assert_eq!(hashes[2], *blake3_servil::convenience::hash(&[2u8; 64]).as_bytes());
+//! assert_eq!(hashes[2], *blake3_servil_multithreaded::convenience::hash(&[2u8; 64]).as_bytes());
 //! # Ok(())
 //! # }
 //! ```
@@ -128,7 +125,7 @@
 //!
 //! # Contract
 //!
-//! Everything below states what callers may rely on from `blake3-servil`
+//! Everything below states what callers may rely on from `blake3-servil-multithreaded`
 //! (preconditions, failure mode, timing, memory, threading, and build
 //! boundaries), followed by what stays internal.
 //!
@@ -202,7 +199,7 @@
 //!
 //! ## Panics (crash-only contract)
 //!
-//! `blake3-servil` inherits `blake3-servil-core`'s crash-only contract: both
+//! `blake3-servil-multithreaded` inherits `blake3-servil-core`'s crash-only contract: both
 //! crates compile out of the box under `panic = "abort"` and Cargo's default
 //! `panic = "unwind"`, `blake3-servil-core` carries zero unwind-cleanup logic,
 //! and `catch_unwind` recovery is unsupported. A broken precondition panics
@@ -263,7 +260,7 @@
 //!
 //! ## Build requirements
 //!
-//! `blake3-servil` requires the standard library (for its worker pool,
+//! `blake3-servil-multithreaded` requires the standard library (for its worker pool,
 //! `std::io` adapters, and owning `Batch`/`Packed` storage; it has no `std`
 //! Cargo feature). For `#![no_std]` with zero `alloc` or bare-metal
 //! `x86_64-unknown-none` / `aarch64-unknown-none`, use `blake3-servil-core`
@@ -488,10 +485,10 @@ pub(crate) fn ran(kind: Ran) {
 /// a call from an unprepared thread prepares its own on first use.
 ///
 /// ```
-/// blake3_servil::initialize_multithreaded(None);
+/// blake3_servil_multithreaded::initialize_multithreaded(None);
 /// let message = vec![0u8; 1 << 20];
-/// let hash = blake3_servil::throughput::hash_multithreaded(blake3_servil::Mode::Plain, &message);
-/// assert_eq!(hash, blake3_servil::convenience::hash(&message));
+/// let hash = blake3_servil_multithreaded::throughput::hash_multithreaded(blake3_servil_multithreaded::Mode::Plain, &message);
+/// assert_eq!(hash, blake3_servil_multithreaded::convenience::hash(&message));
 /// ```
 pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
     static STARTED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -509,57 +506,57 @@ pub fn initialize_multithreaded(threads: Option<core::num::NonZeroUsize>) {
     }
 }
 
-/// Internal test hooks for `blake3-servil`'s own integration tests.
+/// Internal test hooks for `blake3-servil-multithreaded`'s own integration tests.
 /// Undocumented and unstable.
 ///
-/// Retired scattered hidden items are no longer public on `blake3-servil`:
+/// Retired scattered hidden items are no longer public on `blake3-servil-multithreaded`:
 /// ```compile_fail,E0425
-/// let _ = blake3_servil::__all_workers_parked();
+/// let _ = blake3_servil_multithreaded::__all_workers_parked();
 /// ```
 /// ```compile_fail,E0425
-/// let _ = blake3_servil::__is_forked();
+/// let _ = blake3_servil_multithreaded::__is_forked();
 /// ```
 /// ```compile_fail,E0599
-/// use blake3_servil::throughput::Batch;
+/// use blake3_servil_multithreaded::throughput::Batch;
 /// let _ = Batch::in_place;
 /// ```
 /// ```compile_fail,E0624
-/// use blake3_servil::throughput::TreeHasher;
+/// use blake3_servil_multithreaded::throughput::TreeHasher;
 /// let _ = TreeHasher::subtree_cv_under;
 /// ```
 /// ```compile_fail,E0624
-/// use blake3_servil::throughput::TreeHasher;
+/// use blake3_servil_multithreaded::throughput::TreeHasher;
 /// let _ = TreeHasher::try_hash_group;
 /// ```
 ///
 /// Retired 0.19.0 public API items must no longer compile:
 /// ```compile_fail
-/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// use blake3_servil_multithreaded::{Mode, throughput::TreeHasher};
 /// let th = TreeHasher::new(Mode::Plain);
 /// let mut out = [[0u8; 16]; 1];
 /// th.hash_many_trunc16(&[[0u8; 32]; 1][..], &mut out);
 /// ```
 /// ```compile_fail
-/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// use blake3_servil_multithreaded::{Mode, throughput::TreeHasher};
 /// let th = TreeHasher::new(Mode::Plain);
 /// let mut out = [[0u8; 16]; 1];
 /// th.compress_chains_24_addr8_trunc16(&[[0u8; 16]], &[0], 1, &mut out);
 /// ```
 /// ```compile_fail
-/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// use blake3_servil_multithreaded::{Mode, throughput::TreeHasher};
 /// let th = TreeHasher::new(Mode::Plain);
 /// let _ = th.find_counter_range_at(&[0u8; 32], 0, 1, 0, 0);
 /// ```
 /// ```compile_fail
-/// use blake3_servil::throughput::TreeHasher;
+/// use blake3_servil_multithreaded::throughput::TreeHasher;
 /// let _ = TreeHasher::root_output;
 /// ```
 /// ```compile_fail,E0624
-/// use blake3_servil::{Mode, throughput::TreeHasher};
+/// use blake3_servil_multithreaded::{Mode, throughput::TreeHasher};
 /// let _ = TreeHasher::new(Mode::Plain).subtree_halves(1, 0, &[0; 2048]);
 /// ```
 /// ```compile_fail,E0599
-/// use blake3_servil::convenience::Hasher;
+/// use blake3_servil_multithreaded::convenience::Hasher;
 /// let _ = Hasher::update_with;
 /// ```
 #[doc(hidden)]
@@ -628,14 +625,14 @@ pub mod throughput {
     /// cumulative input length exceeds `2^64 - 1` bytes.
     ///
     /// ```
-    /// # blake3_servil::initialize_multithreaded(None);
-    /// use blake3_servil::{Mode, convenience::Hasher, throughput};
+    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
+    /// use blake3_servil_multithreaded::{Mode, convenience::Hasher, throughput};
     /// let input = vec![7u8; 3 << 20];
     /// let mut hasher = Hasher::new(Mode::Plain);
     /// for piece in input.chunks(64 * 1024) {
     ///     throughput::update_multithreaded(&mut hasher, piece);
     /// }
-    /// assert_eq!(hasher.finalize(), blake3_servil::convenience::hash(&input));
+    /// assert_eq!(hasher.finalize(), blake3_servil_multithreaded::convenience::hash(&input));
     /// ```
     pub fn update_multithreaded<'h>(hasher: &'h mut Hasher, input: &[u8]) -> &'h mut Hasher {
         crate::lanes::require();
@@ -646,13 +643,13 @@ pub mod throughput {
     /// threshold: always the same digests as single-threaded `hash_many`.
     ///
     /// ```
-    /// # blake3_servil::initialize_multithreaded(None);
-    /// use blake3_servil::Mode;
-    /// let mut leaves = blake3_servil::throughput::OwnedBatch::new(256, 4096);
+    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
+    /// use blake3_servil_multithreaded::Mode;
+    /// let mut leaves = blake3_servil_multithreaded::throughput::OwnedBatch::new(256, 4096);
     /// (0..4096).for_each(|i| leaves.set(i, &[7u8; 256]));
     /// let mut hashes = vec![[0u8; 32]; 4096];
-    /// blake3_servil::throughput::hash_many_multithreaded(Mode::Plain, &leaves, &mut hashes);
-    /// assert!(hashes.iter().all(|h| h == blake3_servil::convenience::hash(&[7u8; 256]).as_bytes()));
+    /// blake3_servil_multithreaded::throughput::hash_many_multithreaded(Mode::Plain, &leaves, &mut hashes);
+    /// assert!(hashes.iter().all(|h| h == blake3_servil_multithreaded::convenience::hash(&[7u8; 256]).as_bytes()));
     /// ```
     ///
     /// **Speed**: below 512 KiB of compression-block bytes (`count × max(64,
@@ -693,11 +690,11 @@ pub mod throughput {
     /// slice directly without block alignment or padding.
     ///
     /// ```
-    /// # blake3_servil::initialize_multithreaded(None);
-    /// use blake3_servil::{Mode, throughput};
+    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
+    /// use blake3_servil_multithreaded::{Mode, throughput};
     /// let message = vec![0u8; 1 << 20];
     /// let hash = throughput::hash_multithreaded(Mode::Plain, &message);
-    /// assert_eq!(hash, blake3_servil::convenience::hash(&message));
+    /// assert_eq!(hash, blake3_servil_multithreaded::convenience::hash(&message));
     /// ```
     ///
     /// **Speed**, on an Apple M4 Max (16 cores): below 512 KiB (an
@@ -761,8 +758,8 @@ pub mod throughput {
     /// Requires `out.len() == items.len()`.
     ///
     /// ```
-    /// # blake3_servil::initialize_multithreaded(None);
-    /// use blake3_servil::{Mode, throughput::{self, Block, Blocks}};
+    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
+    /// use blake3_servil_multithreaded::{Mode, throughput::{self, Block, Blocks}};
     /// let mut storage: Vec<Vec<Block>> = (0..100).map(|i| vec![Block([i as u8; 64]); (1000 * i as usize).div_ceil(64)]).collect();
     /// let items: Vec<Blocks<'_>> = storage.iter_mut().enumerate().map(|(i, b)| Blocks::from_mut(b, 1000 * i)).collect();
     /// let (mut a, mut b) = (vec![[0u8; 32]; 100], vec![[0u8; 32]; 100]);

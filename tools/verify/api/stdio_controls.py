@@ -1,6 +1,6 @@
 """Planted semantic Rust fault controls for tools/verify/api/stdio_check.py (Rule #6).
 
-Each control mutates one line of blake3-servil (`threads/src/{block,io,wrappers}.rs`)
+Each control mutates one line of blake3-servil-multithreaded (`threads/src/{block,io,wrappers}.rs`)
 in a temporary copy and verifies Lean rejects the proof cleanly at the exact
 intended module.
 """

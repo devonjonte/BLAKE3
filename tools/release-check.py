@@ -797,7 +797,7 @@ CHANGELOG_HEADING_RE = re.compile(
 PARITY_PACKAGES = (
     ("blake3-servil-core", "Cargo.toml"),
     ("blake3-servil-version", "version/Cargo.toml"),
-    ("blake3-servil", "threads/Cargo.toml"),
+    ("blake3-servil-multithreaded", "threads/Cargo.toml"),
 )
 PARITY_PINS = (
     ("Cargo.toml", "blake3-servil-version"),

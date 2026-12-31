@@ -39,9 +39,9 @@ with open(os.environ["CONTROLS_RAN_IN"], "a") as f:
 
 def compiles():
     if os.environ.get("CARGO_TERM_COLOR") == "always":
-        sys.stderr.write(f"\033[1;32m   Compiling\033[0m blake3-servil v0.0.0 ({os.getcwd()})\n")
+        sys.stderr.write(f"\033[1;32m   Compiling\033[0m blake3-servil-multithreaded v0.0.0 ({os.getcwd()})\n")
     else:
-        sys.stderr.write(f"   Compiling blake3-servil v0.0.0 ({os.getcwd()})\n")
+        sys.stderr.write(f"   Compiling blake3-servil-multithreaded v0.0.0 ({os.getcwd()})\n")
     sys.stderr.flush()
 
 def passes():
@@ -358,7 +358,7 @@ class Controls(unittest.TestCase):
         # counted as its own fault caught.
         run = self.run_script("stale")
         self.assertNotEqual(run.returncode, 0)
-        self.assertIn("Cargo compiled nothing of blake3-servil for this run", run.stderr)
+        self.assertIn("Cargo compiled nothing of blake3-servil-multithreaded for this run", run.stderr)
         self.assertNotIn("caught  ", run.stdout)
         self.assert_untouched()
 

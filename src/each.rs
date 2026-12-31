@@ -45,7 +45,7 @@ use crate::{CHUNK_END, CHUNK_LEN, CHUNK_START, CVBytes, CVWords, ChunkState, Has
 /// # Or the Pipeline
 ///
 /// A program with threads to give, whose messages keep arriving, has a
-/// faster way in the crate `blake3-servil` (this library with its thread
+/// faster way in the crate `blake3-servil-multithreaded` (this library with its thread
 /// pool): its `throughput::Pipeline` splits across worker cores (historically
 /// beating pre-batching `update_each` on 1,024 open 1 KiB messages on Ryzen
 /// 9700X / EPYC 9255, November 22, 2026, BLAKE3 #470, and taking a third of

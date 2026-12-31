@@ -22,7 +22,7 @@ def package(name, folder=None, source=None):
 
 
 OURS = [package("blake3-servil-version", "version"), package("blake3-servil-core", "."),
-        package("blake3-servil", "threads"),
+        package("blake3-servil-multithreaded", "threads"),
         package("test_vectors", "test_vectors")]
 ALL_FOUR = set(policy.OURS)
 ALL_FOUR_IDS = [p["id"] for p in OURS]

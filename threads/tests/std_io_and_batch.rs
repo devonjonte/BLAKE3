@@ -1,12 +1,12 @@
-//! Integration tests for `blake3-servil`'s `std`-enabled wrappers:
+//! Integration tests for `blake3-servil-multithreaded`'s `std`-enabled wrappers:
 //! `OutputReader` (`Read` + `Seek`), `Hasher` (`update_reader` + `Write` +
 //! poison fail-stop), owning `Batch::new`, `Packed<N>`, and `TreeHasher`.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
-use blake3_servil::convenience::{self, Hasher};
-use blake3_servil::throughput::{self, OwnedBatch, Packed, TreeHasher};
-use blake3_servil::{Mode, initialize};
+use blake3_servil_multithreaded::convenience::{self, Hasher};
+use blake3_servil_multithreaded::throughput::{self, OwnedBatch, Packed, TreeHasher};
+use blake3_servil_multithreaded::{Mode, initialize};
 
 #[test]
 fn output_reader_read_and_seek_match_official() {
@@ -118,7 +118,7 @@ fn tree_hasher_accepts_owning_batch_and_packed_and_computes_root_hash() {
     let right = tree.last_cv(1, &msg[1024..]);
     assert_eq!(tree.root_hash(&left, &right, msg.len() as u64), convenience::hash(&msg));
 
-    // Verify `throughput::update_each` / `finalize_each` on `blake3_servil::convenience::Hasher`.
+    // Verify `throughput::update_each` / `finalize_each` on `blake3_servil_multithreaded::convenience::Hasher`.
     let mut hashers = [Hasher::new(Mode::Plain), Hasher::new(Mode::Plain)];
     throughput::update_each(&mut hashers, &[(0, b"alpha"), (1, b"beta")]);
     let mut fin = [[0u8; 32]; 2];

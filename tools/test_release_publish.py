@@ -154,7 +154,7 @@ class TestReleasePublish(unittest.TestCase):
             bad_sha.write_text(orig_sha, encoding="utf-8")
 
             # Planted fault 4: staged crate bytes differ from dist/
-            staged_crate = staged / f"blake3-servil-{full_ver}.crate"
+            staged_crate = staged / f"blake3-servil-multithreaded-{full_ver}.crate"
             orig_bytes = staged_crate.read_bytes()
             staged_crate.write_bytes(b"stale")
             with self.assertRaises(ValueError):
@@ -176,7 +176,7 @@ class TestReleasePublish(unittest.TestCase):
             extra.unlink()
 
             # Planted fault 7: missing crate archive
-            (dist / f"blake3-servil-{full_ver}.crate").unlink()
+            (dist / f"blake3-servil-multithreaded-{full_ver}.crate").unlink()
             with self.assertRaises(ValueError):
                 release_publish.verify_dist_inventory(dist, full_ver, staged)
 

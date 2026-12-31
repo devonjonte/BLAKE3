@@ -25,7 +25,7 @@ const fn checked_degree(d: usize) -> usize {
 /// A Platform is permission to run its kernels' instructions, so it stays
 /// `pub(crate)` and is only constructed after asking the CPU (`detect`,
 /// `own_core`, a turn's, and the tests' `sse41()` to `sme2()`). External
-/// crates (including `blake3-servil`) cannot name or forge a `Platform` (#460).
+/// crates (including `blake3-servil-multithreaded`) cannot name or forge a `Platform` (#460).
 pub(crate) enum Platform {
     #[cfg(target_arch = "x86_64")]
     SSE41 = 3,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Enforce single-frame release stack budgets via ELF `.stack_sizes`.
 
-Builds `blake3-servil-core` and `blake3-servil` (`threads/`) with
+Builds `blake3-servil-core` and `blake3-servil-multithreaded` (`threads/`) with
 `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Z emit-stack-sizes"` into a dedicated target
 subdirectory so it never invalidates the main Cargo cache, parses
 `llvm-readobj --stack-sizes` over both `.rlib` archives, resolves Rust v0
@@ -12,7 +12,7 @@ instantiating crate), and enforces the caps approved for #499:
 
 - `blake3_servil_core`: <= 128 KiB (131,072 bytes)
 - `blake3_servil_core` `Hasher` non-update methods: <= 32 KiB (32,768 bytes)
-- `blake3_servil` (`threads/`): <= 16 KiB (16,384 bytes)
+- `blake3_servil_multithreaded` (`threads/`): <= 16 KiB (16,384 bytes)
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ CAP_CORE_B3SUM = 128 * 1024  # 131,072 B
 CAP_HASHER = 32 * 1024       #  32,768 B
 CAP_THREADS = 16 * 1024      #  16,384 B
 
-SHIPPED_CRATES = frozenset({"blake3_servil_core", "blake3_servil", "stack_budget_probe"})
+SHIPPED_CRATES = frozenset({"blake3_servil_core", "blake3_servil_multithreaded", "stack_budget_probe"})
 EXPECTED_BUCKETS = frozenset({"core", "core::Hasher", "threads"})
 EXPECTED_PROBE_WRAPPERS = (
     "probe_threads_initialize",
@@ -75,9 +75,9 @@ _LEGACY_ESCAPES = {
 }
 _LEGACY_U_ESC_RE = re.compile(r"\$u([0-9a-fA-F]+)\$")
 _LEGACY_HASH_SEG_RE = re.compile(r"^h[0-9a-f]{16}$")
-_SHIPPED_TOKEN_RE = re.compile(r"(?:blake3_servil_core|blake3_servil|stack_budget_probe)")
+_SHIPPED_TOKEN_RE = re.compile(r"(?:blake3_servil_core|blake3_servil_multithreaded|stack_budget_probe)")
 _DEMANGLED_SHIPPED_CRATE_RE = re.compile(
-    r"\b(blake3_servil_core|blake3_servil|stack_budget_probe)(?:\[[0-9a-f]+\])?::([A-Za-z_][A-Za-z0-9_]*)?"
+    r"\b(blake3_servil_core|blake3_servil_multithreaded|stack_budget_probe)(?:\[[0-9a-f]+\])?::([A-Za-z_][A-Za-z0-9_]*)?"
 )
 
 
@@ -537,7 +537,7 @@ def _bucket_for(owner_crate: str | None, receiver: str, method: str) -> tuple[st
         if receiver == "Hasher" and not (method == "update" or method.startswith("update_")):
             return ("core::Hasher", CAP_HASHER)
         return ("core", CAP_CORE_B3SUM)
-    if owner_crate == "blake3_servil":
+    if owner_crate == "blake3_servil_multithreaded":
         return ("threads", CAP_THREADS)
     if owner_crate == "stack_budget_probe":
         if method.startswith("probe_threads_"):
@@ -811,7 +811,7 @@ def collect_build_artifacts(cargo_json_stdout: str) -> list[Path]:
     """Extract the exact object files produced by the current Cargo build from
     `cargo build --message-format=json`: the linked `stack_budget_probe`
     executable (carrying monomorphized library generics such as
-    `Pipeline<T, B, P>::new`) plus the `blake3-servil-core` and `blake3-servil`
+    `Pipeline<T, B, P>::new`) plus the `blake3-servil-core` and `blake3-servil-multithreaded`
     `.rlib` archives. Reading Cargo's artifact messages guarantees stale files
     left in a persistent target directory are never inspected."""
     probe_exe: Path | None = None
@@ -830,14 +830,14 @@ def collect_build_artifacts(cargo_json_stdout: str) -> list[Path]:
         kinds = set(target.get("kind") or [])
         if name == "stack_budget_probe" and "example" in kinds and msg.get("executable"):
             probe_exe = Path(msg["executable"])
-        elif name in ("blake3_servil_core", "blake3_servil") and "lib" in kinds:
+        elif name in ("blake3_servil_core", "blake3_servil_multithreaded") and "lib" in kinds:
             for fn in msg.get("filenames") or []:
                 if fn.endswith(".rlib"):
                     rlibs[name] = Path(fn)
     artifacts: list[Path] = []
     if probe_exe is not None:
         artifacts.append(probe_exe)
-    for key in ("blake3_servil_core", "blake3_servil"):
+    for key in ("blake3_servil_core", "blake3_servil_multithreaded"):
         if key in rlibs:
             artifacts.append(rlibs[key])
     return artifacts
@@ -867,7 +867,7 @@ def main() -> int:
             "--quiet",
             "--release",
             "-p",
-            "blake3-servil",
+            "blake3-servil-multithreaded",
             "--example",
             "stack_budget_probe",
             "--message-format=json",

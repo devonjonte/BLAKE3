@@ -60,7 +60,7 @@ pub fn hash_blocks(mode: Mode, input: Blocks<'_>) -> Hash {
 /// `out[i]` becomes the hash of message `i`, one digest a message. This
 /// is the shape of a Merkle tree's layer: leaves of one size, or nodes of
 /// two 32-byte children, which the layer below writes straight into the
-/// next layer's batch (`OwnedBatch::digests_mut` in `blake3-servil`).
+/// next layer's batch (`OwnedBatch::digests_mut` in `blake3-servil-multithreaded`).
 ///
 /// Such a tree is one of your own design, not BLAKE3's own tree: each
 /// node here is the hash of a whole 64-byte message, where BLAKE3's
@@ -84,12 +84,12 @@ pub fn hash_blocks(mode: Mode, input: Blocks<'_>) -> Hash {
 /// loop of [`hash_blocks`]: on an Apple M4 Max, 64-byte messages take about 10 to
 /// 20 ns each in batches of 16 or more, against about 50 for one [`hash_blocks`]
 /// each. Messages longer than 15 KiB cost what [`hash_blocks`] costs. For the
-/// same hashes over several cores, the crate `blake3-servil` has
+/// same hashes over several cores, the crate `blake3-servil-multithreaded` has
 /// `hash_many_multithreaded`.
 ///
 /// A borrowed `&[[u8; N]]` slice of 16-, 32-, or 64-byte messages is a batch
 /// too, hashed directly from contiguous caller memory on full SIMD groups with
-/// no copy into [`Block`]s (and `blake3-servil` provides heap-allocated
+/// no copy into [`Block`]s (and `blake3-servil-multithreaded` provides heap-allocated
 /// 128-byte-aligned `Packed<N>` storage):
 ///
 /// On Apple M4/M6 or AArch64 SME2 hosts, this free function uses the shared
@@ -895,7 +895,7 @@ impl TreeHasher {
     }
 
     /// [`subtree_cv`](TreeHasher::subtree_cv) using an already-acquired
-    /// [`Sme2Turn`](crate::__private::Sme2Turn): for `blake3-servil`'s
+    /// [`Sme2Turn`](crate::__private::Sme2Turn): for `blake3-servil-multithreaded`'s
     /// caller prefix, exposed cross-crate only through `crate::__private::tree_subtree_cv_under`.
     /// Respects [`Self::on_this_core`]: a pinned `TreeHasher` stays on the
     /// calling core's own kernels even if `turn` grants SME2.

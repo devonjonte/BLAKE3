@@ -1,11 +1,10 @@
-//! `blake3-servil-core` is BLAKE3-Servil on one thread: a fast [BLAKE3]
-//! implementation with machine-checked assembly kernels for AArch64, x86-64
-//! (Linux, Windows, bare-metal), RISC-V 64 (Tier 2), and Arm Cortex-M (Tier 2),
-//! and every call that hashes on the thread that makes it, implementing the
-//! mathematical [C2SP BLAKE3 specification][BLAKE3] (formalized in Lean 4 in
-//! `c2sp/BLAKE3/`).
-//! It starts no thread and uses no other core: the crate `blake3-servil`
-//! is this one, whole, with the calls that do.
+//! A fast implementation of the [BLAKE3] cryptographic hash function, with
+//! machine-checked assembly kernels for AArch64, x86-64, RISC-V 64, and Arm
+//! Cortex-M, implementing the mathematical [C2SP BLAKE3 specification][BLAKE3]
+//! (formalized in Lean 4 in `c2sp/BLAKE3/`).
+//!
+//! For multithreaded hashing across cores, `std::io` adapters, and the
+//! streaming `Pipeline`, see `blake3-servil-multithreaded`.
 //!
 //! See [`# Contract`](#contract) below for everything this crate promises
 //! callers — and what stays internal.
@@ -83,13 +82,13 @@
 //! | One message in memory, repeated call after call | [`throughput::hash_blocks`] (on aligned [`Block`](throughput::Block)s), or [`throughput::TreeHasher::hash`] directly on caller-owned `&[u8]` slices without copying into aligned blocks |
 //! | One message arriving in pieces | [`convenience::Hasher`] |
 //! | Many messages of one length, in one buffer | [`throughput::hash_many`] over a [`throughput::Batch`] |
-//! | Many 16-, 32-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many`] over `&[[u8; N]]` (direct loads on AVX2 for 16/32 B, and on AVX-512, NEON, and SME2; short tails and SSE4.1 expand on the stack) or [`throughput::Batch::from_blocks_with`] (`blake3-servil` also provides owning `Packed<N>` and `OwnedBatch::new`) |
+//! | Many 16-, 32-, or 64-byte messages (a Merkle layer's leaves or digests) | [`throughput::hash_many`] over `&[[u8; N]]` (direct loads on AVX2 for 16/32 B, and on AVX-512, NEON, and SME2; short tails and SSE4.1 expand on the stack) or [`throughput::Batch::from_blocks_with`] (`blake3-servil-multithreaded` also provides owning `Packed<N>` and `OwnedBatch::new`) |
 //! | Many messages of different lengths, in memory | [`throughput::hash_each`] |
 //! | Many messages arriving at once (a server's uploads) | [`throughput::update_each`], then [`throughput::finalize_each`] |
 //!
 //! Each call returns once its hash is done, on the calling thread. For
 //! long inputs and large batches on several cores, the crate
-//! `blake3-servil` adds a multithreaded form of each, and for messages
+//! `blake3-servil-multithreaded` adds a multithreaded form of each, and for messages
 //! that keep arriving its Pipeline
 //! (`throughput::update_each` says when each is the one to use).
 //!
@@ -222,7 +221,7 @@
 //! immediately fails-stop (`abort()` / `TerminateProcess` / trap) rather than
 //! embedding OS sleep/wait or `fork()` recovery inside `blake3-servil-core`.
 //! Multithreaded callers that want library-managed concurrent initialization
-//! should call `blake3_servil::initialize_multithreaded(...)` (which
+//! should call `blake3_servil_multithreaded::initialize_multithreaded(...)` (which
 //! coordinates via `std::sync::OnceLock`).
 //!
 //! `initialize` runs a minimal "outside-the-box" self-test before the process
@@ -248,7 +247,7 @@
 //! features (no `std` or `alloc` feature flags). `std::io` adapters
 //! (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`),
 //! heap-allocated batch helpers (`OwnedBatch::new`, `Packed<N>`), and
-//! multithreading live in `blake3-servil`.
+//! multithreading live in `blake3-servil-multithreaded`.
 //!
 //! It runs on 64-bit little-endian x86-64 (Linux GNU/musl, macOS, Windows,
 //! and bare-metal `x86_64-unknown-none`), AArch64 (Linux GNU/musl, macOS,
@@ -918,7 +917,7 @@ pub fn initialize() {
     self_test::ensure();
 }
 
-/// Internal cross-crate hooks shared solely with `blake3-servil`.
+/// Internal cross-crate hooks shared solely with `blake3-servil-multithreaded`.
 /// Hashing goes through the checked calls on `throughput::TreeHasher`;
 /// no raw kernels, keys, flags, or `Platform` values cross this boundary (#460).
 ///
@@ -1011,7 +1010,7 @@ pub mod __private {
     }
 
     /// Reconstruct a checked `Part` from raw slot-aligned bytes of a validated
-    /// `Prepared` batch (used by `blake3-servil`'s worker tasks; BLAKE3 #458).
+    /// `Prepared` batch (used by `blake3-servil-multithreaded`'s worker tasks; BLAKE3 #458).
     ///
     /// # Safety
     ///
@@ -1024,7 +1023,7 @@ pub mod __private {
 
     /// Borrow a single already-validated zero-padded batch slot as
     /// [`crate::throughput::Blocks`] with zero copy and zero trailing-zero scan
-    /// (used by `blake3-servil`'s `OwnedBatch::message_blocks`).
+    /// (used by `blake3-servil-multithreaded`'s `OwnedBatch::message_blocks`).
     ///
     /// # Safety
     ///
@@ -1048,14 +1047,14 @@ pub mod __private {
         tree.subtree_cv_narrow(level, index, input)
     }
 
-    /// Internal subtree-halves helper for `blake3-servil` (`Pipeline` and
+    /// Internal subtree-halves helper for `blake3-servil-multithreaded` (`Pipeline` and
     /// `update_multithreaded`; not part of the public `TreeHasher` API).
     #[inline]
     pub fn tree_subtree_halves(tree: &crate::throughput::TreeHasher, level: u32, index: u64, input: &[u8]) -> [crate::throughput::Cv; 2] {
         tree.subtree_halves(level, index, input)
     }
 
-    /// Internal subtree-callback update seam for `blake3-servil::throughput::update_multithreaded`
+    /// Internal subtree-callback update seam for `blake3-servil-multithreaded::throughput::update_multithreaded`
     /// (not part of the public `Hasher` API).
     #[inline]
     pub fn hasher_update_with<'h>(
@@ -1121,7 +1120,7 @@ pub mod __private {
     /// performs no diagnostic I/O, starts no threads, installs no signal
     /// handlers, and arms or disarms no timers (`abort()` / `SIGABRT` on Unix,
     /// `TerminateProcess(0xC000_0409)` on Windows, looping hardware trap on
-    /// bare-metal). Shared with `blake3-servil` so both crates use one
+    /// bare-metal). Shared with `blake3-servil-multithreaded` so both crates use one
     /// fail-stop implementation.
     #[cold]
     pub fn fail_stop() -> ! {

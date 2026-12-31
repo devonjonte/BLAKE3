@@ -1238,11 +1238,11 @@ class ReleaseHygiene(unittest.TestCase):
         base = {
             "Cargo.toml": f'[package]\nname = "blake3-servil-core"\nversion = "{self.VER}"\n[dependencies]\nblake3-servil-version = {{ version = "={self.VER}", path = "version" }}\n',
             "version/Cargo.toml": f'[package]\nname = "blake3-servil-version"\nversion = "{self.VER}"\n',
-            "threads/Cargo.toml": f'[package]\nname = "blake3-servil"\nversion = "{self.VER}"\n[dependencies]\nblake3-servil-core = {{ version = "={self.VER}", path = ".." }}\n',
+            "threads/Cargo.toml": f'[package]\nname = "blake3-servil-multithreaded"\nversion = "{self.VER}"\n[dependencies]\nblake3-servil-core = {{ version = "={self.VER}", path = ".." }}\n',
             "tools/release/Cargo.lock": (
                 f'[[package]]\nname = "blake3-servil-version"\nversion = "{self.VER}"\n'
                 f'[[package]]\nname = "blake3-servil-core"\nversion = "{self.VER}"\n'
-                f'[[package]]\nname = "blake3-servil"\nversion = "{self.VER}"\n'
+                f'[[package]]\nname = "blake3-servil-multithreaded"\nversion = "{self.VER}"\n'
             ),
             "CHANGELOG.md": f"# blake3-servil {self.VER}\n\nClean release.\n",
             "README.md": "Reliance minimized and verified.\n",
@@ -1274,7 +1274,7 @@ class ReleaseHygiene(unittest.TestCase):
         # Missing required manifest, missing pin, missing lockfile, duplicate lockfile entries
         # (in either order!), missing or malformed CHANGELOG heading, and invalid TOML all fail.
         for label, mut, expect_msg in [
-            ("wrong threads version", lambda f: f.__setitem__("threads/Cargo.toml", '[package]\nname = "blake3-servil"\nversion = "0.14.0+dev"\n'), "threads/Cargo.toml"),
+            ("wrong threads version", lambda f: f.__setitem__("threads/Cargo.toml", '[package]\nname = "blake3-servil-multithreaded"\nversion = "0.14.0+dev"\n'), "threads/Cargo.toml"),
             ("missing version/Cargo.toml", lambda f: f.pop("version/Cargo.toml"), "version/Cargo.toml (blake3-servil-version) is missing"),
             ("wrong dep pin", lambda f: f.__setitem__("Cargo.toml", f'[package]\nname = "blake3-servil-core"\nversion = "{self.VER}"\n[dependencies]\nblake3-servil-version = {{ version = "=0.14.0+dev" }}\n'), "pins blake3-servil-version"),
             ("missing dep pin", lambda f: f.__setitem__("Cargo.toml", f'[package]\nname = "blake3-servil-core"\nversion = "{self.VER}"\n'), "missing required dependency pin"),

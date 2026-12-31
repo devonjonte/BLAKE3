@@ -9,7 +9,7 @@ set_option linter.concreteInstances false
 namespace threads_api
 
 /-- Abstract boundary for the three `blake3_servil_core::throughput::TreeHasher`
-    reductions invoked by `blake3-servil`'s multi-threaded pipeline (each proved
+    reductions invoked by `blake3-servil-multithreaded`'s multi-threaded pipeline (each proved
     against C2SP `Blake3.lean` in `check.py`, `x86_check.py`, and `extra_check.py`). -/
 class ThreadsRuntime where
   parent_cv :

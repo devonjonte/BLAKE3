@@ -1,5 +1,5 @@
 //! Pool, worker-wake, thread-count, CPU-affinity, and official-vector
-//! integration tests for [`blake3_servil::throughput::Pipeline`].
+//! integration tests for [`blake3_servil_multithreaded::throughput::Pipeline`].
 //!
 //! Under `cargo nextest`, each test runs in its own OS process so each can
 //! configure `initialize_multithreaded` or CPU affinity independently.
@@ -7,8 +7,8 @@
 #[path = "../../tools/require_nextest.rs"]
 mod require_nextest;
 
-use blake3_servil::throughput::{Event, Limits, OwnedBatch, Pipeline, ROOM_LEN, block_on};
-use blake3_servil::{Mode, convenience};
+use blake3_servil_multithreaded::throughput::{Event, Limits, OwnedBatch, Pipeline, ROOM_LEN, block_on};
+use blake3_servil_multithreaded::{Mode, convenience};
 use core::future::Future;
 use core::num::NonZeroUsize;
 use core::task::{Context, Poll, Waker};
@@ -34,7 +34,7 @@ fn official_vectors() -> Vec<(usize, [[u8; 32]; 3])> {
 
 #[test]
 fn official_test_vectors_match_across_rooms_owned_and_lent() {
-    blake3_servil::initialize_multithreaded(None);
+    blake3_servil_multithreaded::initialize_multithreaded(None);
     let cases = official_vectors();
     let max_len = cases.iter().map(|&(n, _)| n).max().unwrap_or(0);
     let data = pattern(max_len);
@@ -100,7 +100,7 @@ fn official_test_vectors_match_across_rooms_owned_and_lent() {
 
 #[test]
 fn pipelines_on_several_threads_keep_their_own_order() {
-    blake3_servil::initialize_multithreaded(None);
+    blake3_servil_multithreaded::initialize_multithreaded(None);
     let data = Arc::new(pattern(300_000));
     let handles: Vec<_> = (0..4usize)
         .map(|tid| {
@@ -187,7 +187,7 @@ fn run_saturation_rounds(pipe: &mut Pipeline<usize>, data: &[u8]) {
 
 #[test]
 fn one_thread_pool_makes_progress_without_workers() {
-    blake3_servil::initialize_multithreaded(Some(NonZeroUsize::new(1).unwrap()));
+    blake3_servil_multithreaded::initialize_multithreaded(Some(NonZeroUsize::new(1).unwrap()));
     let data = pattern(3 * ROOM_LEN);
     let mut pipe = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
     run_saturation_rounds(&mut pipe, &data);
@@ -195,7 +195,7 @@ fn one_thread_pool_makes_progress_without_workers() {
 
 #[test]
 fn two_thread_pool_makes_progress_with_one_worker() {
-    blake3_servil::initialize_multithreaded(Some(NonZeroUsize::new(2).unwrap()));
+    blake3_servil_multithreaded::initialize_multithreaded(Some(NonZeroUsize::new(2).unwrap()));
     let data = pattern(3 * ROOM_LEN);
     let mut pipe = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
     run_saturation_rounds(&mut pipe, &data);
@@ -238,7 +238,7 @@ fn drive_external<F: Future>(future: F) -> F::Output {
 
 #[test]
 fn external_async_waiter_wakes_a_parked_worker_for_a_lone_task() {
-    blake3_servil::initialize_multithreaded(Some(NonZeroUsize::new(4).unwrap()));
+    blake3_servil_multithreaded::initialize_multithreaded(Some(NonZeroUsize::new(4).unwrap()));
     if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
         return;
     }
@@ -247,7 +247,7 @@ fn external_async_waiter_wakes_a_parked_worker_for_a_lone_task() {
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
 
     for _ in 0..20 {
-        while !blake3_servil::__private::all_workers_parked() {
+        while !blake3_servil_multithreaded::__private::all_workers_parked() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         drive_external(async {
@@ -268,13 +268,13 @@ fn external_async_waiter_wakes_a_parked_worker_for_a_lone_task() {
 
 #[test]
 fn block_on_finishes_lone_tasks_and_large_batches_after_pauses() {
-    blake3_servil::initialize_multithreaded(Some(NonZeroUsize::new(4).unwrap()));
+    blake3_servil_multithreaded::initialize_multithreaded(Some(NonZeroUsize::new(4).unwrap()));
     let data = vec![9u8; 3000];
     let want = convenience::hash(&data);
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 8, rooms: 2 });
 
     for _ in 0..20 {
-        while !blake3_servil::__private::all_workers_parked() {
+        while !blake3_servil_multithreaded::__private::all_workers_parked() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         block_on(async {
@@ -334,7 +334,7 @@ fn pipeline_completes_every_path_when_pinned_to_one_cpu() {
         panic!("sched_setaffinity failed unexpectedly: {err}");
     }
 
-    blake3_servil::initialize_multithreaded(None);
+    blake3_servil_multithreaded::initialize_multithreaded(None);
     let data = pattern(3 * ROOM_LEN + 111);
     let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
     block_on(async {

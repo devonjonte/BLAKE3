@@ -9,7 +9,7 @@ set_option linter.concreteInstances false
 namespace threads_std
 
 /-- Abstract boundary for the `blake3-servil-core` `Hasher` and `OutputReader`
-    calls invoked by `blake3-servil`'s `std::io` wrappers. `StdioContract`
+    calls invoked by `blake3-servil-multithreaded`'s `std::io` wrappers. `StdioContract`
     specifies the assumptions on these calls; this suite does not link the
     separate core proofs to the wrappers. -/
 class StdioRuntime where

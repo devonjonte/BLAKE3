@@ -11,9 +11,9 @@ mod golden;
 #[path = "../../tools/require_nextest.rs"]
 mod require_nextest;
 
-use blake3_servil::convenience::Hasher;
-use blake3_servil::throughput::{self, Batch, Block, OwnedBatch};
-use blake3_servil::{Mode, convenience};
+use blake3_servil_multithreaded::convenience::Hasher;
+use blake3_servil_multithreaded::throughput::{self, Batch, Block, OwnedBatch};
+use blake3_servil_multithreaded::{Mode, convenience};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::os::unix::thread::RawPthread;
@@ -259,7 +259,7 @@ fn worker_counter_sees_an_owned_background_allocation() {
 /// each input has two held stages (zero and nonzero chunk counters).
 #[test]
 fn grouped_cycles_reuse_storage_for_every_key_prefix() {
-    blake3_servil::initialize();
+    blake3_servil_multithreaded::initialize();
     let inputs: Vec<_> = (0..3).map(|i| vec![42u8 + i; 2 * 16 * 1024]).collect();
     let mut g = golden::Golden::new("alloc_grouped_cycles");
     for n in [3usize, 8, 16, 17, 33] {
@@ -353,7 +353,7 @@ fn prepared_multithreaded_cycles_include_the_workers() {
 /// ready table's boundary, in adjacent and interleaved caller order.
 #[test]
 fn grouped_fragmentation_reuses_storage_at_table_boundaries() {
-    blake3_servil::initialize_multithreaded(None);
+    blake3_servil_multithreaded::initialize_multithreaded(None);
     let input: Vec<u8> = (0..3 * 16 * 1024 + 137).map(|i| (i % 251) as u8).collect();
     let key = [93u8; 32];
     let mode = |i| match i % 3 {
@@ -403,7 +403,7 @@ fn grouped_fragmentation_reuses_storage_at_table_boundaries() {
 /// first cycle after setup included. Caller preparation stays outside.
 #[test]
 fn short_messages_fed_by_turns_and_finished_together_allocate_nothing() {
-    blake3_servil::initialize();
+    blake3_servil_multithreaded::initialize();
     let key = [29u8; 32];
     let mut g = golden::Golden::new("alloc_short_messages_by_turns");
     for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("short messages by turns")] {
@@ -437,8 +437,8 @@ fn short_messages_fed_by_turns_and_finished_together_allocate_nothing() {
 /// names are allocations on `blake3-` threads), so a measured window
 /// opens once every worker is parked.
 fn pool_ready(threads: usize) {
-    blake3_servil::initialize_multithreaded(std::num::NonZeroUsize::new(threads));
-    while !blake3_servil::__private::all_workers_parked() {
+    blake3_servil_multithreaded::initialize_multithreaded(std::num::NonZeroUsize::new(threads));
+    while !blake3_servil_multithreaded::__private::all_workers_parked() {
         std::thread::yield_now();
     }
 }
@@ -519,7 +519,7 @@ fn blocks(len: usize, seed: u8) -> Vec<Block> {
 
 #[test]
 fn single_threaded_calls_allocate_as_the_memory_section_says() {
-    assert_eq!(allocated(blake3_servil::initialize), 0, "startup initialize() allocates nothing");
+    assert_eq!(allocated(blake3_servil_multithreaded::initialize), 0, "startup initialize() allocates nothing");
     let input = blocks(64 * 1024, 1);
     let bytes = Block::bytes(&input);
     let mut out = [0u8; 100];
@@ -609,7 +609,7 @@ fn single_threaded_calls_allocate_as_the_memory_section_says() {
 
 #[test]
 fn pipeline_allocates_nothing_after_creation() {
-    use blake3_servil::throughput::{Event, Limits, Pipeline, ROOM_LEN, block_on};
+    use blake3_servil_multithreaded::throughput::{Event, Limits, Pipeline, ROOM_LEN, block_on};
 
     pool_ready(4);
     let mut pipeline = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 8, rooms: 6 });
@@ -617,7 +617,7 @@ fn pipeline_allocates_nothing_after_creation() {
     let lent_short = vec![0x44u8; 512];
     let lent_long = vec![0x55u8; (1 << 20) + 123];
     let custom_key = [0x77u8; 32];
-    let custom_dk = blake3_servil::throughput::context_key("allocations custom derive");
+    let custom_dk = blake3_servil_multithreaded::throughput::context_key("allocations custom derive");
     let mut batch_holder = Some((OwnedBatch::new(64, 512), vec![[0u8; 32]; 512].into_boxed_slice()));
     let stream_data = vec![0x66u8; 3 * ROOM_LEN + 700];
 
@@ -708,7 +708,7 @@ fn prepare_after_large_and_empty_collection_allocates_nothing() {
     g_prep.check(0xf698f85d9a3e2d43);
     let mut empty: [[u8; 32]; 0] = [];
     throughput::hash_each(Mode::Plain, &[], &mut empty);
-    let prep = counts(|| blake3_servil::initialize_multithreaded(std::num::NonZeroUsize::new(1)));
+    let prep = counts(|| blake3_servil_multithreaded::initialize_multithreaded(std::num::NonZeroUsize::new(1)));
     assert_eq!(prep, Counts::default(), "already-sufficient TLS scratch must not reallocate: {prep:?}");
 }
 
@@ -720,7 +720,7 @@ fn prepare_after_pooled_job_allocates_nothing() {
     let data = blocks(1 << 20, 13);
     let got = throughput::hash_multithreaded(Mode::Plain, Block::bytes(&data));
     assert_eq!(got, convenience::hash(Block::bytes(&data)));
-    let prep = counts(|| blake3_servil::initialize_multithreaded(std::num::NonZeroUsize::new(4)));
+    let prep = counts(|| blake3_servil_multithreaded::initialize_multithreaded(std::num::NonZeroUsize::new(4)));
     assert_eq!(prep, Counts::default(), "already-sufficient pool scratch must not reallocate after pooled job: {prep:?}");
 }
 
@@ -731,7 +731,7 @@ fn prepare_after_pooled_job_allocates_nothing() {
 /// beyond the reused `PipeSlot`.
 #[test]
 fn dropping_pipeline_frees_storage_and_pending_batches_across_varied_limits() {
-    use blake3_servil::throughput::{Limits, Pipeline, block_on};
+    use blake3_servil_multithreaded::throughput::{Limits, Pipeline, block_on};
     pool_ready(2);
     // Warm up one reusable PipeSlot (1024-action bucket).
     drop(Pipeline::<u32, [u8; 64]>::new(Mode::Plain, Limits { messages: 4, rooms: 0 }));

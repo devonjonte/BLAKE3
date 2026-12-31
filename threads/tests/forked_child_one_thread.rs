@@ -9,13 +9,13 @@
 //! (verified on Linux via `/proc/self/status`).
 
 #[cfg(unix)]
-use blake3_servil::throughput::{self, Block};
+use blake3_servil_multithreaded::throughput::{self, Block};
 #[cfg(unix)]
-use blake3_servil::{Mode, convenience};
+use blake3_servil_multithreaded::{Mode, convenience};
 
 #[cfg(unix)]
 fn run_test() {
-    blake3_servil::initialize_multithreaded(core::num::NonZeroUsize::new(1));
+    blake3_servil_multithreaded::initialize_multithreaded(core::num::NonZeroUsize::new(1));
     // Under QEMU user-mode emulation (`BLAKE3_EMULATED=1`), QEMU maintains its
     // own internal signal/RCU thread so `/proc/self/status` reports 2 threads;
     // on native Linux this binary has genuinely 1 OS thread.
@@ -39,7 +39,7 @@ fn run_test() {
     assert!(pid >= 0, "fork");
     if pid == 0 {
         let multi = std::panic::catch_unwind(|| throughput::hash_multithreaded(Mode::Plain, &bytes));
-        let flagged = blake3_servil::__private::is_forked();
+        let flagged = blake3_servil_multithreaded::__private::is_forked();
         // Sound: `_exit` ends the child cleanly without duplicating parent stdio buffers.
         unsafe {
             libc::_exit(if flagged {

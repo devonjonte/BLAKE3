@@ -1,6 +1,6 @@
 """Planted semantic Rust fault controls for tools/verify/api/threads_check.py (Rule #6).
 
-Each control mutates one line of blake3-servil (`threads/src/`) in a temporary
+Each control mutates one line of blake3-servil-multithreaded (`threads/src/`) in a temporary
 copy and verifies Lean rejects the proof cleanly at the exact intended module.
 """
 from concurrent.futures import ThreadPoolExecutor, as_completed

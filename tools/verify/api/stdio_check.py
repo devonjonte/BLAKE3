@@ -1,4 +1,4 @@
-"""Extract unmodified blake3-servil (threads/) std::io wrappers (OutputReader::{read, seek},
+"""Extract unmodified blake3-servil-multithreaded (threads/) std::io wrappers (OutputReader::{read, seek},
 Hasher::{new, update, update_reader, finalize, finalize_xof, write, flush}), progressive streaming
 I/O (io::{fill, stream_heap, copy_wide}), and heap-backed owning batches (OwnedBatch,
 Packed<N>) with Charon + Aeneas, prove 41 Lean claims against C2SP Blake3.lean, and
@@ -338,7 +338,7 @@ def prepare_generated(raw_dir: Path, gen_api: Path):
 
 def check_seek(raw: Path):
     meta = json.loads((raw / 'translation.json').read_bytes())
-    assert (meta['charon_version'], meta['aeneas_version'], meta['crate']) == (CHARON, AENEAS, 'blake3_servil')
+    assert (meta['charon_version'], meta['aeneas_version'], meta['crate']) == (CHARON, AENEAS, 'blake3_servil_multithreaded')
     seek, = [f for f in meta['functions'] if f['lean_name'] == NS + '.wrappers.OutputReader.Insts.CoreIoSeekSeek.seek']
     assert seek['is_local'] and not seek['is_opaque'] and seek['lean_file'] == 'Funs.lean'
     assert seek['source']['file'] == 'threads/src/wrappers.rs'
@@ -355,8 +355,8 @@ def check_seek(raw: Path):
 def template_digests(raw: Path) -> dict:
     # Templates are reviewed, never imported. Ignore source locations.
     expected = {
-        'TypesExternal_Template.lean': 'ecef6cc3764f244591c8d50170c4fb959d760a4590263ec88b6c262979b06a66',
-        'FunsExternal_Template.lean': '8f391bb23f95046d22710afa223424a6c0f3bbe420648c6d45aff7f1a96684fd',
+        'TypesExternal_Template.lean': '4d3b3997eec3d5ff5bb05578da54604c5885bd363d79182ce22491a93705c9c9',
+        'FunsExternal_Template.lean': 'af4f377469d10a08a6ff5007b4f9565462fff7716c90a6e6f7b3e7b31ac29299',
     }
     assert {p.name for p in raw.glob('*_Template.lean')} == expected.keys()
     for file, digest in expected.items():

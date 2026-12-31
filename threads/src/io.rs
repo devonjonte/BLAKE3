@@ -44,7 +44,7 @@ pub(crate) fn copy_wide(mut reader: impl io::Read, hasher: &mut crate::convenien
     }
 
     // Unknown length or `< 8 KiB` hint: zero-allocation 8 KiB stack buffer
-    // first (comfortably inside `blake3-servil`'s 16 KiB per-frame stack
+    // first (comfortably inside `blake3-servil-multithreaded`'s 16 KiB per-frame stack
     // budget). If the reader fills 8 KiB, grow a heap buffer progressively
     // (`64 KiB`, up to `1 MiB` on AArch64 for SME2) so small and medium
     // streams avoid large allocations while large streams keep wide SIMD busy.

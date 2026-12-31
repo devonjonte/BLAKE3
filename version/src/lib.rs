@@ -1,4 +1,5 @@
-//! blake3-servil's build version, as `blake3_servil::BUILD_VERSION`.
+//! BLAKE3-Servil's build version, exposed as `blake3_servil_core::BUILD_VERSION`
+//! (and re-exported by `blake3_servil_multithreaded::BUILD_VERSION`).
 #![no_std]
 
 /// This build's version: the crate's version, and for any build but a

@@ -2,8 +2,8 @@
 //! collection like the bench's "git objects" (2048 items, 24 B to 768 KiB,
 //! mixed) with `hash_each_multithreaded`, free-running for two seconds:
 //! how many collections each completed, and each call's time.
-use blake3_servil::Mode;
-use blake3_servil::throughput::{Block, Blocks, hash_each_multithreaded};
+use blake3_servil_multithreaded::Mode;
+use blake3_servil_multithreaded::throughput::{Block, Blocks, hash_each_multithreaded};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ const CLASSES: &[(usize, usize)] = &[
 ];
 
 fn main() {
-    blake3_servil::initialize_multithreaded(None);
+    blake3_servil_multithreaded::initialize_multithreaded(None);
     let secs: u64 = std::env::args().nth(1).map_or(2, |a| a.parse().unwrap());
     let lengths: Vec<usize> = CLASSES.iter().flat_map(|&(n, l)| std::iter::repeat_n(l, n)).collect();
     let order: Vec<usize> = (0..2048).map(|j| lengths[j * 389 % 2048]).collect();

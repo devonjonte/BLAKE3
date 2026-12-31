@@ -11,22 +11,22 @@
 
 #![cfg(unix)]
 
-use blake3_servil::throughput::{self, Block};
-use blake3_servil::{Mode, convenience};
+use blake3_servil_multithreaded::throughput::{self, Block};
+use blake3_servil_multithreaded::{Mode, convenience};
 
 #[test]
 fn a_forked_child_marks_the_fork_flag_while_the_parent_continues() {
-    blake3_servil::initialize_multithreaded(core::num::NonZeroUsize::new(2));
+    blake3_servil_multithreaded::initialize_multithreaded(core::num::NonZeroUsize::new(2));
     let blocks = vec![Block([7u8; 64]); (1 << 20) / 64];
     let bytes: Vec<u8> = blocks.iter().flat_map(|b| b.0).collect();
     let want = convenience::hash(&bytes);
-    assert!(!blake3_servil::__private::is_forked(), "parent must not be marked forked before fork()");
+    assert!(!blake3_servil_multithreaded::__private::is_forked(), "parent must not be marked forked before fork()");
     assert_eq!(throughput::hash_multithreaded(Mode::Plain, &bytes), want, "the parent, before the fork");
     // Sound: in the child, only an atomic load (`__private::is_forked`) and async-signal-safe `_exit` run.
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0, "fork");
     if pid == 0 {
-        let code = if blake3_servil::__private::is_forked() { 0 } else { 1 };
+        let code = if blake3_servil_multithreaded::__private::is_forked() { 0 } else { 1 };
         // Sound: `_exit` is async-signal-safe and ends the child without running handlers.
         unsafe { libc::_exit(code) }
     }
@@ -35,6 +35,6 @@ fn a_forked_child_marks_the_fork_flag_while_the_parent_continues() {
     assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
     assert!(libc::WIFEXITED(status), "the child exited (status {status})");
     assert_eq!(libc::WEXITSTATUS(status), 0, "1: pthread_atfork child handler did not set FORKED");
-    assert!(!blake3_servil::__private::is_forked(), "parent must remain unmarked after fork()");
+    assert!(!blake3_servil_multithreaded::__private::is_forked(), "parent must remain unmarked after fork()");
     assert_eq!(throughput::hash_multithreaded(Mode::Plain, &bytes), want, "the parent, after the fork");
 }

@@ -4,7 +4,7 @@ import Api.Funs
 
 /-! Shared contracts, C2SP Merkle-tree bridges, dual-profile (`dev` + `release`)
     wrapping arithmetic helpers, and constructive consistency witness for
-    `blake3-servil` (`threads/`) verification (`tools/verify/api/threads/`). -/
+    `blake3-servil-multithreaded` (`threads/`) verification (`tools/verify/api/threads/`). -/
 open Aeneas Aeneas.Std Result threads_api Checked
 namespace ThreadsVerify
 

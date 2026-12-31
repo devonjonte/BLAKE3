@@ -111,7 +111,7 @@ def current():
 PACKAGES = {
     "blake3-servil-version": "version/Cargo.toml",
     "blake3-servil-core": "Cargo.toml",
-    "blake3-servil": "threads/Cargo.toml",
+    "blake3-servil-multithreaded": "threads/Cargo.toml",
 }
 PINS = {
     "Cargo.toml": "blake3-servil-version",
@@ -359,5 +359,5 @@ except BaseException as refused:
 print(tag)
 # The dependency line for the release notes: the release commit by its full
 # hash, which Cargo fetches exactly, and the full version.
-for crate in ("blake3-servil-core", "blake3-servil"):
+for crate in ("blake3-servil-core", "blake3-servil-multithreaded"):
     print(f'{crate} = {{ git = "{origin}", rev = "{stamp}", version = "={full}" }}')

@@ -1,9 +1,14 @@
-# blake3-servil
+# BLAKE3-Servil
 
-A fast [BLAKE3](https://c2sp.org/BLAKE3) implementation with machine-checked assembly kernels for
-AArch64 (macOS, Linux, Windows, bare-metal), x86-64 (Linux, Windows, bare-metal), RISC-V 64
-(Tier 2: RVV 1.0 + Zvkb), and Arm Cortex-M (Tier 2: Armv8-M / Helium MVE), from the
+A fast implementation of the [BLAKE3](https://c2sp.org/BLAKE3) cryptographic hash function, with
+machine-checked assembly kernels for AArch64, x86-64, RISC-V 64, and Arm Cortex-M, from the
 [Servil Software Factory](https://github.com/servil-software-factory).
+
+Two crates live in this repository:
+- **`blake3-servil-core`** — the single-threaded, strictly `#![no_std]` library with every proved
+  assembly kernel and zero `alloc` or background threads.
+- **`blake3-servil-multithreaded`** — re-exports `blake3-servil-core` and adds a shared worker pool,
+  `std::io` adapters, owning batches, and the streaming `Pipeline`.
 
 **Before 1.0.** The Servil Software Factory aims at software that serves its users reliably
 and loyally; [its page](https://github.com/servil-software-factory) says how, and what it
@@ -15,7 +20,7 @@ about a vulnerability today, and the API may still change between minor versions
 
 What callers may rely on — and what stays internal. Full crate-level contracts live under
 `# Contract` in [`blake3-servil-core`](src/lib.rs) ([docs.rs](https://docs.rs/blake3-servil-core/#contract))
-and [`blake3-servil`](threads/src/lib.rs) ([docs.rs](https://docs.rs/blake3-servil/#contract)).
+and [`blake3-servil-multithreaded`](threads/src/lib.rs) ([docs.rs](https://docs.rs/blake3-servil-multithreaded/#contract)).
 
 - **BLAKE3 specification:** every call computes the BLAKE3 hash and XOF function as defined
   mathematically in the [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3) (formalized in
@@ -27,7 +32,7 @@ and [`blake3-servil`](threads/src/lib.rs) ([docs.rs](https://docs.rs/blake3-serv
   panics loudly in every build.
 - **Strict `#![no_std]` / zero-`alloc` / zero-thread core:** `blake3-servil-core` never links
   `std` or `alloc`, starts zero threads, and has zero Cargo feature flags. The worker pool,
-  `std::io` adapters, and owning batch helpers live in `blake3-servil`.
+  `std::io` adapters, and owning batch helpers live in `blake3-servil-multithreaded`.
 - **Software-level key-independent timing:** secret key bytes (including derived keys) select
   neither branches, memory-access addresses, nor kernels.
 - **Crash-only fail-stop & no memory wiping:** a startup self-test mismatch or internal pool
@@ -81,14 +86,13 @@ reads no topology and binds nothing.)
 BLAKE3-Servil is built by AIs under Zooko's direction and checked by formal proofs, causal tests, and pre-registered multi-family AI security audits ([`audits/v0.21.0/`](audits/v0.21.0/), [`audits/v0.21.0-addendum/`](audits/v0.21.0-addendum/), and [`QUALITY.md`](QUALITY.md)):
 
 - **Assembly kernels:** Z3 checks assembled machine code against our Lean 4 formalization of the [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3) across AArch64 (NEON/hybrid and SME2), x86-64 (SSE4.1, AVX2, AVX-512, and AMD Zen 5), Arm Cortex-M (Thumb-2 and Helium MVE), and covered RISC-V 64 shapes (RV64I scalar and RVV `Zve32x`/optional `Zvkb` at VLEN 128/256). For the inputs and preconditions stated by each harness, the proofs check functional equivalence, buffer bounds, calling-convention preservation, and secret-independent control flow and memory addresses.
-- **Rust interfaces:** Lean 4 proofs (`tools/verify/api/run.py`) check covered `blake3-servil-core` Rust entry points and `blake3-servil`'s `std::io` / owning-batch wrappers in both `dev` and `release` builds; the multithreaded thread pool and `Pipeline` concurrency layer are tested separately under Shuttle and planted-fault controls.
+- **Rust interfaces:** Lean 4 proofs (`tools/verify/api/run.py`; live coverage in [`docs/verification-scorecard.md`](docs/verification-scorecard.md)) check `blake3-servil-core`'s public Rust entry points and `blake3-servil-multithreaded`'s `std::io`, owning-batch, and lane/wire/fold wrappers in both `dev` and `release` builds; the multithreaded thread pool and `Pipeline` concurrency layer are tested separately under Shuttle and planted-fault controls.
 - **Reproduce locally (no containers):** From a checkout, run `python3 tools/verify/local.py --doctor` to inspect local prerequisites without running proofs, then run `python3 tools/verify/local.py --profile fast`. See [Run the formal proofs locally](QUALITY.md#run-the-formal-proofs-locally) for setup, full-proof commands, and timings, and [What we check, and where each check stops](QUALITY.md#what-we-check-and-where-each-check-stops) for boundaries and assumptions.
 - **Causal Testing and planted-fault controls:** every landing verifies red→green
   test causality (`cargo-causal`) alongside cross-family AI semantic
   fault planting and handcrafted fault controls for the concurrency model,
   assembly proof harnesses, and dependency policy.
-- Digests are checked against the official test vectors and fixed answers from official
-  BLAKE3, and each process checks its active hardware paths before its first hash.
+- Digests are checked against the published [C2SP BLAKE3](https://c2sp.org/BLAKE3) test vectors and fixed golden vectors (`tests/common/golden.rs`), and each process checks its active hardware paths before its first hash.
 - Memory use is checked with guard pages that catch a kernel reading one byte too far.
 
 Details: [`QUALITY.md`](QUALITY.md). The practices every Servil Software Factory project is
@@ -98,46 +102,48 @@ to share: [the Factory's page](https://github.com/servil-software-factory).
 
 ```toml
 [dependencies]
-# A release by its full version and its commit's full hash: Cargo fetches
-# exactly that commit (and reads the version up to the "+" today).
-blake3-servil = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "<the release's commit>", version = "=<X.Y.Z+hash>" }
+# Single-threaded, strictly #![no_std] core library:
+blake3-servil-core = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "<the release's commit>", version = "=<X.Y.Z+hash>" }
+# Or, with multithreading, std::io adapters, and streaming Pipeline:
+# blake3-servil-multithreaded = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "<the release's commit>", version = "=<X.Y.Z+hash>" }
 ```
 
 In a clone with the [release](https://github.com/servil-software-factory/BLAKE3/releases)
 tag, replace `TAG` with its full name. Use `git rev-parse 'TAG^{commit}'`
-for `rev` and the package version in `git show TAG:threads/Cargo.toml`
+for `rev` and the package version in `git show TAG:Cargo.toml`
 for `version`. The 40 hex digits after `+` in the crate
 version identify its parent, the code before the version stamp. The release
 tag uses a different hash: see [Checking what you downloaded](SECURITY.md#checking-what-you-downloaded).
 
-`blake3_servil::BUILD_VERSION` reports the full version. Development builds
+`blake3_servil_core::BUILD_VERSION` (also re-exported as `blake3_servil_multithreaded::BUILD_VERSION`) reports the full version. Development builds
 include the commit, and builds with local changes also include the Git tree
 ID: `X.Y.Z+dev.<commit>.dirty.<tree>`.
 
 ```rust
-blake3_servil::initialize(); // once during startup, before any other call
-let hash = blake3_servil::convenience::hash(b"foobarbaz");
+// With `blake3-servil-core` (or substitute `blake3_servil_multithreaded` when depending on `blake3-servil-multithreaded`):
+blake3_servil_core::initialize(); // once during startup, before any other call
+let hash = blake3_servil_core::convenience::hash(b"foobarbaz");
 ```
 
 ### Initialization and crash-only contract (no `catch_unwind`)
 
-**Startup coordination:** call `blake3_servil_core::initialize()` once during single-threaded process startup (or under caller-side synchronization) before constructing `Hasher`/`TreeHasher`/`Compressor`, hashing, spawning hashing threads, or calling `fork()`. Once `initialize()` has completed, later calls from any thread are idempotent no-ops; calling `initialize()` concurrently while the initial self-test is still running violates this contract and fails-stop immediately. Multithreaded applications that prefer library-managed concurrent startup coordination can call `blake3_servil::initialize_multithreaded(...)` (which synchronizes via `std::sync::OnceLock`).
+**Startup coordination:** call `blake3_servil_core::initialize()` once during single-threaded process startup (or under caller-side synchronization) before constructing `Hasher`/`TreeHasher`/`Compressor`, hashing, spawning hashing threads, or calling `fork()`. Once `initialize()` has completed, later calls from any thread are idempotent no-ops; calling `initialize()` concurrently while the initial self-test is still running violates this contract and fails-stop immediately. Multithreaded applications that prefer library-managed concurrent startup coordination can call `blake3_servil_multithreaded::initialize_multithreaded(...)` (which synchronizes via `std::sync::OnceLock`).
 
 In order to make `blake3-servil-core` as secure as possible, we support *only* abort/crash on fault or panic, and disallow any recovery or catch functionality. The benefits include preventing cryptographically-dangerous re-use or disclosure of data after a fault, supporting our goal of achieving full formal verification of `blake3-servil-core`'s public API, and simplifying the code base so that our security and correctness auditing can focus on remaining risks.
 
 `blake3-servil-core` builds out of the box under both `panic = "abort"` and Cargo's default `panic = "unwind"` (without requiring downstream `Cargo.toml` edits): it contains zero unwind-cleanup logic and wraps post-preflight mutating paths with a fail-stop abort guard so any panic after mutation begins terminates the process immediately even under `catch_unwind`. If you require `catch_unwind` recovery behavior, be advised that `blake3-servil-core` does not currently support that use case. Your options include using a different implementation of BLAKE3 (see our list of alternative implementations in [About BLAKE3](#about-blake3)), or forking the source code to add support for `catch_unwind` yourself.
 
-`blake3-servil-core` is strictly `#![no_std]` with zero `alloc` usage, zero Cargo features, zero background threads, and zero third-party runtime or build dependencies (no C compiler needed). It provides all single-threaded hashing paths — including `hash_many` on packed `&[[u8; N]]` slices (`N` = 16, 32, or 64), single-block compression with 64-bit counters, chain and Merkle path operations, extended output (`OutputReader::fill`), zero-alloc `Batch::from_blocks` / `Batch::from_blocks_with`, and stack-waved `hash_each` across x86-64 (SSE4.1/AVX2/AVX-512), AArch64 (NEON/SME2), Tier 2 64-bit RISC-V (`RV64I` + `RVV 1.0 Zve32x/Zvkb`), and Tier 2 Arm Cortex-M (Thumb-2 scalar + 4-lane Helium MVE) — and builds for bare-metal `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv8m.main-none-eabi`, and `thumbv8m.main-none-eabihf` as well as Linux, macOS (Tier 1 AArch64 and Tier 2 Intel `x86_64-apple-darwin`), Tier 1 Windows x86-64 (`x86_64-pc-windows-msvc`/`gnu`), and Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc`/`gnu`). `blake3-servil` wraps `blake3-servil-core` with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), owning heap-allocated `OwnedBatch::new` and 128-byte-aligned `Packed<N>` for the same three widths, and multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::new` + `Pipeline::owned`, fixed-length `OwnedBatch` and `Packed<N>` batches via `Pipeline::batch`, and per-message `Mode` via `Pipeline::message_with`).
+`blake3-servil-core` is strictly `#![no_std]` with zero `alloc` usage, zero Cargo features, zero background threads, and zero third-party runtime or build dependencies (no C compiler needed). It provides all single-threaded hashing paths — including `hash_many` on packed `&[[u8; N]]` slices (`N` = 16, 32, or 64), single-block compression with 64-bit counters, chain and Merkle path operations, extended output (`OutputReader::fill`), zero-alloc `Batch::from_blocks` / `Batch::from_blocks_with`, and stack-waved `hash_each` across x86-64 (SSE4.1/AVX2/AVX-512), AArch64 (NEON/SME2), Tier 2 64-bit RISC-V (`RV64I` + `RVV 1.0 Zve32x/Zvkb`), and Tier 2 Arm Cortex-M (Thumb-2 scalar + 4-lane Helium MVE) — and builds for bare-metal `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv8m.main-none-eabi`, and `thumbv8m.main-none-eabihf` as well as Linux, macOS (Tier 1 AArch64 and Tier 2 Intel `x86_64-apple-darwin`), Tier 1 Windows x86-64 (`x86_64-pc-windows-msvc`/`gnu`), and Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc`/`gnu`). `blake3-servil-multithreaded` wraps `blake3-servil-core` with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), owning heap-allocated `OwnedBatch::new` and 128-byte-aligned `Packed<N>` for the same three widths, and multithreading: a multithreaded form of each call, and the `Pipeline`, which hashes a stream of messages as they arrive (with streaming `room`/`commit`, zero-copy caller-owned buffers via `Pipeline::new` + `Pipeline::owned`, fixed-length `OwnedBatch` and `Packed<N>` batches via `Pipeline::batch`, and per-message `Mode` via `Pipeline::message_with`).
 
-The [crate documentation](https://servil-software-factory.github.io/BLAKE3/blake3_servil/) covers the
-calls for programs that hash a lot.
+The crate documentation covers [`blake3-servil-core`](https://servil-software-factory.github.io/BLAKE3/blake3_servil_core/)
+and [`blake3-servil-multithreaded`](https://servil-software-factory.github.io/BLAKE3/blake3_servil_multithreaded/).
 The command-line tool `b3sum` lives in its own repository,
 [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum),
 and the deprecated/experimental C API wrapper was split out into
 [`servil-software-factory/blake3-servil-c`](https://github.com/servil-software-factory/blake3-servil-c)
 (not supported).
 
-`blake3-servil-core` runs on Tier 1 64-bit little-endian Arm (Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`) and x86-64 (Linux GNU/musl, Windows `x86_64-pc-windows-msvc`/`gnu`, and bare-metal `x86_64-unknown-none`, on a CPU with SSSE3 and SSE4.1: Intel since 2008, AMD since 2011 — using the exact same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 assembly via `core::arch::global_asm!` with zero C compiler required, Win64 COFF `.pdata`/`.xdata` SEH unwind tables for every non-leaf assembly frame, guard-page allocation tests, and native Windows 11 hardware benchmarks), plus Tier 2 Intel macOS (`x86_64-apple-darwin`, same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 Mach-O assembly via `core::arch::global_asm!` with zero C compiler, natively CI-tested on GitHub Actions Intel macOS), Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc` and `aarch64-pc-windows-gnu`, build-verified AArch64 NEON assembly via `core::arch::global_asm!`), Tier 2 FreeBSD, OpenBSD, and NetBSD (the Linux targets' System V ELF assembly; FreeBSD x86-64 natively CI-tested in a virtual machine, the others build-verified), Tier 2 64-bit RISC-V (`riscv64gc-unknown-linux-gnu` and bare-metal `riscv64gc-unknown-none-elf`), and Tier 2 Arm Cortex-M (`thumbv8m.main-none-eabi` and `thumbv8m.main-none-eabihf`: Thumb-2 scalar by default for Cortex-M33 and up, plus 4-lane Helium MVE when built with `-C target-cpu=cortex-m55`, `cortex-m85`, `cortex-m52`, or `+mve`; firmware targeting Helium MVE must enable `SCB->CPACR` CP10/CP11 before calling `initialize()`). Tier 2 targets meet the same formal-proof, cross-check, and CI-test correctness bar as Tier 1, without dedicated-hardware tuning or physical-board timing claims (silicon errata and board-specific quirks rely on community hardware reports). Builds use the latest stable Rust; `blake3-servil` runs on the OS-backed targets (Linux GNU/musl, macOS, Tier 1 Windows x86-64, Tier 2 Windows AArch64, and Tier 2 FreeBSD/OpenBSD/NetBSD); [`BLAKE3-team/BLAKE3`](https://github.com/BLAKE3-team/BLAKE3) serves other platforms and portable Rust.
+`blake3-servil-core` runs on Tier 1 64-bit little-endian Arm (Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`) and x86-64 (Linux GNU/musl, Windows `x86_64-pc-windows-msvc`/`gnu`, and bare-metal `x86_64-unknown-none`, on a CPU with SSSE3 and SSE4.1: Intel since 2008, AMD since 2011 — using the exact same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 assembly via `core::arch::global_asm!` with zero C compiler required, Win64 COFF `.pdata`/`.xdata` SEH unwind tables for every non-leaf assembly frame, guard-page allocation tests, and native Windows 11 hardware benchmarks), plus Tier 2 Intel macOS (`x86_64-apple-darwin`, same Z3-proved x86-64 SSE4.1/AVX2/AVX-512 Mach-O assembly via `core::arch::global_asm!` with zero C compiler, natively CI-tested on GitHub Actions Intel macOS), Tier 2 Windows AArch64 (`aarch64-pc-windows-msvc` and `aarch64-pc-windows-gnu`, build-verified AArch64 NEON assembly via `core::arch::global_asm!`), Tier 2 FreeBSD, OpenBSD, and NetBSD (the Linux targets' System V ELF assembly; FreeBSD x86-64 natively CI-tested in a virtual machine, the others build-verified), Tier 2 64-bit RISC-V (`riscv64gc-unknown-linux-gnu` and bare-metal `riscv64gc-unknown-none-elf`), and Tier 2 Arm Cortex-M (`thumbv8m.main-none-eabi` and `thumbv8m.main-none-eabihf`: Thumb-2 scalar by default for Cortex-M33 and up, plus 4-lane Helium MVE when built with `-C target-cpu=cortex-m55`, `cortex-m85`, `cortex-m52`, or `+mve`; firmware targeting Helium MVE must enable `SCB->CPACR` CP10/CP11 before calling `initialize()`). Tier 2 targets meet the same formal-proof, cross-check, and CI-test correctness bar as Tier 1, without dedicated-hardware tuning or physical-board timing claims (silicon errata and board-specific quirks rely on community hardware reports). Builds use the latest stable Rust; `blake3-servil-multithreaded` runs on the OS-backed targets (Linux GNU/musl, macOS, Tier 1 Windows x86-64, Tier 2 Windows AArch64, and Tier 2 FreeBSD/OpenBSD/NetBSD); [`BLAKE3-team/BLAKE3`](https://github.com/BLAKE3-team/BLAKE3) serves other platforms and portable Rust.
 
 ## About BLAKE3
 

@@ -16,7 +16,7 @@ BLAKE3-Servil, a fork of BLAKE3 1.8.7, aims at the fastest BLAKE3 in
 every situation a program meets: alone, beside other work, beside other
 hashing threads, natively and in virtual machines. It is two crates:
 `blake3-servil-core`, which hashes on the thread that calls it, and
-`blake3-servil`, which is the core with a pool of threads. This file holds what you need to change it and to cooperate
+`blake3-servil-multithreaded`, which is the core with a pool of threads. This file holds what you need to change it and to cooperate
 with its maintainers. Questions about BLAKE3 itself, or about the
 official crate, belong upstream at
 [BLAKE3-team/BLAKE3](https://github.com/BLAKE3-team/BLAKE3).
@@ -53,7 +53,7 @@ The README lists what BLAKE3-Servil adds for callers; the code is laid out so:
   `each.rs` (stack-waved collections, `update_each`),
   `self_test.rs` (the startup self-test), `hasher.rs` (the Hasher's
   stack, loop, and chunk state), and `tree.rs` (the tree walk).
-- `threads/`: `blake3-servil`, the crate most `std` programs use. It wraps
+- `threads/`: `blake3-servil-multithreaded`, the crate most `std` programs use. It wraps
   the core with `std::io` adapters (`io.rs`, `wrappers.rs`), owning
   `Batch::new` / `Packed<N>` (`block.rs`), and the pool + multithreaded
   calls: `lanes.rs` (the pool), `action_ring.rs` (the lock-free action
@@ -76,7 +76,7 @@ header, the tool's README.
 
 ## Build and test
 
-The Rust library crates (`blake3-servil-core` and `blake3-servil`) assemble all
+The Rust library crates (`blake3-servil-core` and `blake3-servil-multithreaded`) assemble all
 x86-64, AArch64 (including NEON SHA-3 and SME2), RISC-V, and Arm Cortex-M
 (Thumb-2 scalar and Helium MVE) kernels directly via `rustc`'s
 `core::arch::global_asm!`, with zero third-party runtime or build dependencies
@@ -96,18 +96,18 @@ under `cargo test --doc`.
 ```sh
 cargo nextest run --release --lib --tests          # the core
 cargo test --release --doc
-cargo nextest run --release -p blake3-servil       # the crate with the pool
-cargo test --release -p blake3-servil --doc
-cargo nextest run --release -p blake3-servil -P machine   # the pool's shares timed with the machine to itself (pool_fairness)
+cargo nextest run --release -p blake3-servil-multithreaded       # the crate with the pool
+cargo test --release -p blake3-servil-multithreaded --doc
+cargo nextest run --release -p blake3-servil-multithreaded -P machine   # the pool's shares timed with the machine to itself (pool_fairness)
 cargo nextest run --release -p test_vectors
 sh tools/check-builds.sh            # the builds the suites leave out
-RUSTFLAGS="--cfg shuttle" cargo test --release -p blake3-servil --test shuttle_finish --test shuttle_park   # the pool's handshakes, every schedule a model checker tries
+RUSTFLAGS="--cfg shuttle" cargo test --release -p blake3-servil-multithreaded --test shuttle_finish --test shuttle_park   # the pool's handshakes, every schedule a model checker tries
 cargo-causal --base origin/next                    # Causal Testing: verify changed tests flip RED on BASE -> GREEN on HEAD (~10-20 s)
 python3 tools/verify/api/run.py                    # Rust-to-C2SP Lean 4 source proofs (AArch64 + x86-64, dev + release + leanchecker; same runner as CI)
 ```
 
 The root `Cargo.toml` defines the single 4-crate workspace
-(`blake3-servil-core`, `blake3-servil`, `blake3-servil-version`, and
+(`blake3-servil-core`, `blake3-servil-multithreaded`, `blake3-servil-version`, and
 `test_vectors`), pinned by `tools/release/Cargo.lock` for `--locked` CI
 and release builds.
 
@@ -320,7 +320,7 @@ found complete. A candidate lands once:
 - every suite above passes, and `sh tools/check-builds.sh`;
 - CI passes on it, started by hand (`workflow_dispatch`) when it changes
   code for targets the VM and Mac do not run (x86-64, AArch64 without
-  SME2). Shared GitHub Actions runners run `blake3-servil` under
+  SME2). Shared GitHub Actions runners run `blake3-servil-multithreaded` under
   `[profile.ci]` (`.config/nextest.toml`), which skips the 2-second
   wall-clock `two_callers_share_the_pool` ratio test that flaked under
   multi-tenant vCPU scheduling while keeping clockless fairness tests
@@ -401,7 +401,7 @@ driver's contents. A commit with matching inputs reuses a passed run
 the proofs. Each run's logs stay in `tmp/long-proofs/COMMIT-INPUTS/`, so
 another driver checking the same commit does not overwrite them. A failure there is fixed first, before the next change
 to a kernel. After a candidate lands, bench-hashes pins its contender to
-the new tip (`blake3-servil`'s `rev` in `Cargo.toml`, the full hash).
+the new tip (`blake3-servil-multithreaded`'s `rev` in `Cargo.toml`, the full hash).
 The instrument, `clocks`, is bench-hashes' own, so a result's bench
 commit names it on both sides of a comparison. Pull requests are welcome against `next`; say in yours
 which machines you measured on.
@@ -474,7 +474,7 @@ it takes and ticks each step:
    - the crates: publish all three from the same staged checkout and lock
      used for the dry-run, one at a time, each dependency first, stopping
      at the first that fails: `blake3-servil-version` (`version/`),
-     `blake3-servil-core` (the repository root), `blake3-servil`
+     `blake3-servil-core` (the repository root), `blake3-servil-multithreaded`
      (`threads/`). The command-line tool (`b3sums`) is released from
      [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum). Each is `cargo publish --locked --no-verify` with the
      dry-run's `--manifest-path` and `--target-dir` and the one `-p` name.

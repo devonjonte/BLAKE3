@@ -2,7 +2,7 @@
 //! [`Batch`], the batch calls' block-aligned input, which holds messages of one
 //! length in them with every byte past each message zero (BLAKE3 #146,
 //! BLAKE3 #205). Heap-allocated owning batches (`OwnedBatch::new`, `Packed<N>`) live
-//! in `blake3-servil`; `blake3-servil-core` stays strictly `#![no_std]` with
+//! in `blake3-servil-multithreaded`; `blake3-servil-core` stays strictly `#![no_std]` with
 //! zero `alloc`.
 
 use crate::BLOCK_LEN;
@@ -468,7 +468,7 @@ impl<'a> Batch<'a> {
 /// [`Batch`] borrows aligned [`Block`] storage for messages of any single
 /// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, or 64) hold fixed-width
 /// messages end to end; [`Part`] borrows a checked subrange; and
-/// `blake3-servil` implements `Prepared` for its owning `OwnedBatch` and
+/// `blake3-servil-multithreaded` implements `Prepared` for its owning `OwnedBatch` and
 /// `Packed<N>` types. Because every implementor can only return a checked
 /// [`Part`], this trait is completely safe to implement.
 pub trait Prepared {
@@ -559,7 +559,7 @@ impl<'a> Part<'a> {
 
     /// Reconstruct a checked `Part` from raw bytes, message length, and slot
     /// width previously obtained from a validated batch (such as
-    /// `blake3-servil`'s worker tasks; BLAKE3 #458). Exposed cross-crate only
+    /// `blake3-servil-multithreaded`'s worker tasks; BLAKE3 #458). Exposed cross-crate only
     /// through `crate::__private::part_from_checked_slots`.
     ///
     /// # Safety

@@ -1,7 +1,7 @@
 import SeekRead
 
 /-! Top-level claims manifest for `tools/verify/api/stdio/` (41 public statements
-    across unmodified `blake3-servil` `threads/src/{block,io,wrappers}.rs`, zero
+    across unmodified `blake3-servil-multithreaded` `threads/src/{block,io,wrappers}.rs`, zero
     `src/` or `threads/src/` edits). -/
 open StdioVerify
 

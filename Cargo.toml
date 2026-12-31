@@ -19,7 +19,7 @@ name = "blake3-servil-core"
 # tools/gen-ver.py sets X.Y.Z+<commit> here and tags vX.Y.Z+<commit>.
 version = "0.21.0+dev"
 authors = ["Jack O'Connor <oconnor663@gmail.com>", "Samuel Neves", "John Servil"]
-description = "the BLAKE3 hash function, on one thread: proved assembly kernels for AArch64, x86-64 (Linux/Windows), RISC-V 64, and Arm Cortex-M"
+description = "A fast implementation of the BLAKE3 cryptographic hash function, with machine-checked assembly kernels for AArch64, x86-64, RISC-V 64, and Arm Cortex-M"
 repository = "https://github.com/servil-software-factory/BLAKE3"
 license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
 readme = "README.md"

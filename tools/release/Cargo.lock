@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "blake3-servil"
+name = "blake3-servil-multithreaded"
 version = "0.21.0+dev"
 dependencies = [
  "blake3-servil-core",

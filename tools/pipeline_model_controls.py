@@ -212,7 +212,7 @@ def home():
 
 
 # The Pipeline's package, as Cargo names what it compiles.
-PACKAGE = "blake3-servil"
+PACKAGE = "blake3-servil-multithreaded"
 
 # Upper bound (seconds) on one build+model run so a fault that loops
 # without deadlocking cannot hang indefinitely (BLAKE3 #465).

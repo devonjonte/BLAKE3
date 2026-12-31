@@ -34,7 +34,7 @@ def name(decl):
 def check_inputs(doc, src, target, profile, charon):
     assert doc['charon_version'] == charon and doc['has_errors'] is False
     crate = doc['translated']
-    assert crate['preset'] == 'Aeneas' and crate['crate_name'] == 'blake3_servil'
+    assert crate['preset'] == 'Aeneas' and crate['crate_name'] == 'blake3_servil_multithreaded'
     host, = crate['target_information']
     assert host['key'] == target and host['value']['target_pointer_size'] == 8 and host['value']['is_little_endian']
     assert profile in ('dev', 'release')
@@ -42,7 +42,7 @@ def check_inputs(doc, src, target, profile, charon):
                                            contract_checks=False)
     inputs = {}
     for f in crate['files']:
-        if f and f['crate_name'] == 'blake3_servil':
+        if f and f['crate_name'] == 'blake3_servil_multithreaded':
             rel = f['name']['Local']
             file = src / rel
             assert rel not in inputs and file.resolve().is_relative_to(src.resolve()), rel
@@ -110,7 +110,7 @@ def bind(crate, change):
             assert f['body'] == 'Opaque'
         return f
 
-    seek = get('blake3_servil::wrappers::Impl::seek', local=True)
+    seek = get('blake3_servil_multithreaded::wrappers::Impl::seek', local=True)
     file_id = seek['item_meta']['span']['Untagged']['data']['file_id']
     assert crate['files'][file_id]['name'] == {'Local': 'threads/src/wrappers.rs'}
     trait = seek['src']['TraitImpl']['impl_ref']['id']

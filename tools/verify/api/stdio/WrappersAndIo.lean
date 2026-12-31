@@ -118,7 +118,7 @@ theorem output_reader_read_eof_zero [rt : StdioRuntime] (hc : StdioContract rt)
   refine ⟨r', buf', by rw [hlen0] at hread; exact hread, hpos_eq, ?_⟩
   rw [hbuf', hn0]; simp
 
-/-- **Theorem (`StdioVerify.hasher_new_update_finalize_c2sp`):** `blake3-servil`'s
+/-- **Theorem (`StdioVerify.hasher_new_update_finalize_c2sp`):** `blake3-servil-multithreaded`'s
     `Hasher::{new, update, finalize}` pipeline matches C2SP `Blake3.blake3`
     across all four `Mode` variants. -/
 theorem hasher_new_update_finalize_c2sp [rt : StdioRuntime] (hc : StdioContract rt)
@@ -913,7 +913,7 @@ theorem io_copy_wide_hinted_exact [rt : StdioRuntime] (hc : StdioContract rt)
   simp [small_stack_const, max_heap_const, hge, hq, hmax_div, hmax_sub, hcast255,
         m, hp_both, hcap1_both, Std.lift, hv, hsh]
 
-/-- **Theorem (`StdioVerify.hasher_finalize_xof_c2sp`):** `blake3-servil`'s
+/-- **Theorem (`StdioVerify.hasher_finalize_xof_c2sp`):** `blake3-servil-multithreaded`'s
     `Hasher::finalize_xof` produces an `OutputReader` at cursor 0 whose stream
     matches C2SP `Blake3.blake3` at every byte offset. -/
 theorem hasher_finalize_xof_c2sp [rt : StdioRuntime] (hc : StdioContract rt)

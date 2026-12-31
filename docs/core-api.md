@@ -2,7 +2,7 @@
 
 *An overview. The full rustdoc of the latest release is at <https://servil-software-factory.github.io/BLAKE3/>; signatures below reflect the code at this commit.*
 
-`blake3-servil-core` is a fast, single-threaded, strictly `#![no_std]` BLAKE3 library (zero `std`, zero `alloc`, zero Cargo features) supporting Tier 1 native-tuned targets (64-bit little-endian Arm on Linux GNU/musl, macOS, and bare-metal `aarch64-unknown-none`; x86-64 on Linux GNU/musl, Windows `msvc`/`gnu`, and bare-metal `x86_64-unknown-none`, requiring SSSE3 + SSE4.1 at run time) and Tier 2 formally proved targets (Windows Arm64, macOS Intel x86-64, FreeBSD/OpenBSD/NetBSD x86-64/AArch64, 64-bit RISC-V RVV/Zvkb, and Arm Cortex-M33/M52/M55/M85). Every call runs on the calling thread, spawns zero background threads, allocates zero bytes from a Rust allocator, and produces the same digests as official BLAKE3. Every assembly kernel is formally proved against the BLAKE3 specification for the contracts and parameter shapes listed by its Z3 proof harness (including bounded step/group matrices for the multi-step chain and counter-range kernels); the surrounding Rust is checked by Lean 4 API proofs and causal tests.
+`blake3-servil-core` is a fast, single-threaded, strictly `#![no_std]` implementation of the [BLAKE3] cryptographic hash function (zero `std`, zero `alloc`, zero Cargo features) with machine-checked assembly kernels for AArch64, x86-64, RISC-V 64, and Arm Cortex-M (see [`README.md`](../README.md) for the full supported-target list). Every call runs on the calling thread, spawns zero background threads, allocates zero bytes from a Rust allocator, and computes BLAKE3 per the mathematical [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3) (formalized in Lean 4 in `c2sp/BLAKE3/`). Every assembly kernel is formally proved against the BLAKE3 specification for the contracts and parameter shapes listed by its Z3 proof harness (including bounded step/group matrices for the multi-step chain and counter-range kernels); the surrounding Rust is checked by Lean 4 API proofs and causal tests.
 
 ## Crash-only contract
 
@@ -17,7 +17,7 @@ Call `initialize()` once at startup before hashing. Hashing functions live in tw
 
 This crate is strictly `#![no_std]` with zero `alloc` and zero Cargo features. The crate does not wipe what it held from memory.
 
-`blake3-servil` wraps this crate with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), heap-allocated `OwnedBatch::new` and `Packed<N>`, and multithreading via a shared thread pool.
+`blake3-servil-multithreaded` wraps this crate with `std::io` adapters (`Hasher::update_reader`, `Write`, `OutputReader`'s `Read`/`Seek`), heap-allocated `OwnedBatch::new` and `Packed<N>`, and multithreading via a shared thread pool.
 
 ## Crate root
 

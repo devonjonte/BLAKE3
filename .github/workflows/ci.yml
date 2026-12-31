@@ -193,7 +193,7 @@ jobs:
       run: python3 -I -B tools/verify/check_mir_drops.py --group build-std --install-targets
     # The crate with the pool and the stream (threads/).
     - name: threads
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast && sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --release && sh tools/ci-locked.sh test --doc -p blake3-servil
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --no-fail-fast && sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --release && sh tools/ci-locked.sh test --doc -p blake3-servil-multithreaded
 
     # Test vectors.
     - name: test vectors
@@ -245,9 +245,9 @@ jobs:
     - run: sh tools/ci-locked.sh test --doc -p blake3-servil-core
     - name: threads
       run: |
-        sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast
-        sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --release
-        sh tools/ci-locked.sh test --doc -p blake3-servil
+        sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --no-fail-fast
+        sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --release
+        sh tools/ci-locked.sh test --doc -p blake3-servil-multithreaded
     - name: test vectors
       run: sh tools/ci-locked.sh nextest run -p test_vectors
 
@@ -294,8 +294,8 @@ jobs:
       run: |
         sh tools/ci-rust.sh stable
         rustup target add x86_64-unknown-netbsd
-        sh tools/ci-locked.sh check -p blake3-servil-core -p blake3-servil --lib --target x86_64-unknown-netbsd
-        sh tools/ci-locked.sh build -p blake3-servil-core -p blake3-servil --release --lib --target x86_64-unknown-netbsd
+        sh tools/ci-locked.sh check -p blake3-servil-core -p blake3-servil-multithreaded --lib --target x86_64-unknown-netbsd
+        sh tools/ci-locked.sh build -p blake3-servil-core -p blake3-servil-multithreaded --release --lib --target x86_64-unknown-netbsd
     - name: AArch64 BSDs and OpenBSD x86-64 (the core, -Zbuild-std=core)
       run: |
         sh tools/ci-rust.sh nightly rust-src
@@ -326,9 +326,9 @@ jobs:
     - run: sh tools/ci-locked.sh test --doc -p blake3-servil-core
     - name: threads
       run: |
-        sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast
-        sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --release
-        sh tools/ci-locked.sh test --doc -p blake3-servil
+        sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --no-fail-fast
+        sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --release
+        sh tools/ci-locked.sh test --doc -p blake3-servil-multithreaded
     - name: test vectors
       run: sh tools/ci-locked.sh nextest run -p test_vectors
     - name: cross-target zero-CC build (x86_64-pc-windows-gnu, aarch64-pc-windows-msvc)
@@ -336,7 +336,7 @@ jobs:
         rustup target add x86_64-pc-windows-gnu aarch64-pc-windows-msvc
         for target in x86_64-pc-windows-gnu aarch64-pc-windows-msvc; do
           CC=/nonexistent/cc sh tools/ci-locked.sh build -p blake3-servil-core --release --lib --target "$target"
-          CC=/nonexistent/cc sh tools/ci-locked.sh build -p blake3-servil --release --lib --target "$target"
+          CC=/nonexistent/cc sh tools/ci-locked.sh build -p blake3-servil-multithreaded --release --lib --target "$target"
         done
 
   riscv64_tier2:
@@ -519,7 +519,7 @@ jobs:
     - run: sh tools/ci-locked.sh check -p blake3-servil-core --lib
     - run: sh tools/ci-locked.sh nextest run -p blake3-servil-core --lib --tests
     - name: threads
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --lib --tests --no-fail-fast
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --lib --tests --no-fail-fast
     # Assembly is built directly by rustc's LLVM assembler via global_asm! (#487),
     # so every AArch64 build always includes both NEON and SME2 kernels and selects
     # NEON vs SME2 at runtime on the CPU (exercised natively on this non-SME2 runner).
@@ -540,7 +540,7 @@ jobs:
         # emulator's scheduling decides: it skips (#213).
         BLAKE3_EMULATED: 1
     - name: threads, as a Cortex-A72
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --lib --tests
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --lib --tests
       env:
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu cortex-a72
         BLAKE3_EMULATED: 1
@@ -602,7 +602,7 @@ jobs:
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu max,sme-default-vector-length=64
         BLAKE3_EMULATED: 1
     - name: threads, as Linux SME2 (512-bit SVL)
-      run: sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --lib --tests --no-fail-fast
+      run: sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --lib --tests --no-fail-fast
       env:
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -cpu max,sme-default-vector-length=64
         BLAKE3_EMULATED: 1
@@ -644,7 +644,7 @@ jobs:
           # native Linux jobs enforce strict seccomp, while gcc12 still runs the full deterministic smoke test.
           sh tools/ci-locked.sh nextest run -p blake3-servil-core -E "not test(post_initialize_hashing_makes_zero_syscalls_under_seccomp_strict)"
           sh tools/ci-locked.sh test --doc -p blake3-servil-core
-          sh tools/ci-locked.sh nextest run -p blake3-servil -P ci --no-fail-fast'
+          sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P ci --no-fail-fast'
 
   # x86-64's three kernel widths, whichever CPU this runner is: the suites
   # as an AVX-512 CPU (Ice Lake server), as one with AVX2 and no AVX-512
@@ -704,7 +704,7 @@ jobs:
       run: BLAKE3_EMULATED=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil-core -P emulated --release --lib --tests
     - name: threads, emulated
       if: matrix.cpu.suite != 'core'
-      run: BLAKE3_EMULATED=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil -P emulated --release --lib --tests
+      run: BLAKE3_EMULATED=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde/sde64 -${{ matrix.cpu.flag }} -chip_check_exe_only -- " sh tools/ci-locked.sh nextest run -p blake3-servil-multithreaded -P emulated --release --lib --tests
 
   x86_model:
     name: "the x86-64 proofs' model against the CPU"

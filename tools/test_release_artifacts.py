@@ -872,7 +872,7 @@ class PostSplitRelease(unittest.TestCase):
             ["config", "core.hooksPath", os.path.join(self.repo, "no-hooks")],
         ):
             subprocess.run(["git", "-C", self.repo, *cmd], check=True, capture_output=True)
-        for rel, name in (("version/Cargo.toml", "blake3-servil-version"), ("Cargo.toml", "blake3-servil-core"), ("threads/Cargo.toml", "blake3-servil")):
+        for rel, name in (("version/Cargo.toml", "blake3-servil-version"), ("Cargo.toml", "blake3-servil-core"), ("threads/Cargo.toml", "blake3-servil-multithreaded")):
             full = os.path.join(self.repo, rel)
             os.makedirs(os.path.dirname(full), exist_ok=True)
             with open(full, "w") as f:
@@ -909,7 +909,7 @@ class PostSplitRelease(unittest.TestCase):
         crates = {
             f"blake3-servil-version-{self.version}.crate": self._crate_bytes("blake3-servil-version", "version"),
             f"blake3-servil-core-{self.version}.crate": self._crate_bytes("blake3-servil-core", ""),
-            f"blake3-servil-{self.version}.crate": self._crate_bytes("blake3-servil", "threads"),
+            f"blake3-servil-multithreaded-{self.version}.crate": self._crate_bytes("blake3-servil-multithreaded", "threads"),
         }
         self.assertEqual(sorted(ra.expected(self.release)), sorted(crates))
         self.assertEqual(ra.expected_program_digests(self.release), [])

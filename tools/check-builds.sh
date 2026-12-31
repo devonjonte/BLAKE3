@@ -53,12 +53,12 @@ RUSTFLAGS="-D warnings" step cargo check -q --locked --workspace --release --all
 # suites run on many CPUs and never reach that path). The CPU is the
 # first of those this shell may use: CPU 0 need not be one of them.
 one_cpu=$(taskset -cp $$ | sed 's/.*: *//; s/[,-].*//')
-step sh -c "taskset -c $one_cpu cargo nextest run --locked -p blake3-servil --cargo-quiet --release --lib"
+step sh -c "taskset -c $one_cpu cargo nextest run --locked -p blake3-servil-multithreaded --cargo-quiet --release --lib"
 # The pool's handshakes (the finish line, the park, the waker slot) under
 # the model checker, every schedule Shuttle explores: seconds. Until
 # November 15, 2026 they ran only inside the mutation check, so a change
 # that broke one could pass every gate that was not about its own lines.
-step sh -c 'RUSTFLAGS="--cfg shuttle" cargo test -q --locked -p blake3-servil --release --test shuttle_finish --test shuttle_park --test shuttle_waker --test shuttle_pipeline --test shuttle_source_ring'
+step sh -c 'RUSTFLAGS="--cfg shuttle" cargo test -q --locked -p blake3-servil-multithreaded --release --test shuttle_finish --test shuttle_park --test shuttle_waker --test shuttle_pipeline --test shuttle_source_ring'
 # The Pipeline's model fails for each planted fault (a build of it each,
 # in a copy of this tree: no fault is ever planted here).
 step python3 tools/pipeline_model_controls.py
@@ -132,5 +132,5 @@ for manifest in Cargo.toml threads/Cargo.toml; do
     step sh -c 'RUSTC_BOOTSTRAP=1 cargo rustdoc -q --locked --manifest-path "$0" --lib --all-features -- -Z unstable-options --output-format json' "$manifest"
 done
 step python3 tools/api.py "$CARGO_TARGET_DIR/doc/blake3_servil_core.json" --check docs/core-api.md
-step python3 tools/api.py "$CARGO_TARGET_DIR/doc/blake3_servil.json" --check
+step python3 tools/api.py "$CARGO_TARGET_DIR/doc/blake3_servil_multithreaded.json" --check
 echo "check-builds: every build passes"
