@@ -1,9 +1,11 @@
 //! The convenience API: one call per hash, every feature of BLAKE3 (the
 //! plain hash, the keyed hash, key derivation, extended output), any
 //! slice, the result returned, and a [`Hasher`] for a message fed in
-//! pieces, on the calling thread. It does without what makes hashing fast:
-//! other cores, batches, streams. Those are the
-//! [`throughput`](crate::throughput) calls, for power users.
+//! pieces, on the calling thread.
+//!
+//! For sustained workloads, batch processing, and caller-managed aligned
+//! buffers, see [`crate::throughput`] (and `blake3-servil-multithreaded` for
+//! multithreading and `Pipeline`).
 
 pub use crate::incremental::Hasher;
 

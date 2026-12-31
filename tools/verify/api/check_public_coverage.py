@@ -86,10 +86,6 @@ PUBLIC_API_COVERAGE: dict[str, CoverageEntry] = {
         'aarch64', 'initialize', 'actual_api.initialize',
         'initialize', ('Launch.first', 'Launch.concurrent', 'Launch.reused'),
     ),
-    'fn:throughput::context_key': CoverageEntry(
-        'extra', 'crate::throughput::context_key', 'extra_api.throughput.context_key',
-        'throughput.context_key', ('ExtraVerify.context_key_c2sp',),
-    ),
     'fn:throughput::finalize_each': CoverageEntry(
         'core_complete', 'crate::each::finalize_each', 'core_api.each.finalize_each',
         'each.finalize_each',
@@ -131,10 +127,14 @@ PUBLIC_API_COVERAGE: dict[str, CoverageEntry] = {
         ('CoreVerify.throughput_update_each_refuses_oob', 'CoreVerify.throughput_update_each_exact'),
     ),
 
-    # --- ContextKey, Hash, OutputReader inherent methods (8) ---
+    # --- ContextKey, Hash, OutputReader inherent methods (9) ---
     'method:ContextKey::as_bytes': CoverageEntry(
         'hex', 'crate::ContextKey::as_bytes', 'hex_api.ContextKey.as_bytes',
         'ContextKey.as_bytes', ('HexVerify.context_key_as_bytes_exact',),
+    ),
+    'method:ContextKey::new': CoverageEntry(
+        'extra', 'crate::ContextKey::new', 'extra_api.ContextKey.new',
+        'ContextKey.new', ('ExtraVerify.context_key_c2sp',),
     ),
     'method:Hash::as_bytes': CoverageEntry(
         'hex', 'crate::Hash::as_bytes', 'hex_api.Hash.as_bytes',
@@ -189,14 +189,10 @@ PUBLIC_API_COVERAGE: dict[str, CoverageEntry] = {
         'incremental.Hasher.update', ('IncVerify.update_c2sp', 'IncVerify.update_split_c2sp'),
     ),
 
-    # --- throughput::{Batch, Block, Blocks, Part} inherent methods (24) ---
-    'method:throughput::Batch::as_part': CoverageEntry(
-        'core_complete', 'crate::block::Batch::as_part', 'core_api.block.Batch.as_part',
-        'block.Batch.as_part', ('CoreVerify.batch_as_part_exact',),
-    ),
-    'method:throughput::Batch::blocks': CoverageEntry(
-        'batch', 'crate::block::Batch::blocks', 'batch_api.block.Batch.impl.blocks',
-        'block.Batch.impl.blocks', ('BatchVerify.batch_accessors_exact',),
+    # --- throughput::{Batch, Block, Blocks} inherent methods (18) ---
+    'method:throughput::Batch::bytes': CoverageEntry(
+        'core_complete', 'crate::block::Batch::bytes', 'core_api.block.Batch.impl.bytes',
+        'block.Batch.impl.bytes', ('CoreVerify.part_bytes_exact',),
     ),
     'method:throughput::Batch::from_blocks': CoverageEntry(
         'batch', 'crate::block::Batch::from_blocks', 'batch_api.block.Batch.from_blocks',
@@ -216,13 +212,19 @@ PUBLIC_API_COVERAGE: dict[str, CoverageEntry] = {
         'hex', 'crate::block::Batch::len', 'hex_api.block.Batch.len',
         'block.Batch.len', ('HexVerify.batch_len_exact',),
     ),
-    'method:throughput::Batch::message_blocks': CoverageEntry(
-        'hex', 'crate::block::Batch::message_blocks', 'hex_api.block.Batch.message_blocks',
-        'block.Batch.message_blocks', ('HexVerify.batch_message_blocks_exact', 'HexVerify.batch_message_blocks_refuses_oob'),
-    ),
     'method:throughput::Batch::message_len': CoverageEntry(
         'hex', 'crate::block::Batch::message_len', 'hex_api.block.Batch.impl.message_len',
         'block.Batch.impl.message_len', ('HexVerify.batch_message_len_exact',),
+    ),
+    'method:throughput::Batch::part': CoverageEntry(
+        'batch', 'crate::block::Batch::part', 'batch_api.block.Batch.part',
+        'block.Prepared.part.default',
+        ('BatchVerify.prepared_part_exact', 'BatchVerify.prepared_part_refuses_inverted', 'BatchVerify.prepared_part_refuses_oob'),
+        unfolds=('block.Batch.part',),
+    ),
+    'method:throughput::Batch::slot': CoverageEntry(
+        'core_complete', 'crate::block::Batch::slot', 'core_api.block.Batch.impl.slot',
+        'block.Batch.impl.slot', ('CoreVerify.part_slot_exact',),
     ),
     'method:throughput::Block::bytes': CoverageEntry(
         'core_complete', 'crate::block::Block::bytes', 'core_api.block.Block.bytes',
@@ -268,32 +270,6 @@ PUBLIC_API_COVERAGE: dict[str, CoverageEntry] = {
     'method:throughput::Blocks::len': CoverageEntry(
         'core_complete', 'crate::block::Blocks::len', 'core_api.block.Blocks.impl.len',
         'block.Blocks.impl.len', ('CoreVerify.blocks_len_exact',),
-    ),
-    'method:throughput::Part::bytes': CoverageEntry(
-        'core_complete', 'crate::block::Part::bytes', 'core_api.block.Part.impl.bytes',
-        'block.Part.impl.bytes', ('CoreVerify.part_bytes_exact',),
-    ),
-    'method:throughput::Part::is_empty': CoverageEntry(
-        'core_complete', 'crate::block::Part::is_empty', 'core_api.block.Part.is_empty',
-        'block.Part.is_empty', ('CoreVerify.part_is_empty_exact',),
-    ),
-    'method:throughput::Part::len': CoverageEntry(
-        'core_complete', 'crate::block::Part::len', 'core_api.block.Part.len',
-        'block.Part.len', ('CoreVerify.part_len_exact',),
-    ),
-    'method:throughput::Part::message_len': CoverageEntry(
-        'core_complete', 'crate::block::Part::message_len', 'core_api.block.Part.impl.message_len',
-        'block.Part.impl.message_len', ('CoreVerify.part_message_len_exact',),
-    ),
-    'method:throughput::Part::part': CoverageEntry(
-        'batch', 'crate::block::Part::part', 'batch_api.block.Part.part',
-        'block.Prepared.part.default',
-        ('BatchVerify.prepared_part_exact', 'BatchVerify.prepared_part_refuses_inverted', 'BatchVerify.prepared_part_refuses_oob'),
-        unfolds=('block.Part.part',),
-    ),
-    'method:throughput::Part::slot': CoverageEntry(
-        'core_complete', 'crate::block::Part::slot', 'core_api.block.Part.impl.slot',
-        'block.Part.impl.slot', ('CoreVerify.part_slot_exact',),
     ),
 
     # --- throughput::Compressor inherent methods (11) ---
@@ -482,49 +458,43 @@ PUBLIC_API_COVERAGE: dict[str, CoverageEntry] = {
         'throughput.TreeHasher.subtree_cv', ('TreeVerify.subtree_cv_c2sp', 'TreeVerify.subtree_cv_refuses_bad_len'),
     ),
 
-    # --- throughput::Prepared trait methods (2) + all 5 concrete core impls (5) ---
-    'trait_method:throughput::Prepared::as_part': CoverageEntry(
+    # --- throughput::Prepared trait methods (2) + all 4 concrete core impls (4) ---
+    'trait_method:throughput::Prepared::as_batch': CoverageEntry(
         'core_complete', '{impl crate::block::Prepared for _}',
-        'core_api.block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        'Blake3_servil_coreBlockPrepared.as_part',
-        ('CoreVerify.prepared_part_as_part_exact', 'CoreVerify.prepared_batch_as_part_exact',
-         'CoreVerify.prepared_slice16_as_part_exact', 'CoreVerify.prepared_slice32_as_part_exact',
-         'CoreVerify.prepared_slice64_as_part_exact'),
+        'core_api.block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch',
+        'Blake3_servil_coreBlockPrepared.as_batch',
+        ('CoreVerify.prepared_batch_as_batch_exact',
+         'CoreVerify.prepared_slice16_as_batch_exact', 'CoreVerify.prepared_slice32_as_batch_exact',
+         'CoreVerify.prepared_slice64_as_batch_exact'),
     ),
     'trait_method:throughput::Prepared::part': CoverageEntry(
         'core_complete', 'crate::block::Prepared::part', 'core_api.block.Prepared.part.default',
         'block.Prepared.part.default',
         ('CoreVerify.prepared_part_exact', 'CoreVerify.prepared_part_refuses_bad_range'),
     ),
-    'trait_impl:throughput::Prepared::as_part for throughput::Part': CoverageEntry(
+    'trait_impl:throughput::Prepared::as_batch for throughput::Batch': CoverageEntry(
         'core_complete', '{impl crate::block::Prepared for _}',
-        'core_api.block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        'block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        ('CoreVerify.prepared_part_as_part_exact',),
+        'core_api.block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch',
+        'block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch',
+        ('CoreVerify.prepared_batch_as_batch_exact',),
     ),
-    'trait_impl:throughput::Prepared::as_part for throughput::Batch': CoverageEntry(
+    'trait_impl:throughput::Prepared::as_batch for [[u8; 16]]': CoverageEntry(
         'core_complete', '{impl crate::block::Prepared for _}',
-        'core_api.block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        'block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        ('CoreVerify.prepared_batch_as_part_exact',),
+        'core_api.SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_batch',
+        'SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_batch',
+        ('CoreVerify.prepared_slice16_as_batch_exact',),
     ),
-    'trait_impl:throughput::Prepared::as_part for [[u8; 16]]': CoverageEntry(
+    'trait_impl:throughput::Prepared::as_batch for [[u8; 32]]': CoverageEntry(
         'core_complete', '{impl crate::block::Prepared for _}',
-        'core_api.SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        'SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        ('CoreVerify.prepared_slice16_as_part_exact',),
+        'core_api.SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_batch',
+        'SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_batch',
+        ('CoreVerify.prepared_slice32_as_batch_exact',),
     ),
-    'trait_impl:throughput::Prepared::as_part for [[u8; 32]]': CoverageEntry(
+    'trait_impl:throughput::Prepared::as_batch for [[u8; 64]]': CoverageEntry(
         'core_complete', '{impl crate::block::Prepared for _}',
-        'core_api.SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        'SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        ('CoreVerify.prepared_slice32_as_part_exact',),
-    ),
-    'trait_impl:throughput::Prepared::as_part for [[u8; 64]]': CoverageEntry(
-        'core_complete', '{impl crate::block::Prepared for _}',
-        'core_api.SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        'SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_part',
-        ('CoreVerify.prepared_slice64_as_part_exact',),
+        'core_api.SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_batch',
+        'SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_batch',
+        ('CoreVerify.prepared_slice64_as_batch_exact',),
     ),
 }
 
@@ -1064,8 +1034,8 @@ def extract_rustdoc_public_api(
                     hb = fbody.get('has_body')
                     if tpath == 'throughput::Prepared':
                         _require(type(hb) is bool, f'missing boolean `has_body` on `{tpath}::{fname}`')
-                        if fname == 'as_part':
-                            _require(hb is False, 'throughput::Prepared::as_part must remain a required trait method without a default body')
+                        if fname == 'as_batch':
+                            _require(hb is False, 'throughput::Prepared::as_batch must remain a required trait method without a default body')
                         elif fname == 'part':
                             _require(hb is True, 'throughput::Prepared::part must remain a provided default trait method')
                     _record_pub_item(pub_items, f'trait_method:{tpath}::{fname}', f'{tdef}::{fname}')
@@ -2184,7 +2154,7 @@ def _extract_lean_theorems(txt: str) -> dict[str, tuple[str, str]]:
 def _extract_unfold_targets(proof_body: str) -> set[str]:
     """Extract ONLY the exact Lean identifiers passed as targets to `unfold` tactics
     in `proof_body`, skipping `«...»` quoted identifiers atomically so a quoted local
-    name like `«unfold block.Part.part here»` is NEVER parsed as an `unfold` tactic."""
+    name like `«unfold block.Batch.part here»` is NEVER parsed as an `unfold` tactic."""
     targets: set[str] = set()
     id_re = re.compile(rf'^{_LEAN_QNAME}$')
     i, n = 0, len(proof_body)
@@ -2375,8 +2345,8 @@ def _concrete_charon_target_paths(
             m_tr = re.match(r'^\{impl\s+([^\s]+)\s+for\s+', root)
             if m_tr:
                 targets.append(_normalize_charon_segs(m_tr.group(1)))
-                targets.append(['crate', 'block', root, 'as_part'])
-                targets.append([root, 'as_part'])
+                targets.append(['crate', 'block', root, 'as_batch'])
+                targets.append([root, 'as_batch'])
         return targets
 
     if item.startswith('method:') and len(norm_root_segs) >= 2:
@@ -2387,34 +2357,33 @@ def _concrete_charon_target_paths(
                 targets.append(em_segs + ['{impl_inherent}', mname])
                 targets.append(em_segs + [norm_root_segs[-2], mname])
 
-    if item == 'trait_method:throughput::Prepared::as_part':
-        concrete_selfs = ('crate::block::Part', 'crate::block::Batch', '[[u8; 16]]', '[[u8; 32]]', '[[u8; 64]]')
-        targets.append(['crate', 'block', 'Prepared', 'as_part'])
+    if item == 'trait_method:throughput::Prepared::as_batch':
+        concrete_selfs = ('crate::block::Batch', '[[u8; 16]]', '[[u8; 32]]', '[[u8; 64]]')
+        targets.append(['crate', 'block', 'Prepared', 'as_batch'])
         for cself in concrete_selfs:
             imp_seg = f'{{impl crate::block::Prepared for {cself}}}'
-            targets.append([imp_seg, 'as_part'])
-            targets.append(['crate', 'block', imp_seg, 'as_part'])
+            targets.append([imp_seg, 'as_batch'])
+            targets.append(['crate', 'block', imp_seg, 'as_batch'])
             for em in extra_mods:
                 em_segs = _normalize_charon_segs(em)
                 if em_segs:
-                    targets.append(em_segs + [imp_seg, 'as_part'])
+                    targets.append(em_segs + [imp_seg, 'as_batch'])
         return targets
 
-    if item.startswith('trait_impl:throughput::Prepared::as_part for '):
-        for_ty = item[len('trait_impl:throughput::Prepared::as_part for '):]
+    if item.startswith('trait_impl:throughput::Prepared::as_batch for '):
+        for_ty = item[len('trait_impl:throughput::Prepared::as_batch for '):]
         self_map = {
-            'throughput::Part': 'crate::block::Part',
             'throughput::Batch': 'crate::block::Batch',
         }
         cself = self_map.get(for_ty, for_ty)
         imp_seg = f'{{impl crate::block::Prepared for {cself}}}'
-        targets.append(['crate', 'block', 'Prepared', 'as_part'])
-        targets.append([imp_seg, 'as_part'])
-        targets.append(['crate', 'block', imp_seg, 'as_part'])
+        targets.append(['crate', 'block', 'Prepared', 'as_batch'])
+        targets.append([imp_seg, 'as_batch'])
+        targets.append(['crate', 'block', imp_seg, 'as_batch'])
         for em in extra_mods:
             em_segs = _normalize_charon_segs(em)
             if em_segs:
-                targets.append(em_segs + [imp_seg, 'as_part'])
+                targets.append(em_segs + [imp_seg, 'as_batch'])
         return targets
 
     return targets
@@ -2456,9 +2425,9 @@ def _verify_entry_correspondence(
         if (entry.charon_root.startswith('crate::') or entry.charon_root.startswith('{impl '))
         else f'crate::{entry.charon_root}'
     )
-    if item == 'trait_method:throughput::Prepared::as_part':
+    if item == 'trait_method:throughput::Prepared::as_batch':
         _require(
-            actual_defining_path == 'crate::block::Prepared::as_part'
+            actual_defining_path == 'crate::block::Prepared::as_batch'
             and entry.charon_root == '{impl crate::block::Prepared for _}',
             f'{item}: unexpected Prepared::as_part defining/root binding ({actual_defining_path!r} vs {entry.charon_root!r})',
         )
@@ -2477,26 +2446,26 @@ def _verify_entry_correspondence(
     )
     rel_def = entry.lean_def[len(expected_prefix) + 1:]
 
-    if item.startswith('trait_impl:throughput::Prepared::as_part for '):
-        for_ty = item[len('trait_impl:throughput::Prepared::as_part for '):]
+    if item.startswith('trait_impl:throughput::Prepared::as_batch for '):
+        for_ty = item[len('trait_impl:throughput::Prepared::as_batch for '):]
         m_arr = re.fullmatch(r'\[\[u8; (\d+)\]\]', for_ty)
         if m_arr:
-            expected_rel = f'SliceArrayU8{m_arr.group(1)}.Insts.Blake3_servil_coreBlockPrepared.as_part'
+            expected_rel = f'SliceArrayU8{m_arr.group(1)}.Insts.Blake3_servil_coreBlockPrepared.as_batch'
         elif for_ty == 'throughput::Batch':
-            expected_rel = 'block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_part'
+            expected_rel = 'block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch'
         elif for_ty == 'throughput::Part':
-            expected_rel = 'block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part'
+            expected_rel = 'block.Part.Insts.Blake3_servil_coreBlockPrepared.as_batch'
         else:
             raise RuntimeError(f'check_public_coverage: unmapped Prepared impl target `{for_ty}`')
         _require(rel_def == expected_rel, f'{item}: lean_def {entry.lean_def!r} does not match `{expected_rel}`')
         _require(entry.lean_symbol == rel_def, f'{item}: lean_symbol {entry.lean_symbol!r} must equal `{rel_def}`')
         return
 
-    if item == 'trait_method:throughput::Prepared::as_part':
+    if item == 'trait_method:throughput::Prepared::as_batch':
         _require(
-            rel_def == 'block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part'
-            and entry.lean_symbol == 'Blake3_servil_coreBlockPrepared.as_part',
-            f'{item}: unexpected Prepared::as_part lean_def/lean_symbol ({rel_def!r}, {entry.lean_symbol!r})',
+            rel_def == 'block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch'
+            and entry.lean_symbol == 'Blake3_servil_coreBlockPrepared.as_batch',
+            f'{item}: unexpected Prepared::as_batch lean_def/lean_symbol ({rel_def!r}, {entry.lean_symbol!r})',
         )
         return
 
@@ -2516,10 +2485,10 @@ def _verify_entry_correspondence(
     )
 
     # 3. `lean_symbol` must match `rel_def` (with explicit checked exceptions).
-    if item == 'method:throughput::Part::part':
+    if item == 'method:throughput::Batch::part':
         _require(
-            entry.lean_symbol == 'block.Prepared.part.default' and 'block.Part.part' in entry.unfolds,
-            f'{item}: delegated Part::part entry must reference `block.Prepared.part.default` and unfold `block.Part.part`',
+            entry.lean_symbol == 'block.Prepared.part.default' and 'block.Batch.part' in entry.unfolds,
+            f'{item}: delegated Part::part entry must reference `block.Prepared.part.default` and unfold `block.Batch.part`',
         )
     elif entry.suite == 'aarch64' and rel_def.startswith('throughput.') and entry.lean_symbol == rel_def[len('throughput.'):]:
         pass
@@ -2531,11 +2500,10 @@ def _verify_entry_correspondence(
 
 
 _PREPARED_AS_PART_CONCRETE_TUPLES: frozenset[tuple[str, ...]] = frozenset({
-    ('core_api', 'block', 'Part', 'Insts', 'Blake3_servil_coreBlockPrepared', 'as_part'),
-    ('core_api', 'block', 'Batch', 'Insts', 'Blake3_servil_coreBlockPrepared', 'as_part'),
-    ('core_api', 'SliceArrayU816', 'Insts', 'Blake3_servil_coreBlockPrepared', 'as_part'),
-    ('core_api', 'SliceArrayU832', 'Insts', 'Blake3_servil_coreBlockPrepared', 'as_part'),
-    ('core_api', 'SliceArrayU864', 'Insts', 'Blake3_servil_coreBlockPrepared', 'as_part'),
+    ('core_api', 'block', 'Batch', 'Insts', 'Blake3_servil_coreBlockPrepared', 'as_batch'),
+    ('core_api', 'SliceArrayU816', 'Insts', 'Blake3_servil_coreBlockPrepared', 'as_batch'),
+    ('core_api', 'SliceArrayU832', 'Insts', 'Blake3_servil_coreBlockPrepared', 'as_batch'),
+    ('core_api', 'SliceArrayU864', 'Insts', 'Blake3_servil_coreBlockPrepared', 'as_batch'),
 })
 
 
@@ -2685,7 +2653,7 @@ def _verify_kernel_exports(proof_out: Path, cov: dict[str, CoverageEntry]) -> No
                     def_tuple in kexp.defs,
                     f'{item}: `{entry.lean_def}` is opaque/axiom/non-def or missing from `{suite}/{profile}/proof.ndjson`',
                 )
-                if item == 'trait_method:throughput::Prepared::as_part':
+                if item == 'trait_method:throughput::Prepared::as_batch':
                     for ct in sorted(_PREPARED_AS_PART_CONCRETE_TUPLES):
                         _require(
                             ct in kexp.defs,
@@ -2699,13 +2667,13 @@ def _verify_kernel_exports(proof_out: Path, cov: dict[str, CoverageEntry]) -> No
                         f'{item}: claim `{claim}` missing as `thm` from `{suite}/{profile}/proof.ndjson`',
                     )
                     stmt_consts = kexp.expr_consts(kexp.thms[claim_tuple])
-                    if item == 'method:throughput::Part::part':
+                    if item == 'method:throughput::Batch::part':
                         deleg_tuple = (pfx,) + tuple(entry.lean_symbol.split('.'))
                         if deleg_tuple in kexp.defs:
                             body_consts = kexp.expr_consts(kexp.defs[deleg_tuple])
                             if def_tuple in body_consts and deleg_tuple in stmt_consts:
                                 stmt_ok = True
-                    elif item == 'trait_method:throughput::Prepared::as_part':
+                    elif item == 'trait_method:throughput::Prepared::as_batch':
                         if bool(stmt_consts & _PREPARED_AS_PART_CONCRETE_TUPLES):
                             stmt_ok = True
                     else:
@@ -2719,8 +2687,8 @@ def _verify_kernel_exports(proof_out: Path, cov: dict[str, CoverageEntry]) -> No
 
 
 def _expected_defining_path(item: str, entry: CoverageEntry) -> str:
-    if item == 'trait_method:throughput::Prepared::as_part':
-        return 'crate::block::Prepared::as_part'
+    if item == 'trait_method:throughput::Prepared::as_batch':
+        return 'crate::block::Prepared::as_batch'
     if entry.charon_root.startswith('crate::') or entry.charon_root.startswith('{impl '):
         return entry.charon_root
     return f'crate::{entry.charon_root}'
@@ -2829,7 +2797,7 @@ def verify_suite_backing(
 
         def stmt_mentions_symbol(stmt_txt: str) -> bool:
             qnames = _extract_lean_qnames(stmt_txt)
-            if item == 'trait_method:throughput::Prepared::as_part':
+            if item == 'trait_method:throughput::Prepared::as_batch':
                 return any(
                     q == entry.lean_symbol or q.endswith('.' + entry.lean_symbol)
                     for q in qnames

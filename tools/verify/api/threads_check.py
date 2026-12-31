@@ -130,7 +130,7 @@ open Aeneas Aeneas.Std Result threads_api ThreadsVerify
 #check (runtime_consistent : ∃ rt : ThreadsRuntime, ThreadsContract rt)
 #check (mode_parts_whole_roundtrip :
     ∀ [ThreadsRuntime] (m : blake3_servil_core.Mode),
-      (do let (k, key, ck, ctx) ← lanes.parts m; lanes.whole k key ck ctx) = ok m)
+      (do let (k, key, ck) ← lanes.parts m; lanes.whole k key ck) = ok m)
 #check (next_piece_len_exact :
     ∀ [ThreadsRuntime] (remaining threads : Usize), 0 < threads.val →
       ∃ out k, lanes.next_piece_len remaining threads = ok out ∧

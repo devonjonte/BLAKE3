@@ -145,8 +145,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'part_bytes_empty',
         'src/block.rs',
-        '    /// The underlying slot-aligned message bytes.\n    #[inline]\n    pub fn bytes(&self) -> &\'a [u8] {\n        self.bytes\n    }',
-        '    /// The underlying slot-aligned message bytes.\n    #[inline]\n    pub fn bytes(&self) -> &\'a [u8] {\n        &[]\n    }',
+        '    #[inline]\n    pub fn bytes(&self) -> &\'a [u8] {\n        self.bytes\n    }',
+        '    #[inline]\n    pub fn bytes(&self) -> &\'a [u8] {\n        &[]\n    }',
         'BlockAndBatch',
         'dev',
     ),
@@ -169,56 +169,40 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'part_len_bytes',
         'src/block.rs',
-        '    /// Number of messages in this view.\n    #[inline]\n    pub fn len(&self) -> usize {\n        self.bytes.len() / self.slot\n    }',
-        '    /// Number of messages in this view.\n    #[inline]\n    pub fn len(&self) -> usize {\n        self.bytes.len()\n    }',
+        '    /// Number of messages in this batch.\n    #[inline]\n    pub fn len(&self) -> usize {\n        self.bytes.len() / self.slot\n    }',
+        '    /// Number of messages in this batch.\n    #[inline]\n    pub fn len(&self) -> usize {\n        self.bytes.len()\n    }',
         'BlockAndBatch',
         'release',
     ),
     (
         'part_is_empty_invert',
         'src/block.rs',
-        '    /// True if this view contains zero messages.\n    #[inline]\n    pub fn is_empty(&self) -> bool {\n        self.bytes.is_empty()\n    }',
-        '    /// True if this view contains zero messages.\n    #[inline]\n    pub fn is_empty(&self) -> bool {\n        !self.bytes.is_empty()\n    }',
+        '    /// Whether this batch holds zero messages.\n    #[inline]\n    pub fn is_empty(&self) -> bool {\n        self.bytes.is_empty()\n    }',
+        '    /// Whether this batch holds zero messages.\n    #[inline]\n    pub fn is_empty(&self) -> bool {\n        !self.bytes.is_empty()\n    }',
         'BlockAndBatch',
         'dev',
     ),
     (
         'prepared_part_empty_range',
         'src/block.rs',
-        '        self.as_part().part(messages)',
-        '        self.as_part().part(0..0)',
+        '        self.as_batch().part(messages)',
+        '        self.as_batch().part(0..0)',
         'BlockAndBatch',
         'release',
     ),
     (
-        'prepared_part_as_part_zero_slot',
+        'prepared_batch_as_batch_zero_slot',
         'src/block.rs',
-        'impl Prepared for Part<\'_> {\n    #[inline]\n    fn as_part(&self) -> Part<\'_> {\n        *self\n    }\n}',
-        'impl Prepared for Part<\'_> {\n    #[inline]\n    fn as_part(&self) -> Part<\'_> {\n        Part { bytes: self.bytes, message_len: self.message_len, slot: 0 }\n    }\n}',
+        'impl Prepared for Batch<\'_> {\n    #[inline]\n    fn as_batch(&self) -> Batch<\'_> {\n        *self\n    }\n}',
+        'impl Prepared for Batch<\'_> {\n    #[inline]\n    fn as_batch(&self) -> Batch<\'_> {\n        Batch { bytes: self.bytes, message_len: self.message_len, slot: 0 }\n    }\n}',
         'BlockAndBatch',
         'dev',
     ),
     (
-        'prepared_batch_as_part_empty',
+        'prepared_slice_as_batch_wrong_slot',
         'src/block.rs',
-        'impl Prepared for Batch<\'_> {\n    #[inline]\n    fn as_part(&self) -> Part<\'_> {\n        Batch::as_part(self)\n    }\n}',
-        'impl Prepared for Batch<\'_> {\n    #[inline]\n    fn as_part(&self) -> Part<\'_> {\n        Part { bytes: &[], message_len: self.message_len, slot: BLOCK_LEN }\n    }\n}',
-        'BlockAndBatch',
-        'release',
-    ),
-    (
-        'prepared_slice_as_part_wrong_slot',
-        'src/block.rs',
-        '                    Part { bytes: self.as_flattened(), message_len: $n, slot: $n }',
-        '                    Part { bytes: self.as_flattened(), message_len: $n, slot: $n + 1 }',
-        'BlockAndBatch',
-        'dev',
-    ),
-    (
-        'batch_as_part_zero_message_len',
-        'src/block.rs',
-        '        Part { bytes: Block::bytes(self.blocks), message_len: self.message_len, slot: blocks_per(self.message_len) * BLOCK_LEN }',
-        '        Part { bytes: Block::bytes(self.blocks), message_len: 0, slot: blocks_per(self.message_len) * BLOCK_LEN }',
+        '                    Batch { bytes: self.as_flattened(), message_len: $n, slot: $n }',
+        '                    Batch { bytes: self.as_flattened(), message_len: $n, slot: $n + 1 }',
         'BlockAndBatch',
         'dev',
     ),
@@ -241,8 +225,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'tree_hasher_hash_many_zero_flags',
         'src/throughput.rs',
-        '        crate::many::hash_many_on(part, self.domain.key(), self.domain.flags(), out, turn.platform());',
-        '        crate::many::hash_many_on(part, self.domain.key(), 0, out, turn.platform());',
+        '        crate::many::hash_many_on(batch, self.domain.key(), self.domain.flags(), out, turn.platform());',
+        '        crate::many::hash_many_on(batch, self.domain.key(), 0, out, turn.platform());',
         'TreeAndEach',
         'release',
     ),
@@ -281,8 +265,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'throughput_hash_many_zero_flags',
         'src/throughput.rs',
-        '    crate::hash_many_serial(batch.as_part(), key, flags, out);',
-        '    crate::hash_many_serial(batch.as_part(), key, 0, out);',
+        '    crate::hash_many_serial(batch.as_batch(), key, flags, out);',
+        '    crate::hash_many_serial(batch.as_batch(), key, 0, out);',
         'TreeAndEach',
         'dev',
     ),
@@ -367,16 +351,14 @@ CASE_ROOTS: dict[str, str] = {
     'blocks_len_plus_one': 'crate::block::Blocks::len',
     'blocks_is_empty_invert': 'crate::block::Blocks::is_empty',
     'blocks_as_bytes_full_blocks': 'crate::block::Blocks::as_bytes',
-    'part_bytes_empty': 'crate::block::Part::bytes',
-    'part_message_len_slot': 'crate::block::Part::message_len',
-    'part_slot_msg_len': 'crate::block::Part::slot',
-    'part_len_bytes': 'crate::block::Part::len',
-    'part_is_empty_invert': 'crate::block::Part::is_empty',
+    'part_bytes_empty': 'crate::block::Batch::bytes',
+    'part_message_len_slot': 'crate::block::Batch::message_len',
+    'part_slot_msg_len': 'crate::block::Batch::slot',
+    'part_len_bytes': 'crate::block::Batch::len',
+    'part_is_empty_invert': 'crate::block::Batch::is_empty',
     'prepared_part_empty_range': 'crate::block::Prepared::part',
-    'prepared_part_as_part_zero_slot': '{impl crate::block::Prepared for _}',
-    'prepared_batch_as_part_empty': '{impl crate::block::Prepared for _}',
-    'prepared_slice_as_part_wrong_slot': '{impl crate::block::Prepared for _}',
-    'batch_as_part_zero_message_len': 'crate::block::Batch::as_part',
+    'prepared_batch_as_batch_zero_slot': '{impl crate::block::Prepared for _}',
+    'prepared_slice_as_batch_wrong_slot': '{impl crate::block::Prepared for _}',
     'batch_from_blocks_with_nonzero_pad': 'crate::block::Batch::from_blocks_with',
     'tree_hasher_hash_slices_drop_tail': 'crate::throughput::TreeHasher::hash_slices',
     'tree_hasher_hash_many_zero_flags': 'crate::throughput::TreeHasher::hash_many',
@@ -454,15 +436,15 @@ CASE_EVIDENCE: dict[str, tuple[tuple[str, ...], ...]] = {
         'ok raw = ok out',
     ),),
     'part_bytes_empty': ((
-        'block.Part.impl.bytes p',
+        'block.Batch.impl.bytes p',
         'ok p.bytes',
     ),),
     'part_message_len_slot': ((
-        'block.Part.impl.message_len p',
+        'block.Batch.impl.message_len p',
         'ok p.message_len',
     ),),
     'part_slot_msg_len': ((
-        'block.Part.impl.slot p',
+        'block.Batch.impl.slot p',
         'ok p.slot',
     ),),
     'part_len_bytes': ((
@@ -477,23 +459,15 @@ CASE_EVIDENCE: dict[str, tuple[tuple[str, ...], ...]] = {
         'if 0#usize ≤ 0#usize then if 0#usize ≤ UScalar.ofNatCore (↑p.bytes.len / ↑p.slot)',
         'Usize.wrapping_mul 0#usize p.slot',
     ),),
-    'prepared_part_as_part_zero_slot': ((
-        'block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part p',
-        'ok p',
+    'prepared_batch_as_batch_zero_slot': ((
+        'block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch b',
+        'ok b',
     ),),
-    'prepared_batch_as_part_empty': ((
-        'block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_part b',
-        'b.as_part',
-    ),),
-    'prepared_slice_as_part_wrong_slot': (
+    'prepared_slice_as_batch_wrong_slot': (
         ('let i ← 16#usize + 1#usize', 'message_len := 16#usize, slot := i'),
         ('let i ← 32#usize + 1#usize', 'message_len := 32#usize, slot := i'),
         ('let i ← 64#usize + 1#usize', 'message_len := 64#usize, slot := i'),
     ),
-    'batch_as_part_zero_message_len': ((
-        'message_len := 0#usize',
-        'message_len := b.message_len',
-    ),),
     'batch_from_blocks_with_nonzero_pad': ((
         'core.slice.Slice.fill core.clone.CloneU8 padSl 1#u8',
         'core.slice.Slice.fill core.clone.CloneU8 padSl 0#u8',
@@ -503,7 +477,7 @@ CASE_EVIDENCE: dict[str, tuple[tuple[str, ...], ...]] = {
         '{ «end» := UScalar.ofNatCore (concatSlices ↑slices).length',
     ),),
     'tree_hasher_hash_many_zero_flags': ((
-        'many.hash_many_on part a 0#u8 out p',
+        'many.hash_many_on batch1 a 0#u8 out p',
         'domain.Domain.impl.flags',
     ),),
     'tree_hasher_hash_many_skip_mismatch': ((
@@ -524,7 +498,7 @@ CASE_EVIDENCE: dict[str, tuple[tuple[str, ...], ...]] = {
         'CoreHost.tree_turn_if th (decide (children.len ≥ 32#usize))',
     ),),
     'throughput_hash_many_zero_flags': ((
-        'hash_many_serial p key 0#u8 out',
+        'hash_many_serial b key 0#u8 out',
         'hash_many_serial p1 key flags out',
     ),),
     'throughput_hash_each_zero_flags': ((
@@ -585,10 +559,8 @@ CASE_DECLS: dict[str, frozenset[str]] = {
     'part_len_bytes': frozenset({'part_len_exact'}),
     'part_is_empty_invert': frozenset({'part_is_empty_exact'}),
     'prepared_part_empty_range': frozenset({'prepared_part_exact', 'prepared_part_refuses_bad_range'}),
-    'prepared_part_as_part_zero_slot': frozenset({'prepared_part_as_part_exact'}),
-    'prepared_batch_as_part_empty': frozenset({'prepared_batch_as_part_exact'}),
-    'prepared_slice_as_part_wrong_slot': frozenset({'prepared_slice16_as_part_exact', 'prepared_slice32_as_part_exact', 'prepared_slice64_as_part_exact'}),
-    'batch_as_part_zero_message_len': frozenset({'batch_as_part_exact', 'prepared_batch_as_part_exact'}),
+    'prepared_batch_as_batch_zero_slot': frozenset({'prepared_batch_as_batch_exact'}),
+    'prepared_slice_as_batch_wrong_slot': frozenset({'prepared_slice16_as_batch_exact', 'prepared_slice32_as_batch_exact', 'prepared_slice64_as_batch_exact'}),
     'batch_from_blocks_with_nonzero_pad': frozenset({'batch_from_blocks_with_loop_exact', 'batch_from_blocks_with_exact', 'batch_from_blocks_with_loop_fails_at', 'batch_from_blocks_with_invokes_all_indices'}),
     'tree_hasher_hash_slices_drop_tail': frozenset({'tree_hasher_hash_slices_exact'}),
     'tree_hasher_hash_many_zero_flags': frozenset({'tree_hasher_hash_many_refuses_mismatch', 'tree_hasher_hash_many_exact', 'hash_many_nonzero_empty_batch_exact'}),
@@ -1207,11 +1179,11 @@ def verify_rejection(
         used.add(found_idx)
         matched_indices.append(found_idx)
 
-    if name == 'prepared_slice_as_part_wrong_slot':
+    if name == 'prepared_slice_as_batch_wrong_slot':
         expected_slice_order = (
-            'prepared_slice16_as_part_exact',
-            'prepared_slice32_as_part_exact',
-            'prepared_slice64_as_part_exact',
+            'prepared_slice16_as_batch_exact',
+            'prepared_slice32_as_batch_exact',
+            'prepared_slice64_as_batch_exact',
         )
         matched_order = tuple(records[i][2] for i in matched_indices)
         if matched_order != expected_slice_order:

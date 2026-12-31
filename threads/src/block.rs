@@ -1,10 +1,10 @@
 //! Owning heap-backed batch types for `blake3-servil-multithreaded`: [`OwnedBatch`] and
 //! [`Packed`], both implementing `blake3-servil-core`'s single [`Prepared`]
-//! trait alongside the re-exported zero-alloc [`Batch`], [`Block`], and [`Part`].
+//! trait alongside the re-exported zero-alloc [`Batch`], [`Block`], and [`Blocks`].
 
 use crate::BLOCK_LEN;
 use blake3_servil_core::__private::blocks_per;
-pub use blake3_servil_core::throughput::{Batch, Block, Blocks, Part, Prepared};
+pub use blake3_servil_core::throughput::{Batch, Block, Blocks, Prepared};
 
 /// Sealed marker for `'static` batch types whose backing storage is immutable
 /// and address-stable across moves, required by [`Pipeline::batch`](crate::throughput::Pipeline::batch).
@@ -16,16 +16,12 @@ pub(crate) mod sealed {
 
 /// A `'static` [`Prepared`] batch type with immutable, address-stable backing
 /// storage suitable for [`Pipeline::batch`](crate::throughput::Pipeline::batch)
-/// (`OwnedBatch`, `Packed<N>`, `Batch<'static>`, and `Part<'static>`).
+/// (`OwnedBatch`, `Packed<N>`, and `Batch<'static>`).
 pub trait PipelineBatch: Prepared + sealed::PipelineBatch + 'static {}
 
-// Sound: `Batch<'static>` borrows immutable `'static` blocks whose address never changes across moves.
+// Sound: `Batch<'static>` borrows immutable `'static` slots whose address never changes across moves.
 unsafe impl sealed::PipelineBatch for Batch<'static> {}
 impl PipelineBatch for Batch<'static> {}
-
-// Sound: `Part<'static>` borrows immutable `'static` slots whose address never changes across moves.
-unsafe impl sealed::PipelineBatch for Part<'static> {}
-impl PipelineBatch for Part<'static> {}
 
 /// Heap-backed owning batch of messages of one length in [`Block`]s: each
 /// message starts a 64-byte block, and every byte past each message's end is
@@ -153,12 +149,12 @@ impl OwnedBatch {
         // Sound: a [u8; 32] is 32 bytes with alignment 1; two fill a Block.
         unsafe { core::slice::from_raw_parts_mut(self.blocks.as_mut_ptr().cast(), self.blocks.len() * 2) }
     }
-    /// Borrow this whole batch as a checked [`Part`] view.
+    /// Borrow this whole batch as a checked [`Batch`] view.
     #[inline]
-    pub fn as_part(&self) -> Part<'_> {
+    pub fn as_batch(&self) -> Batch<'_> {
         let slot = blocks_per(self.message_len) * BLOCK_LEN;
         // Sound: `OwnedBatch` enforces whole-block slots and zero padding past `message_len` at construction/mutation.
-        unsafe { blake3_servil_core::__private::part_from_checked_slots(Block::bytes(&self.blocks), self.message_len, slot) }
+        unsafe { blake3_servil_core::__private::batch_from_checked_slots(Block::bytes(&self.blocks), self.message_len, slot) }
     }
 }
 
@@ -169,8 +165,8 @@ impl PipelineBatch for OwnedBatch {}
 
 impl Prepared for OwnedBatch {
     #[inline]
-    fn as_part(&self) -> Part<'_> {
-        OwnedBatch::as_part(self)
+    fn as_batch(&self) -> Batch<'_> {
+        OwnedBatch::as_batch(self)
     }
 }
 
@@ -284,10 +280,10 @@ impl<const N: usize> PipelineBatch for Packed<N> {}
 
 impl<const N: usize> Prepared for Packed<N> {
     #[inline]
-    fn as_part(&self) -> Part<'_> {
+    fn as_batch(&self) -> Batch<'_> {
         // Sound: `Packed::new` enforces `N in {16, 32, 64}` at compile time and
         // `Packed::bytes` holds `count * N` contiguous bytes (`slot == message_len == N`).
-        unsafe { blake3_servil_core::__private::part_from_checked_slots(Packed::bytes(self), N, N) }
+        unsafe { blake3_servil_core::__private::batch_from_checked_slots(Packed::bytes(self), N, N) }
     }
 }
 
@@ -415,7 +411,7 @@ mod test {
     fn packed_64_matches_hash_many() {
         crate::initialize();
         let key = [0x5au8; 32];
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil packed64 test")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil packed64 test"))] {
             for count in [0usize, 1, 2, 3, 8, 9, 11, 16, 17, 32, 43, 64, 104] {
                 let mut packed = Packed::<64>::new(count);
                 for (i, slot) in packed.iter_mut().enumerate() {

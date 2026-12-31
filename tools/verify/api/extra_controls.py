@@ -40,9 +40,9 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     ),
     (
         'context_key_wrong_flag',
-        'src/throughput.rs',
-        '    ContextKey::from_bytes(crate::hash_serial(context.as_bytes(), IV, DERIVE_KEY_CONTEXT).0)',
-        '    ContextKey::from_bytes(crate::hash_serial(context.as_bytes(), IV, DERIVE_KEY_CONTEXT ^ 1).0)',
+        'src/lib.rs',
+        '        Self::from_bytes(crate::hash_serial(context.as_bytes(), IV, DERIVE_KEY_CONTEXT).0)',
+        '        Self::from_bytes(crate::hash_serial(context.as_bytes(), IV, DERIVE_KEY_CONTEXT ^ 1).0)',
         'DomainMode',
         'dev',
     ),
@@ -65,8 +65,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'domain_derive_key_wrong_flag',
         'src/lib.rs',
-        '                    Self { key: platform::words_from_le_bytes_32(throughput::context_key(context).as_bytes()), flags: DERIVE_KEY_MATERIAL }',
-        '                    Self { key: platform::words_from_le_bytes_32(throughput::context_key(context).as_bytes()), flags: KEYED_HASH }',
+        '                Mode::DeriveKey(context_key) => Self { key: platform::words_from_le_bytes_32(context_key.as_bytes()), flags: DERIVE_KEY_MATERIAL },',
+        '                Mode::DeriveKey(context_key) => Self { key: platform::words_from_le_bytes_32(context_key.as_bytes()), flags: DERIVE_KEY_MATERIAL | KEYED_HASH },',
         'DomainMode',
         'release',
     ),

@@ -22,7 +22,6 @@ import Guarantee
 #print axioms Walk.five
 #print axioms OneBlock.keyed
 #print axioms OneBlock.plain
-#print axioms OneBlock.prepared
 #print axioms OneBlock.derive
 #print axioms OneBlock.xof
 #print axioms OneBlock.complete
@@ -101,7 +100,6 @@ import Guarantee
 #print axioms HashAll.configured
 #print axioms HashAll.plain
 #print axioms HashAll.keyed
-#print axioms HashAll.prepared
 #print axioms HashAll.derive
 #print axioms Serial.local_turn
 #print axioms Serial.short
@@ -131,7 +129,6 @@ import Guarantee
 #print axioms Serial.realized
 #print axioms Serial.route
 #print axioms Serial.from_platform
-#print axioms Entry.first
 #print axioms Entry.regular
 #print axioms Entry.cold
 #print axioms Entry.context

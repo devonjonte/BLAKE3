@@ -33,12 +33,13 @@ START_FROM = (
     'crate::block::blocks_per',
     'crate::block::batch_slot_bytes',
     'crate::block::Batch::from_blocks',
+    'crate::block::Batch::bytes',
     'crate::block::Batch::message_len',
+    'crate::block::Batch::slot',
     'crate::block::Batch::len',
     'crate::block::Batch::is_empty',
-    'crate::block::Batch::blocks',
-    'crate::block::Part::from_checked_slots',
-    'crate::block::Part::part',
+    'crate::block::Batch::from_checked_slots',
+    'crate::block::Batch::part',
     'crate::block::Prepared::part',
     'crate::many::slot_len',
     'crate::many::packed',
@@ -52,7 +53,7 @@ START_FROM = (
 )
 
 OPAQUE = (
-    'crate::block::_::bytes',
+    'crate::block::_::blocks_as_bytes_raw',
     'core::fmt',
     'core::panicking::assert_failed',
 )
@@ -98,12 +99,13 @@ DEFINITIONS = (
     'batch_api.block.blocks_per',
     'batch_api.block.batch_slot_bytes',
     'batch_api.block.Batch.from_blocks',
+    'batch_api.block.Batch.impl.bytes',
     'batch_api.block.Batch.impl.message_len',
+    'batch_api.block.Batch.impl.slot',
     'batch_api.block.Batch.len',
     'batch_api.block.Batch.is_empty',
-    'batch_api.block.Batch.impl.blocks',
-    'batch_api.block.Part.from_checked_slots',
-    'batch_api.block.Part.part',
+    'batch_api.block.Batch.from_checked_slots',
+    'batch_api.block.Batch.part',
     'batch_api.block.Prepared.part.default',
     'batch_api.many.slot_len',
     'batch_api.many.packed',
@@ -126,11 +128,11 @@ open Aeneas Aeneas.Std Result batch_api BatchVerify
       message_len.val ≤ UScalar.max .Usize - 63 →
       (slot.val = slotLenNat message_len.val ∨ packedProp message_len.val slot.val) →
       bytes.val.length % slot.val = 0 →
-      block.Part.from_checked_slots bytes message_len slot = ok { bytes, message_len, slot })
+      block.Batch.from_checked_slots bytes message_len slot = ok { bytes, message_len, slot })
 #check (part_from_checked_slots_refuses_overflow :
     ∀ (bytes : Slice U8) (message_len slot : Usize),
       UScalar.max .Usize - 63 < message_len.val →
-      block.Part.from_checked_slots bytes message_len slot = fail .assertionFailure)
+      block.Batch.from_checked_slots bytes message_len slot = fail .assertionFailure)
 #check (assert_slots_valid :
     ∀ (input : Slice U8) (len slot count : Usize),
       len.val ≤ UScalar.max .Usize - 63 →

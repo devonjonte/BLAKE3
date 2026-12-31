@@ -1533,8 +1533,8 @@ mod detected_test {
         let _ = crate::convenience::hash(&buf[..4096]);
         let _ = crate::convenience::hash(&buf);
         let _ = crate::convenience::hash_with(crate::Mode::Keyed(&key), &buf[..2048]);
-        let ctx_key = crate::throughput::context_key("post-init-probe-check");
-        let _ = crate::convenience::hash_with(crate::Mode::DeriveKeyWith(&ctx_key), &buf[..1024]);
+        let ctx_key = crate::ContextKey::new("post-init-probe-check");
+        let _ = crate::convenience::hash_with(crate::Mode::DeriveKey(&ctx_key), &buf[..1024]);
         let mut xof = [0u8; 256];
         crate::convenience::hash_xof(crate::Mode::Plain, &buf[..100]).fill(&mut xof);
         let tree = crate::throughput::TreeHasher::new(crate::Mode::Plain);

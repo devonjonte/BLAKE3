@@ -39,7 +39,8 @@ fn official_test_vectors_match_across_rooms_owned_and_lent() {
     let max_len = cases.iter().map(|&(n, _)| n).max().unwrap_or(0);
     let data = pattern(max_len);
 
-    for (mode_idx, mode) in [Mode::Plain, Mode::Keyed(KEY), Mode::DeriveKey(CONTEXT)].into_iter().enumerate() {
+    let ctx_key = blake3_servil_multithreaded::ContextKey::new(CONTEXT);
+    for (mode_idx, mode) in [Mode::Plain, Mode::Keyed(KEY), Mode::DeriveKey(&ctx_key)].into_iter().enumerate() {
         let mut pipe = Pipeline::<usize, Vec<u8>>::new(mode, Limits { messages: 8, rooms: 4 });
         let mut verified = 0usize;
         for (idx, &(len, _)) in cases.iter().enumerate() {

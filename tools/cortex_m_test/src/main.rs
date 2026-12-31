@@ -194,10 +194,11 @@ fn run_tests() {
         check(&kh_xof == &case.keyed, b"keyed_hash XOF mismatch\0");
 
         // Derive key + XOF
-        let dk = TreeHasher::new(Mode::DeriveKey(TEST_CONTEXT)).hash(input);
+        let dk_ctx = blake3_servil_core::ContextKey::new(TEST_CONTEXT);
+        let dk = TreeHasher::new(Mode::DeriveKey(&dk_ctx)).hash(input);
         check(dk.as_bytes() == &case.derive[..32], b"derive_key mismatch\0");
         let mut dk_xof = [0u8; 131];
-        let mut dk_hasher = Hasher::new(Mode::DeriveKey(TEST_CONTEXT));
+        let mut dk_hasher = Hasher::new(Mode::DeriveKey(&dk_ctx));
         dk_hasher.update(input);
         dk_hasher.finalize_xof().fill(&mut dk_xof);
         check(&dk_xof == &case.derive, b"derive_key XOF mismatch\0");

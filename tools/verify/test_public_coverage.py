@@ -39,11 +39,11 @@ def _minimal_rustdoc_json() -> dict:
             '5': {'id': 5, 'crate_id': 0, 'name': None, 'attrs': [], 'span': {'filename': 'src/convenience.rs'}, 'inner': {'impl': {'trait': None, 'for': {'resolved_path': {'id': 2, 'path': 'Widget'}}, 'items': [11]}}},
             '6': {'id': 6, 'crate_id': 0, 'name': None, 'attrs': [], 'span': {'filename': 'src/block.rs'}, 'inner': {'impl': {'trait': {'id': 3, 'path': 'Prepared'}, 'for': {'slice': {'array': {'len': '16', 'type': {'primitive': 'u8'}}}}, 'items': [12]}}},
             '7': {'id': 7, 'crate_id': 0, 'name': None, 'attrs': [], 'inner': {'impl': {'trait': {'id': 99, 'path': 'Clone'}, 'for': {'resolved_path': {'id': 2, 'path': 'Widget'}}, 'items': [13]}}},
-            '8': {'id': 8, 'crate_id': 0, 'name': 'as_part', 'attrs': [], 'inner': {'function': {'has_body': False, 'sig': {'inputs': [], 'output': None}}}},
+            '8': {'id': 8, 'crate_id': 0, 'name': 'as_batch', 'attrs': [], 'inner': {'function': {'has_body': False, 'sig': {'inputs': [], 'output': None}}}},
             '9': {'id': 9, 'crate_id': 0, 'name': None, 'attrs': [], 'inner': {'use': {'id': 1, 'name': 'hello_alias', 'is_glob': False}}},
             '10': {'id': 10, 'crate_id': 0, 'name': 'hidden_internal', 'attrs': [], 'inner': {'function': {}}},
             '11': {'id': 11, 'crate_id': 0, 'name': 'len', 'attrs': [], 'inner': {'function': {'has_body': True, 'sig': {'inputs': [], 'output': None}}}},
-            '12': {'id': 12, 'crate_id': 0, 'name': 'as_part', 'attrs': [], 'inner': {'function': {'has_body': True, 'sig': {'inputs': [], 'output': None}}}},
+            '12': {'id': 12, 'crate_id': 0, 'name': 'as_batch', 'attrs': [], 'inner': {'function': {'has_body': True, 'sig': {'inputs': [], 'output': None}}}},
             '13': {'id': 13, 'crate_id': 0, 'name': 'clone', 'attrs': [], 'inner': {'function': {'has_body': True, 'sig': {'inputs': [], 'output': None}}}},
             '14': {'id': 14, 'crate_id': 0, 'name': None, 'attrs': [], 'inner': {'use': {'id': 77, 'name': 'BUILD_VERSION', 'is_glob': False}}},
             '15': {'id': 15, 'crate_id': 0, 'name': None, 'attrs': [], 'inner': {'impl': {'trait': {'id': 3, 'path': 'Prepared'}, 'for': {'resolved_path': {'id': 80, 'path': 'Option', 'args': {'angle_bracketed': {'args': [{'type': {'primitive': 'u8'}}], 'constraints': []}}}}, 'items': [12]}}},
@@ -61,9 +61,9 @@ def _write_ndjson(path: Path, lines: list[dict]) -> None:
 class PublicCoverageGateTests(unittest.TestCase):
     def test_real_repo_passes_100_percent_and_cli_json(self):
         res = cpc.check_all(ROOT)
-        self.assertEqual(res['total_public_items'], 96)
-        self.assertEqual(res['public_functions_and_methods'], 91)
-        self.assertEqual(res['concrete_trait_impls'], 5)
+        self.assertEqual(res['total_public_items'], 89)
+        self.assertEqual(res['public_functions_and_methods'], 85)
+        self.assertEqual(res['concrete_trait_impls'], 4)
         self.assertEqual(res['coverage_pct'], 100.0)
         self.assertEqual(len(res['by_suite']), 10)
         self.assertFalse(res['rustdoc_json_checked'])
@@ -126,11 +126,11 @@ class PublicCoverageGateTests(unittest.TestCase):
                     cpc.verify_suite_backing(ROOT, coverage={base_item: entry})
 
         # Unrelated unfold (`BLOCK_LEN` outside matched claim proof body) fails closed.
-        part_item = 'method:throughput::Part::part'
+        part_item = 'method:throughput::Batch::part'
         part_base = cpc.PUBLIC_API_COVERAGE[part_item]
         bad_unfold = cpc.CoverageEntry(
             part_base.suite, part_base.charon_root, part_base.lean_def, part_base.lean_symbol,
-            part_base.claims, unfolds=('block.Part.part', 'BLOCK_LEN'),
+            part_base.claims, unfolds=('block.Batch.part', 'BLOCK_LEN'),
         )
         with self.assertRaisesRegex(RuntimeError, r'expected `unfold \.\.\. BLOCK_LEN` inside proof body'):
             cpc.verify_suite_backing(ROOT, coverage={part_item: bad_unfold})
@@ -198,14 +198,14 @@ class PublicCoverageGateTests(unittest.TestCase):
                 'fn:hello': 'crate::hello',
                 'fn:hello_alias': 'crate::hello',
                 'method:Widget::len': 'crate::Widget::len',
-                'trait_method:Prepared::as_part': 'crate::Prepared::as_part',
-                'trait_impl:Prepared::as_part for [[u8; 16]]': '{impl crate::Prepared for _}',
-                'trait_impl:Prepared::as_part for Option<u8>': '{impl crate::Prepared for _}',
-                'trait_impl:Prepared::as_part for Option<u16>': '{impl crate::Prepared for _}',
+                'trait_method:Prepared::as_batch': 'crate::Prepared::as_batch',
+                'trait_impl:Prepared::as_batch for [[u8; 16]]': '{impl crate::Prepared for _}',
+                'trait_impl:Prepared::as_batch for Option<u8>': '{impl crate::Prepared for _}',
+                'trait_impl:Prepared::as_batch for Option<u16>': '{impl crate::Prepared for _}',
             },
         )
         self.assertEqual(scopes['method:Widget::len'], {'crate::convenience'})
-        self.assertEqual(scopes['trait_impl:Prepared::as_part for [[u8; 16]]'], {'crate::block'})
+        self.assertEqual(scopes['trait_impl:Prepared::as_batch for [[u8; 16]]'], {'crate::block'})
 
         # External function re-export (`core::mem::take`) surfaces as a callable via `paths`.
         ext_fn = json.loads(json.dumps(doc))
@@ -326,8 +326,8 @@ class PublicCoverageGateTests(unittest.TestCase):
 
     def test_lean_comment_string_masking_and_kernel_export_verification(self):
         for bad_lean in [
-            'theorem t : True := by\n  let _ := s!"{ unfold block.Part.part }"\n  trivial\n',
-            'theorem t : True := by\n  have _ : Nat := dbg_trace "{ unfold block.Part.part }"; 0\n  trivial\n',
+            'theorem t : True := by\n  let _ := s!"{ unfold block.Batch.part }"\n  trivial\n',
+            'theorem t : True := by\n  have _ : Nat := dbg_trace "{ unfold block.Batch.part }"; 0\n  trivial\n',
         ]:
             with self.assertRaises(RuntimeError):
                 cpc._mask_lean_comments(bad_lean)
@@ -383,9 +383,9 @@ class PublicCoverageGateTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, pat):
                         cpc._verify_kernel_exports(pout, {'fn:initialize': entry})
 
-        # Special kernel branches: delegated `method:throughput::Part::part` and `trait_method:throughput::Prepared::as_part`.
-        part_entry = cpc.PUBLIC_API_COVERAGE['method:throughput::Part::part']
-        as_part_entry = cpc.PUBLIC_API_COVERAGE['trait_method:throughput::Prepared::as_part']
+        # Special kernel branches: delegated `method:throughput::Batch::part` and `trait_method:throughput::Prepared::as_batch`.
+        part_entry = cpc.PUBLIC_API_COVERAGE['method:throughput::Batch::part']
+        as_part_entry = cpc.PUBLIC_API_COVERAGE['trait_method:throughput::Prepared::as_batch']
 
         def make_special_ndjson(*, include_part_body_ref=True, omit_one_prepared=False):
             lines = [{'meta': {'exporter': {'name': 'lean4export'}, 'format': {'version': '3.1.0'}}}]
@@ -438,16 +438,16 @@ class PublicCoverageGateTests(unittest.TestCase):
             cpc._verify_kernel_exports(
                 pout,
                 {
-                    'method:throughput::Part::part': part_entry,
-                    'trait_method:throughput::Prepared::as_part': as_part_entry,
+                    'method:throughput::Batch::part': part_entry,
+                    'trait_method:throughput::Prepared::as_batch': as_part_entry,
                 },
             )
             _write_ndjson(pout / part_entry.suite / 'release' / 'proof.ndjson', make_special_ndjson(include_part_body_ref=False))
             with self.assertRaisesRegex(RuntimeError, r'reference exact kernel'):
-                cpc._verify_kernel_exports(pout, {'method:throughput::Part::part': part_entry})
+                cpc._verify_kernel_exports(pout, {'method:throughput::Batch::part': part_entry})
             _write_ndjson(pout / as_part_entry.suite / 'release' / 'proof.ndjson', make_special_ndjson(omit_one_prepared=True))
             with self.assertRaisesRegex(RuntimeError, r'concrete Prepared impl .* missing as `def`'):
-                cpc._verify_kernel_exports(pout, {'trait_method:throughput::Prepared::as_part': as_part_entry})
+                cpc._verify_kernel_exports(pout, {'trait_method:throughput::Prepared::as_batch': as_part_entry})
 
     def test_fail_closed_guillemets_private_shadowing_rustdoc_and_cli_guards(self):
         # 1. Lean `«...»` guillemet identifiers containing `"`, `/-`, `-/`, `--`, or `:=` cannot desync masking.

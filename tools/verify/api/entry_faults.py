@@ -7,10 +7,10 @@ from control_result import equalities
 # Change Rust, not Lean. For a release case the full dev proof must
 # still succeed before the changed release operation reaches the goal.
 SHARED = (
-    ('context', 'throughput.rs', 'context.as_bytes(), IV, DERIVE_KEY_CONTEXT)',
+    ('context', 'lib.rs', 'context.as_bytes(), IV, DERIVE_KEY_CONTEXT)',
      'context.as_bytes(), IV, DERIVE_KEY_CONTEXT | 1)', 'dev', 'Entry'),
     ('prepared', 'lib.rs', 'context_key.as_bytes()), flags: DERIVE_KEY_MATERIAL',
-     'context_key.as_bytes()), flags: KEYED_HASH', 'dev', 'Initial'),
+     'context_key.as_bytes()), flags: DERIVE_KEY_MATERIAL | KEYED_HASH', 'dev', 'Initial'),
     ('scratch', 'lib.rs', '(room.write(key), flags)', '(room.write([key[0]; 8]), flags)', 'dev', 'Initial'),
     ('material', 'convenience.rs', 'crate::hash_serial_cold(input, key, flags)',
      'crate::hash_serial_cold(input, key, if cfg!(debug_assertions) { flags } else { 0 })', 'release', 'Entry'),
@@ -64,7 +64,7 @@ def family(text, arm):
 # required call has simplified away, require that exact local hypothesis.
 GOALS = {
     'context': ('lift (32#u8 ||| 1#u8) let h ← hash_serial s IV i1', 'ok v', 'run : hash_serial s IV 32#u8 = ok v'),
-    'prepared': ('let i ← KEYED_HASH', 'key := KeyLoad.cv p, flags := 64#u8', 'keyed : KEYED_HASH = ok 16#u8'),
+    'prepared': ('let i1 ← KEYED_HASH', 'key := KeyLoad.cv p, flags := 64#u8', 'keyed : KEYED_HASH = ok 16#u8'),
     'scratch': ('some (Array.repeat 8#usize i)', 'ok ((d.key, d.flags), some d.key)'),
     'material': ('hash_serial_cold x k 0#u8', 'ok v', 'run : hash_serial_cold x k f = ok v'),
     'plain': ('hash_serial_cold x IV 1#u8', 'ok v', 'run : hash_serial_cold x IV 0#u8 = ok v'),
@@ -96,8 +96,8 @@ def require(name, profile, proof_error, errors):
     assert profile == ('release' if tag in ('material', 'wide', 'tree', 'mask') else 'dev'), name
     left, right, *required = (family(term, name.startswith('arm-entry-')) for term in GOALS[tag])
     goals = equalities(name, proof_error, errors)
-    # Only the three non-plain modes write scratch. Require all three.
-    branches = ['keyed', 'prepared', 'context'] if tag == 'scratch' else [None]
+    # Only the two non-plain modes write scratch. Require both.
+    branches = ['keyed', 'derive'] if tag == 'scratch' else [None]
     assert len(goals) == len(branches), (name, goals)
     for (context, lhs, rhs), branch in zip(goals, branches, strict=True):
         for term, side in ((left, lhs), (right, rhs)):

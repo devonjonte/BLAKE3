@@ -107,13 +107,10 @@ theorem rebuild (native : C1u host) (s : TreeHasher) (x : Input)
   · intro m ne
     rw [run,ite_eq_right (by rw [total]; exact fun eq => ne (UScalar.eq_of_val_eq eq.symm))]
 
-variable [pending : Pending] [hot : RootCalls]
-
 /-- The public sequence for a caller importing the correct child CVs.
-    `DomainOf` records the observed context key for a raw context, not a
-    claim about first-phase hashing. The other three modes need no service. -/
+    All three `Mode` variants prepare in `O(1)` with no hashing service. -/
 theorem configured (ready : Ready host) (native : C1u host) {m : Mode} {k : Words} {f : UInt32}
-    (mode : DomainOf host m k f) (own : Bool) (x : Input) (len : U64)
+    (mode : DomainOf m k f) (own : Bool) (x : Input) (len : U64)
     (actual : len.val = x.val.length) (many : 1024 < x.val.length) :
     let d : Walk.Domain := ⟨k,f⟩
     let a := chunks d x 0

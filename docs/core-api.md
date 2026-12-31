@@ -10,10 +10,12 @@
 
 ## Using the API
 
-Call `initialize()` once at startup before hashing. Hashing functions live in two modules:
+Call `initialize()` once at startup before hashing. Hashing functions live in two explicit modules:
 
-- `convenience` takes ordinary `&[u8]` slices and is tuned for occasional calls amid other work.
-- `throughput` is tuned for sustained back-to-back calls, writing into caller-supplied buffers and taking 64-byte-aligned `Block`s / `Blocks` / borrowed `Batch`es (`Batch::from_blocks`, `Batch::from_blocks_with`), plain `&[u8]` slices on `TreeHasher::hash`, `TreeHasher::hash_slices`, `update_each`, and `&[[u8; N]]` slices.
+- `convenience` provides ordinary `&[u8]` slice hashing (`hash`, `hash_with`, `hash_xof`, `Hasher`).
+- `throughput` provides sustained/batched hashing into caller-supplied buffers: 64-byte-aligned `Block`s / `Blocks` / block-backed `Batch`es (`Batch::from_blocks`, `Batch::from_blocks_with`), element-aligned packed `&[[u8; N]]` slices (`N` = 16, 32, or 64) via `Prepared`, and plain `&[u8]` slices on `TreeHasher::hash`, `TreeHasher::hash_slices`, and `update_each`.
+
+For key derivation, prepare the context once with `ContextKey::new("...")` (`O(context.len())`) and reuse `&context` across `O(1)` `Mode::DeriveKey(&context)` calls (see `ContextKey::new`'s rustdoc for a complete example).
 
 This crate is strictly `#![no_std]` with zero `alloc` and zero Cargo features. The crate does not wipe what it held from memory.
 
@@ -50,9 +52,10 @@ Implements: `Clone`, `Copy`, `Debug`, `Eq`, `From`, `Hash`, `PartialEq`.
 
 ### `struct ContextKey`
 
-A hashed key-derivation context returned by `throughput::context_key`, for passing to `Mode::DeriveKeyWith`.
+A hashed key-derivation context constructed via `ContextKey::new`, for passing to `Mode::DeriveKey`.
 
 ```rust
+fn new(context: &str) -> Self
 const fn as_bytes(&self) -> &[u8; 32]
 ```
 
@@ -66,8 +69,7 @@ Which of BLAKE3's three functions a call computes.
 ```rust
 Plain
 Keyed(&'a [u8; 32])
-DeriveKey(&'a str)
-DeriveKeyWith(&'a ContextKey)
+DeriveKey(&'a ContextKey)
 ```
 
 Implements: `Clone`, `Copy`.
@@ -88,7 +90,7 @@ Implements: `Clone`, `Debug`.
 
 ## Module `convenience`
 
-The convenience API.
+Convenience hashing API (`hash`, `hash_with`, `hash_xof`, `Hasher`).
 
 
 - `fn hash(input: &[u8]) -> Hash`  
@@ -131,8 +133,6 @@ The throughput API, for power users.
   The hashes of a `Batch`'s messages, in `mode`, on the calling thread.
 - `fn hash_many_keyed_one(keys: &[[u8; 32]], input: &[u8], out: &mut [[u8; 32]])`  
   Hash one `input` slice under `keys.len()` independent 32-byte keys (`Mode::Keyed(&keys[i])`), writing one 32-byte digest per key into `out`.
-- `fn context_key(context: &str) -> ContextKey`  
-  Hash a key-derivation context string and return a `ContextKey`.
 - `const fn level_of(len: u64) -> u32`  
   The level of whole subtrees of `len` bytes.
 - `const fn left_len(len: u64) -> u64`  
@@ -141,17 +141,17 @@ The throughput API, for power users.
 
 ### `struct Batch<'a>`
 
-Messages of one length borrowed in `Block`s, the batch calls' block-aligned input.
+Messages of one length borrowed in place.
 
 ```rust
 fn from_blocks(blocks: &'a [Block], message_len: usize) -> Self
 fn from_blocks_with(blocks: &'a mut [Block], message_len: usize, write_message: impl FnMut(usize, &mut [u8])) -> Self
+fn bytes(&self) -> &'a [u8]
 fn message_len(&self) -> usize
+fn slot(&self) -> usize
 fn len(&self) -> usize
 fn is_empty(&self) -> bool
-fn blocks(&self) -> &'a [Block]
-fn message_blocks(&self, i: usize) -> Blocks<'a>
-fn as_part(&self) -> Part<'a>
+fn part(&self, messages: Range<usize>) -> Batch<'a>
 ```
 
 Implements: `Clone`, `Copy`, `Prepared`.
@@ -189,29 +189,13 @@ fn as_bytes(&self) -> &'a [u8]
 Implements: `Clone`, `Copy`, `Debug`, `Eq`, `From`, `PartialEq`, `Send`, `Sync`.
 
 
-### `struct Part<'a>`
-
-Checked borrowed view of a batch's messages, in place.
-
-```rust
-fn bytes(&self) -> &'a [u8]
-fn message_len(&self) -> usize
-fn slot(&self) -> usize
-fn len(&self) -> usize
-fn is_empty(&self) -> bool
-fn part(&self, messages: Range<usize>) -> Part<'a>
-```
-
-Implements: `Clone`, `Copy`, `Prepared`.
-
-
 ### `trait Prepared`
 
-A batch of messages ready to borrow as a checked `Part` view for `hash_many` and `TreeHasher::hash_many`.
+A batch of messages ready to borrow as a checked `Batch` view for `hash_many` and `TreeHasher::hash_many`.
 
 ```rust
-fn as_part(&self) -> Part<'_>
-fn part(&self, messages: Range<usize>) -> Part<'_>
+fn as_batch(&self) -> Batch<'_>
+fn part(&self, messages: Range<usize>) -> Batch<'_>
 ```
 
 

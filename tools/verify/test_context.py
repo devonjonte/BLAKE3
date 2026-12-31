@@ -25,7 +25,7 @@ import threads_controls
 class ContextTests(unittest.TestCase):
     def test_no_context_hash_or_scratch_oracle(self):
         for driver, cuts in ((check, block.CUTS),):
-            for name in ('throughput::context_key', 'convenience::hash', 'convenience::hash_with',
+            for name in ('ContextKey::new', 'convenience::hash', 'convenience::hash_with',
                          'throughput::TreeHasher::hash'):
                 self.assertIn(name, driver.ROOTS)
                 self.assertNotIn(name, cuts)
@@ -43,15 +43,15 @@ class ContextTests(unittest.TestCase):
             self.assertIn('import Entry', claims)
             for module in ('Api/Scratch', 'Initial', 'Route', 'Entry'):
                 self.assertIn(module, driver.MODULES)
-            self.assertEqual(driver.CLAIMS['Entry.first'], ['Ready'])
+            self.assertEqual(driver.CLAIMS['Entry.mode'], [])
             self.assertEqual(driver.CLAIMS['Entry.context'], ['Serial.Lower'])
             self.assertNotIn('Serial.Prefetch', driver.CLAIMS['Entry.receiver'])
             self.assertIn('Serial.Lower', driver.CLAIMS['Entry.derive'])
             self.assertTrue(certificate.PROOF_PATHS.keys() <= driver.CLAIMS.keys())
             self.assertTrue(certificate.CODE_PATHS.keys() <= set(driver.REQUIRED))
-        self.assertIn('Entry.first', certificate.PROOF_PATHS['Entry.derive'])
+        self.assertIn('Entry.context', certificate.PROOF_PATHS['Entry.derive'])
         self.assertIn('Backend.serial', certificate.PROOF_PATHS['Entry.context'])
-        self.assertIn('actual_api.throughput.context_key', certificate.CODE_PATHS['Entry.prepare'])
+        self.assertIn('actual_api.domain.Domain.from_mode', certificate.CODE_PATHS['Entry.prepare'])
         self.assertIn('actual_api.Mode.key', certificate.CODE_PATHS['actual_api.convenience.hash_with'])
         self.assertIn('actual_api.tree.hash', certificate.CODE_PATHS['actual_api.throughput.TreeHasher.hash'])
 
@@ -204,7 +204,7 @@ class ContextTests(unittest.TestCase):
                 seen.add(tag)
                 line = f'{target}.lean:42:1: error: unsolved goals'
                 lhs, rhs, *ctx = (entry_faults.family(term, arm) for term in entry_faults.GOALS[tag])
-                cases_needed = ['keyed', 'prepared', 'context'] if tag == 'scratch' else ['test']
+                cases_needed = ['keyed', 'derive'] if tag == 'scratch' else ['test']
                 msg = '\n'.join(f'{line}\ncase {case_name}\n' + '\n'.join(ctx) + f'\n⊢ {lhs} =\n  {rhs}'
                                 for case_name in cases_needed)
                 with self.subTest(name=name), patch.object(suite, 'check_mutation') as mock, patch('builtins.print'):
@@ -217,7 +217,7 @@ class ContextTests(unittest.TestCase):
                                 msg.replace(' =\n  ' + rhs, ' ' + rhs + ' =\n  other'),
                                 msg.replace(' =\n  ', ' =\n  other'), msg + '\n' + msg,
                                 *(msg.replace(hyp, '') for hyp in ctx),
-                                *([msg.replace('case context', 'case keyed')] if tag == 'scratch' else [])]:
+                                *([msg.replace('case derive', 'case keyed')] if tag == 'scratch' else [])]:
                         mock.return_value = (line, bad)
                         with self.assertRaises(AssertionError):
                             suite.reject(None, *case)

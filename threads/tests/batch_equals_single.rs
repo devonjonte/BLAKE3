@@ -7,7 +7,7 @@ use blake3_servil_multithreaded::{
 fn splitting_work_across_threads_preserves_each_message() {
     blake3_servil_multithreaded::initialize_multithreaded(Some(3.try_into().unwrap()));
     const SPLIT: usize = 512 * 1024;
-    for mode in [Mode::Plain, Mode::Keyed(&[4; 32]), Mode::DeriveKey("pool test")] {
+    for mode in [Mode::Plain, Mode::Keyed(&[4; 32]), Mode::DeriveKey(&blake3_servil_multithreaded::ContextKey::new("pool test"))] {
         // Cross the total-size cutoff with small slots too, where pieces split between messages.
         for count in (0..=40).chain([127, 128, 129]) {
             let lens = [0, 1, 64, 1024, 1025, 16383, 16384, 16385];
@@ -56,8 +56,9 @@ fn splitting_work_across_threads_preserves_each_message() {
             let mut out = [[0; 32]; 2];
             hash_many_multithreaded(mode, &batch, &mut out);
             assert_eq!(out, expect);
-            let mut second = batch.blocks()[len.div_ceil(64)..].to_vec();
-            let item0 = batch.message_blocks(0);
+            let per = len.div_ceil(64);
+            let mut second = batch.blocks()[per..].to_vec();
+            let item0 = Blocks::from_zero_padded(&batch.blocks()[..per], len).expect("OwnedBatch message 0 is zero-padded");
             let item1 = Blocks::from_mut(&mut second, len - 1);
             let items = [item0, item1];
             hash_each_multithreaded(mode, &items, &mut out);

@@ -2,7 +2,8 @@
 use blake3_servil_core::{
     Mode,
     convenience::{hash, hash_with},
-    throughput::{TreeHasher, context_key},
+    ContextKey,
+    throughput::TreeHasher,
 };
 
 fn from_hex(hex: &str) -> [u8; 32] {
@@ -31,7 +32,7 @@ fn main() {
     assert_eq!(hash(&[]).as_bytes(), &from_hex(EMPTY));
     blake3_servil_core::initialize(); // the already initialized path
     let input: [u8; 1024] = core::array::from_fn(|i| (i % 251) as u8);
-    let prepared = context_key(CONTEXT);
+    let prepared = ContextKey::new(CONTEXT);
     let tree = TreeHasher::new(Mode::Plain);
     let pinned = TreeHasher::new(Mode::Plain).on_this_core();
     for (n, plain, keyed, derived) in [(0, EMPTY, EMPTY_KEYED, EMPTY_DERIVED), (1024, FULL, FULL_KEYED, FULL_DERIVED)] {
@@ -40,8 +41,7 @@ fn main() {
         assert_eq!(answer.as_bytes(), &from_hex(plain));
         assert_eq!(hash_with(Mode::Plain, msg).as_bytes(), answer.as_bytes());
         assert_eq!(hash_with(Mode::Keyed(KEY), msg).as_bytes(), &from_hex(keyed));
-        assert_eq!(hash_with(Mode::DeriveKey(CONTEXT), msg).as_bytes(), &from_hex(derived));
-        assert_eq!(hash_with(Mode::DeriveKeyWith(&prepared), msg).as_bytes(), &from_hex(derived));
+        assert_eq!(hash_with(Mode::DeriveKey(&prepared), msg).as_bytes(), &from_hex(derived));
         assert_eq!(tree.hash(msg).as_bytes(), answer.as_bytes());
         assert_eq!(pinned.hash(msg).as_bytes(), answer.as_bytes());
         println!("{n} bytes: {plain}");

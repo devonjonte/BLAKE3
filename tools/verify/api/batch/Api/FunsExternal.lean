@@ -121,6 +121,13 @@ def core.fmt.Arguments.new {n m : Usize}
     (_ : Std.Array U8 n) (_ : Std.Array core.fmt.rt.Argument m) :
     Result core.fmt.Arguments := ok dummyFmtArgs
 
+def flattenBlocks (bs : List block.Block) : List U8 :=
+  (bs.map fun b => b.val).flatten
+
+def block.Block.blocks_as_bytes_raw (blocks : Slice block.Block) : Result (Slice U8) :=
+  let flat := flattenBlocks blocks.val
+  if h : flat.length ≤ Usize.max then ok (Slice.from flat h) else fail .panic
+
 def core.fmt.Arguments.from_str (_ : Str) : Result core.fmt.Arguments := ok dummyFmtArgs
 
 end batch_api

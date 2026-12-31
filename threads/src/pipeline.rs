@@ -930,8 +930,8 @@ impl PipeStorage {
                 // Sound: `MultiKind::Batch` came from a validated `Prepared` batch
                 // (including zero-length messages padded to `BLOCK_LEN`) held alive
                 // in `Pipeline::batches[slot]` until `slot_done`.
-                let part = unsafe { blake3_servil_core::__private::part_from_checked_slots(bytes, message_len, slot_len) };
-                tree.hash_many(&part, digests);
+                let batch = unsafe { blake3_servil_core::__private::batch_from_checked_slots(bytes, message_len, slot_len) };
+                tree.hash_many(&batch, digests);
                 core::ptr::addr_of!(self.tasks_left[slot].0)
             }
             MultiKind::Slice { total_len, piece_level: level, .. } => {
@@ -1160,7 +1160,7 @@ process_static! {
 ///
 /// Each call says what it refuses. Consistent with the crate's crash-only
 /// contract (`catch_unwind` recovery is unsupported), any panic inside caller
-/// code (`AsRef::as_ref`, `Prepared::as_part`) or post-move validation
+/// code (`AsRef::as_ref`, `Prepared::as_batch`) or post-move validation
 /// (`assert_slots`) after `owned` or `batch` has moved into a raw slot
 /// terminates the process immediately via `fail_stop()` rather than unwinding
 /// into a half-initialized `Pipeline`.
@@ -1344,7 +1344,7 @@ impl<T, B: 'static, P: PipelineBatch> Pipeline<T, B, P> {
 }
 
 /// Crash-only fail-stop guard for post-write submission paths (`Pipeline::owned`,
-/// `Pipeline::batch`): if caller code (`AsRef::as_ref`, `Prepared::as_part`) or
+/// `Pipeline::batch`): if caller code (`AsRef::as_ref`, `Prepared::as_batch`) or
 /// post-move validation (`assert_slots`) unwinds after writing into a raw slot,
 /// terminate immediately via `fail_stop()` rather than attempting `catch_unwind`
 /// recovery (Manual Ch. 3).
@@ -1408,10 +1408,10 @@ impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
         // event reads them out or the Pipeline's drop drops them.
         let hold = unsafe { (*self.batches.slot(s)).write((batch, digests)) };
         let guard = FailStopOnUnwind;
-        // Single `as_part()` call on the post-move value in `batches.slot(s)`:
+        // Single `as_batch()` call on the post-move value in `batches.slot(s)`:
         // closes any TOCTOU window and guarantees valid post-move provenance.
-        // Any panic in `as_part()` or `assert_slots` trips `FailStopOnUnwind`.
-        let part = hold.0.as_part();
+        // Any panic in `as_batch()` or `assert_slots` trips `FailStopOnUnwind`.
+        let part = hold.0.as_batch();
         let msg_len = part.message_len();
         let slot_len = part.slot();
         let bytes_ptr = part.bytes().as_ptr();

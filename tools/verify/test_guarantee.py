@@ -193,15 +193,14 @@ class GuaranteeTests(unittest.TestCase):
             terms = {'Launch.short': ([HASH, SPEC], ['Nat']), 'Entry.plain': ([HASH, SPEC], ['Nat']),
                      'OneBlock.plain': ([HASH, SPEC], ['Nat']), 'Hot.hash': ([HASH, SPEC], ['Nat']),
                      'ChunkKernel.one': (['ChunkKernel.Calls', 'Hot.C1out'], ['Nat']),
-                     'Top.configured': (['actual_api.throughput.TreeHasher.root_hash', SPEC, 'OneBlock.DomainOf'], ['Nat']),
-                     'Entry.mode': (['OneBlock.DomainOf', 'Serial.Lower'], ['Nat']),
-                     'Entry.context': (['actual_api.throughput.context_key', 'Serial.Lower'], ['Nat']),
+                     'Top.configured': (['actual_api.throughput.TreeHasher.root_hash', SPEC], ['Nat']),
+                     'Entry.context': (['actual_api.ContextKey.new', 'Serial.Lower'], ['Nat']),
                      'HashAll.available': (['HashAll.Available', 'HashAll.Flag'], ['Nat'])}
             hyps = {'Launch.short': ['ChunkKernel.Calls'], 'Entry.plain': ['Serial.Lower'],
                      'OneBlock.plain': ['OneBlock.Ready', 'OneBlock.C1'], 'Hot.hash': ['OneBlock.Ready', 'Hot.C1out'],
                      'ChunkKernel.one': ['ChunkKernel.Calls'],
-                     'Top.configured': ['OneBlock.Ready', 'Top.C1u', 'OneBlock.DomainOf'],
-                     'Entry.mode': ['Serial.Lower'], 'Entry.context': ['Serial.Lower'],
+                     'Top.configured': ['OneBlock.Ready', 'Top.C1u'],
+                     'Entry.context': ['Serial.Lower'],
                      'HashAll.available': ['HashAll.Flag']}
             for profile in ('dev', 'release'):
                 export(Path(td) / 'aarch64' / profile, terms, hyps)
@@ -209,27 +208,24 @@ class GuaranteeTests(unittest.TestCase):
             claims = {'Launch.short': ['ChunkKernel.Calls false'], 'Entry.plain': ['Serial.Lower'],
                       'OneBlock.plain': ['Ready', 'C1'], 'Hot.hash': ['Ready', 'C1out'],
                       'ChunkKernel.one': ['ChunkKernel.Calls true'],
-                      'Top.configured': ['Ready', 'C1u', 'DomainOf'],
-                      'Entry.mode': ['Serial.Lower'], 'Entry.context': ['Serial.Lower'],
+                      'Top.configured': ['Ready', 'C1u'],
+                      'Entry.context': ['Serial.Lower'],
                       'HashAll.available': ['HashAll.Flag']}
             check.CLAIMS = claims
             try:
                 lines, n, given = guarantee.report(td, 'aarch64', 'check.py', {'arm-chunk'})
                 # `Entry.plain` keeps an assumption (the batch kernels; the turn is `HashAll.available`
-                # over two standard-library replies), and so does
-                # `Top.configured`: its `DomainOf` is `Entry.mode`'s conclusion, which for a raw context
-                # string is an ordinary hash. Two more results need nothing but the caller's
-                # `initialize()`; `Launch.short` needs nothing.
-                self.assertEqual((n, given), (2, 2))
-                self.assertEqual(sum('STILL ASSUMED' in line for line in lines), 2)
-                self.assertEqual(sum('taken from the standard library: HashAll.Flag' in line for line in lines), 2)
+                # over two standard-library replies). `Top.configured`, `OneBlock.plain`, and `Hot.hash`
+                # need nothing but the caller's `initialize()`; `Launch.short` needs nothing.
+                self.assertEqual((n, given), (1, 3))
+                self.assertEqual(sum('STILL ASSUMED' in line for line in lines), 1)
+                self.assertEqual(sum('taken from the standard library: HashAll.Flag' in line for line in lines), 1)
                 self.assertEqual(sum("the caller's obligation: Ready" in line for line in lines), 4)
-                self.assertEqual(sum('checked against' in line for line in lines), 8)
-                # `C1out` and `DomainOf` are reported through the theorems that derive them.
-                self.assertFalse(any('C1out' in line or 'DomainOf' in line or 'Available' in line for line in lines))
+                self.assertEqual(sum('checked against' in line for line in lines), 6)
+                # `C1out` and `Available` are reported through the theorems that derive them.
+                self.assertFalse(any('C1out' in line or 'Available' in line for line in lines))
                 self.assertEqual(guarantee.report(td, 'aarch64', 'check.py', set())[1:], (5, 0))
-                for name, label in (('Entry.mode', 'DomainOf'), ('Entry.context', 'context_key'),
-                                    ('HashAll.available', 'HashAll.Available')):
+                for name, label in (('HashAll.available', 'HashAll.Available'),):
                     check.CLAIMS = {**claims, name: ['Serial.Lower', 'Serial.Prefetch']}
                     with self.assertRaisesRegex(AssertionError, 'must derive ' + label):
                         guarantee.report(td, 'aarch64', 'check.py', {'arm-chunk'})
@@ -267,8 +263,8 @@ class GuaranteeTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, r"Hot.hash declares a premise its statement does not name: \['Ready'\]"):
                     guarantee.report(td, 'aarch64', 'check.py', {'arm-chunk'})
                 # The theorems behind derived premises are held to their declarations too.
-                export(Path(td) / 'aarch64' / 'release', terms, {**hyps, 'Entry.mode': ['Serial.Lower', 'Serial.Prefetch']})
-                with self.assertRaisesRegex(AssertionError, r"Entry.mode takes a hypothesis its driver does not declare: \['Serial.Prefetch'\]"):
+                export(Path(td) / 'aarch64' / 'release', terms, {**hyps, 'HashAll.available': ['HashAll.Flag', 'Serial.Prefetch']})
+                with self.assertRaisesRegex(AssertionError, r"HashAll.available takes a hypothesis its driver does not declare: \['Serial.Prefetch'\]"):
                     guarantee.report(td, 'aarch64', 'check.py', {'arm-chunk'})
             finally:
                 check.CLAIMS = saved

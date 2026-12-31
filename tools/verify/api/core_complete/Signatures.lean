@@ -222,27 +222,27 @@ open Classical in
       (b.len = 0#usize → out.val = []) ∧
       (0 < b.len.val → out.val = (flattenBlocks (bs.val.take ((b.len.val + 63) / 64))).take b.len.val))
 
-#check (@CoreVerify.part_bytes_exact : ∀ [host : CoreHost] (p : block.Part),
-    block.Part.impl.bytes p = ok p.bytes)
+#check (@CoreVerify.part_bytes_exact : ∀ [host : CoreHost] (p : block.Batch),
+    block.Batch.impl.bytes p = ok p.bytes)
 
-#check (@CoreVerify.part_message_len_exact : ∀ [host : CoreHost] (p : block.Part),
-    block.Part.impl.message_len p = ok p.message_len)
+#check (@CoreVerify.part_message_len_exact : ∀ [host : CoreHost] (p : block.Batch),
+    block.Batch.impl.message_len p = ok p.message_len)
 
-#check (@CoreVerify.part_slot_exact : ∀ [host : CoreHost] (p : block.Part),
-    block.Part.impl.slot p = ok p.slot)
+#check (@CoreVerify.part_slot_exact : ∀ [host : CoreHost] (p : block.Batch),
+    block.Batch.impl.slot p = ok p.slot)
 
-#check (@CoreVerify.part_len_exact : ∀ [host : CoreHost] (p : block.Part) (hslot : p.slot.val ≠ 0),
-    block.Part.len p = ok (UScalar.ofNatCore (p.bytes.val.length / p.slot.val) (by
+#check (@CoreVerify.part_len_exact : ∀ [host : CoreHost] (p : block.Batch) (hslot : p.slot.val ≠ 0),
+    block.Batch.len p = ok (UScalar.ofNatCore (p.bytes.val.length / p.slot.val) (by
       have hle := Nat.div_le_self p.bytes.val.length p.slot.val
       have := p.bytes.len.hBounds; simpa [Slice.len] using Nat.lt_of_le_of_lt hle this)))
 
-#check (@CoreVerify.part_is_empty_exact : ∀ [host : CoreHost] (p : block.Part),
-    block.Part.is_empty p = ok (decide (p.bytes.val.length = 0)))
+#check (@CoreVerify.part_is_empty_exact : ∀ [host : CoreHost] (p : block.Batch),
+    block.Batch.is_empty p = ok (decide (p.bytes.val.length = 0)))
 
 #check (@CoreVerify.prepared_part_exact : ∀ [host : CoreHost] {Self : Type}
-    (inst : block.Prepared Self) (x : Self) (p : block.Part)
+    (inst : block.Prepared Self) (x : Self) (p : block.Batch)
     (r : core.ops.range.Range Usize)
-    (has : inst.as_part x = ok p)
+    (has : inst.as_batch x = ok p)
     (hslot : p.slot.val ≠ 0)
     (hord : r.start.val ≤ r.«end».val)
     (hin : r.«end».val ≤ p.bytes.val.length / p.slot.val),
@@ -253,22 +253,12 @@ open Classical in
           exact le_trans (Nat.min_le_right _ _) (le_trans (Nat.sub_le _ _) p.bytes.property)) })
 
 #check (@CoreVerify.prepared_part_refuses_bad_range : ∀ [host : CoreHost] {Self : Type}
-    (inst : block.Prepared Self) (x : Self) (p : block.Part)
+    (inst : block.Prepared Self) (x : Self) (p : block.Batch)
     (r : core.ops.range.Range Usize)
-    (has : inst.as_part x = ok p)
+    (has : inst.as_batch x = ok p)
     (hslot : p.slot.val ≠ 0)
     (hbad : r.«end».val < r.start.val ∨ p.bytes.val.length / p.slot.val < r.«end».val),
     block.Prepared.part.default inst x r = fail panic)
-
-#check (@CoreVerify.batch_as_part_exact : ∀ (b : block.Batch)
-    (hfit_bytes : b.blocks.val.length * 64 ≤ UScalar.max .Usize)
-    (hfit_slot : blocksPerNat b.message_len.val * 64 ≤ UScalar.max .Usize),
-    ∃ p : block.Part,
-      block.Batch.as_part b = ok p ∧
-      p.bytes.val = flattenBlocks b.blocks.val ∧
-      p.bytes.val.length = b.blocks.val.length * 64 ∧
-      p.message_len = b.message_len ∧
-      p.slot = UScalar.ofNatCore (blocksPerNat b.message_len.val * 64) (lt_pow_of_le_max hfit_slot))
 
 #check (@CoreVerify.batch_slot_bytes_exact : ∀ (blocks_len message_len : Usize)
     (hfit : blocksPerNat message_len.val * 64 ≤ UScalar.max .Usize)
@@ -312,7 +302,8 @@ open Classical in
     ∃ (batch : block.Batch) (blocks' : Slice block.Block),
       block.Batch.from_blocks_with fnm blocks message_len f = ok (batch, blocks') ∧
       batch.message_len = message_len ∧
-      batch.blocks = blocks' ∧
+      batch.bytes.val = flattenBlocks blocks'.val ∧
+      batch.slot.val = blocksPerNat message_len.val * 64 ∧
       blocks'.val.length = blocks.val.length ∧
       flattenBlocks blocks'.val =
         (batchFoldSlots stepF (blocksPerNat message_len.val * 64) message_len.val
@@ -346,37 +337,34 @@ open Classical in
       fnm.call_mut f_j (jU, msg) = fail panic),
     block.Batch.from_blocks_with fnm blocks message_len f = fail panic)
 
-#check (@CoreVerify.prepared_part_as_part_exact : ∀ [host : CoreHost] (p : block.Part),
-    block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part p = ok p)
+#check (@CoreVerify.prepared_batch_as_batch_exact : ∀ [host : CoreHost] (b : block.Batch),
+    block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch b = ok b)
 
-#check (@CoreVerify.prepared_batch_as_part_exact : ∀ [host : CoreHost] (b : block.Batch),
-    block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_part b = block.Batch.as_part b)
-
-#check (@CoreVerify.prepared_slice16_as_part_exact : ∀ [host : CoreHost]
+#check (@CoreVerify.prepared_slice16_as_batch_exact : ∀ [host : CoreHost]
     (s : Slice (Array U8 16#usize))
     (hfit : s.val.length * 16 ≤ Usize.max),
     ∃ p,
-      SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_part s = ok p ∧
+      SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_batch s = ok p ∧
       p.bytes.val = (s.val.map fun a => a.val).flatten ∧
       p.bytes.val.length = s.val.length * 16 ∧
       p.message_len = 16#usize ∧
       p.slot = 16#usize)
 
-#check (@CoreVerify.prepared_slice32_as_part_exact : ∀ [host : CoreHost]
+#check (@CoreVerify.prepared_slice32_as_batch_exact : ∀ [host : CoreHost]
     (s : Slice (Array U8 32#usize))
     (hfit : s.val.length * 32 ≤ Usize.max),
     ∃ p,
-      SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_part s = ok p ∧
+      SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_batch s = ok p ∧
       p.bytes.val = (s.val.map fun a => a.val).flatten ∧
       p.bytes.val.length = s.val.length * 32 ∧
       p.message_len = 32#usize ∧
       p.slot = 32#usize)
 
-#check (@CoreVerify.prepared_slice64_as_part_exact : ∀ [host : CoreHost]
+#check (@CoreVerify.prepared_slice64_as_batch_exact : ∀ [host : CoreHost]
     (s : Slice (Array U8 64#usize))
     (hfit : s.val.length * 64 ≤ Usize.max),
     ∃ p,
-      SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_part s = ok p ∧
+      SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_batch s = ok p ∧
       p.bytes.val = (s.val.map fun a => a.val).flatten ∧
       p.bytes.val.length = s.val.length * 64 ∧
       p.message_len = 64#usize ∧
@@ -445,9 +433,9 @@ open Classical in
 
 #check (@CoreVerify.tree_hasher_hash_many_refuses_mismatch : ∀ [host : CoreHost] {P : Type}
     (inst : block.Prepared P) (th : throughput.TreeHasher) (batch : P)
-    (out : Slice (Array U8 32#usize)) (p : block.Part)
+    (out : Slice (Array U8 32#usize)) (p : block.Batch)
     (useSme2 : Bool) (turn : platform.Sme2Turn) (plat : platform.Platform)
-    (has : inst.as_part batch = ok p)
+    (has : inst.as_batch batch = ok p)
     (hg : PartGeometry p) (hne : out.val.length ≠ p.bytes.val.length / p.slot.val)
     (hsme : host.many_sme2_sized p.message_len p.slot out.len = ok useSme2)
     (hturn : host.tree_turn_if th useSme2 = ok turn)
@@ -456,10 +444,10 @@ open Classical in
 
 #check (@CoreVerify.tree_hasher_hash_many_exact : ∀ [host : CoreHost] {P : Type}
     (inst : block.Prepared P) (th : throughput.TreeHasher) (batch : P)
-    (out : Slice (Array U8 32#usize)) (p : block.Part)
+    (out : Slice (Array U8 32#usize)) (p : block.Batch)
     (useSme2 : Bool) (turn : platform.Sme2Turn) (plat : platform.Platform)
     (digestSpec : List U8 → Array U8 32#usize)
-    (has : inst.as_part batch = ok p)
+    (has : inst.as_batch batch = ok p)
     (hv : PartValid p) (heq : out.val.length = p.bytes.val.length / p.slot.val)
     (hsme : host.many_sme2_sized p.message_len p.slot out.len = ok useSme2)
     (hturn : host.tree_turn_if th useSme2 = ok turn)
@@ -506,11 +494,11 @@ open Classical in
 
 #check (@CoreVerify.throughput_hash_many_refuses_mismatch : ∀ [host : CoreHost] {P : Type}
     (inst : block.Prepared P) (mode : Mode) (batch : P)
-    (out : Slice (Array U8 32#usize)) (p : block.Part)
+    (out : Slice (Array U8 32#usize)) (p : block.Batch)
     (key : Array U32 8#usize) (flags : U8)
     (detPlat turnPlat : platform.Platform) (useSme2 : Bool) (turn : platform.Sme2Turn)
     (hmode : ModeKeySpec mode key flags)
-    (has : inst.as_part batch = ok p)
+    (has : inst.as_batch batch = ok p)
     (hg : PartGeometry p) (hne : out.val.length ≠ p.bytes.val.length / p.slot.val)
     (hdet : host.detect = ok detPlat)
     (hsme : host.many_sme2_sized p.message_len p.slot out.len = ok useSme2)
@@ -520,12 +508,12 @@ open Classical in
 
 #check (@CoreVerify.throughput_hash_many_exact : ∀ [host : CoreHost] {P : Type}
     (inst : block.Prepared P) (mode : Mode) (batch : P)
-    (out : Slice (Array U8 32#usize)) (p : block.Part)
+    (out : Slice (Array U8 32#usize)) (p : block.Batch)
     (key : Array U32 8#usize) (flags : U8)
     (detPlat turnPlat : platform.Platform) (useSme2 : Bool) (turn : platform.Sme2Turn)
     (digestSpec : List U8 → Array U8 32#usize)
     (hmode : ModeKeySpec mode key flags)
-    (has : inst.as_part batch = ok p)
+    (has : inst.as_batch batch = ok p)
     (hv : PartValid p) (heq : out.val.length = p.bytes.val.length / p.slot.val)
     (hdet : host.detect = ok detPlat)
     (hsme : host.many_sme2_sized p.message_len p.slot out.len = ok useSme2)
@@ -719,7 +707,6 @@ open Classical in
 
 #check (@CoreVerify.hash_many_nonzero_empty_batch_exact : ∀ [host : CoreHost]
     (th : throughput.TreeHasher) (mode : Mode)
-    (ffBlk : block.Block) (hff : ffBlk.val = List.replicate 64 255#u8)
     (rawBytes : Slice U8) (hraw : rawBytes.val = List.replicate 128 255#u8)
     (key : Array U32 8#usize) (flags : U8)
     (detPlat turnPlat thPlat : platform.Platform)
@@ -746,8 +733,7 @@ open Classical in
       host.many_hash_many_multi_checked rawBytes 0#usize 64#usize key flags out2 turnPlat = ok out' ∧
       out'.val.length = 2 ∧
       ∀ j (hj : j < out'.val.length), out'.val[j]'hj = digestM []),
-    let batch : block.Batch :=
-      { blocks := Slice.from [ffBlk, ffBlk] (by simp; scalar_tac), message_len := 0#usize }
+    let batch : block.Batch := { bytes := rawBytes, message_len := 0#usize, slot := 64#usize }
     (∃ out',
       throughput.TreeHasher.hash_many block.Batch.Insts.Blake3_servil_coreBlockPrepared th batch out2 = ok out' ∧
       out'.val.length = 2 ∧ ∀ j (hj : j < out'.val.length), out'.val[j]'hj = digestTh []) ∧

@@ -23,10 +23,10 @@
 //! For one call per hash, any slice, the result returned, see the
 //! [`convenience`](crate::convenience) API.
 
-pub use crate::block::{Batch, Block, Blocks, Part, Prepared};
+pub use crate::block::{Batch, Block, Blocks, Prepared};
 pub use crate::each::{finalize_each, hash_each, update_each};
 
-use crate::{BLOCK_LEN, CHUNK_LEN, ContextKey, DERIVE_KEY_CONTEXT, Hash, IV, KEY_LEN, KEYED_HASH, Mode, OUT_LEN};
+use crate::{BLOCK_LEN, CHUNK_LEN, Hash, KEY_LEN, KEYED_HASH, Mode, OUT_LEN};
 
 /// The hash in `mode` of a block-aligned, zero-padded [`Blocks`] message:
 /// a batch of one. The message starts on a cache line and carries zero
@@ -117,7 +117,7 @@ pub fn hash_blocks(mode: Mode, input: Blocks<'_>) -> Hash {
 pub fn hash_many<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; OUT_LEN]]) {
     let mut room = core::mem::MaybeUninit::uninit();
     let (key, flags) = mode.key(&mut room);
-    crate::hash_many_serial(batch.as_part(), key, flags, out);
+    crate::hash_many_serial(batch.as_batch(), key, flags, out);
 }
 
 /// Hash one `input` slice under `keys.len()` independent 32-byte keys
@@ -171,28 +171,6 @@ pub fn hash_many_keyed_one(keys: &[[u8; KEY_LEN]], input: &[u8], out: &mut [[u8;
             *dst = *crate::hash_serial_on(input, &cv, KEYED_HASH, run_plat).as_bytes();
         }
     }
-}
-
-/// Hash a key-derivation context string and return a [`ContextKey`].
-///
-/// This has the same security requirement as key derivation. **The context
-/// string should be hardcoded, globally unique, and application-specific.**
-///
-/// Its one use is [`Mode::DeriveKeyWith`]: a program that derives many
-/// keys from one context hashes the context once.
-///
-/// # Example
-///
-/// ```
-/// # blake3_servil_core::initialize();
-/// use blake3_servil_core::Mode;
-///
-/// let context_key = blake3_servil_core::throughput::context_key("foo");
-/// let derived = blake3_servil_core::convenience::hash_with(Mode::DeriveKeyWith(&context_key), b"bar");
-/// assert_eq!(derived, blake3_servil_core::convenience::hash_with(Mode::DeriveKey("foo"), b"bar"));
-/// ```
-pub fn context_key(context: &str) -> ContextKey {
-    ContextKey::from_bytes(crate::hash_serial(context.as_bytes(), IV, DERIVE_KEY_CONTEXT).0)
 }
 
 const CHUNK: u64 = CHUNK_LEN as u64;
@@ -1021,9 +999,10 @@ impl TreeHasher {
     ///
     /// ```
     /// # blake3_servil_core::initialize();
-    /// use blake3_servil_core::{Mode, convenience, throughput::TreeHasher};
-    /// let tree = TreeHasher::new(Mode::DeriveKey("example.com 2026-11-16 session keys"));
-    /// assert_eq!(tree.hash(b"material"), convenience::hash_with(Mode::DeriveKey("example.com 2026-11-16 session keys"), b"material"));
+    /// use blake3_servil_core::{ContextKey, Mode, convenience, throughput::TreeHasher};
+    /// let ck = ContextKey::new("example.com 2026-11-16 session keys");
+    /// let tree = TreeHasher::new(Mode::DeriveKey(&ck));
+    /// assert_eq!(tree.hash(b"material"), convenience::hash_with(Mode::DeriveKey(&ck), b"material"));
     /// ```
     #[inline]
     pub fn hash(&self, input: &[u8]) -> Hash {
@@ -1192,9 +1171,9 @@ impl TreeHasher {
     /// with scalar work should prefer [`Self::on_this_core`] to avoid SME2
     /// mode-switch overhead.
     pub fn hash_many<P: Prepared + ?Sized>(&self, batch: &P, out: &mut [[u8; OUT_LEN]]) {
-        let part = batch.as_part();
-        let turn = self.turn_if(crate::many::sme2_sized(part.message_len(), part.slot(), out.len()));
-        crate::many::hash_many_on(part, self.domain.key(), self.domain.flags(), out, turn.platform());
+        let batch = batch.as_batch();
+        let turn = self.turn_if(crate::many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
+        crate::many::hash_many_on(batch, self.domain.key(), self.domain.flags(), out, turn.platform());
     }
 
     /// Derive a streaming [`crate::convenience::Hasher`] sharing this
@@ -1537,12 +1516,15 @@ pub const fn left_len(len: u64) -> u64 {
 #[cfg(test)]
 mod tree_test {
     use super::*;
+    use crate::ContextKey;
     use std::vec::Vec;
 
     const KEY: [u8; 32] = [0x6b; 32];
 
     fn modes() -> [Mode<'static>; 3] {
-        [Mode::Plain, Mode::Keyed(&KEY), Mode::DeriveKey("blake3-servil tree api test")]
+        static CTX: std::sync::OnceLock<ContextKey> = std::sync::OnceLock::new();
+        let ck = CTX.get_or_init(|| ContextKey::new("blake3-servil tree api test"));
+        [Mode::Plain, Mode::Keyed(&KEY), Mode::DeriveKey(ck)]
     }
 
     fn painted(len: usize) -> Vec<u8> {
@@ -1922,10 +1904,10 @@ mod tree_test {
 
         // 16 distinct two-chunk messages -> one full SME2 message group per round.
         let mut block_storage = std::vec![Block::ZERO; 32 * 16];
-        let blocks = Batch::from_blocks_with(&mut block_storage, 2 * CHUNK_LEN, |i, msg| {
+        let _blocks = Batch::from_blocks_with(&mut block_storage, 2 * CHUNK_LEN, |i, msg| {
             msg.copy_from_slice(&input[i * 37..i * 37 + 2 * CHUNK_LEN]);
         });
-        let items: std::vec::Vec<Blocks<'_>> = (0..16).map(|i| blocks.message_blocks(i)).collect();
+        let items: std::vec::Vec<Blocks<'_>> = (0..16).map(|i| Blocks::from(&block_storage[i * 32..(i + 1) * 32])).collect();
         let mut expected_each = std::vec![[0u8; OUT_LEN]; 16];
         tree.clone().on_this_core().hash_each(&items, &mut expected_each);
         // Few-message parent-round boundary: 3 x 15 KiB = 21 pairs (>= 16),
@@ -2044,7 +2026,7 @@ mod tree_test {
     fn tree_hasher_compressor_preserves_domain_and_on_this_core() {
         crate::initialize();
         let key = [0x42u8; 32];
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("compressor conversion test")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("compressor conversion test"))] {
             let bulk = TreeHasher::new(mode);
             let pinned = TreeHasher::new(mode).on_this_core();
             let c_bulk = bulk.compressor();
@@ -2133,7 +2115,8 @@ mod tree_test {
             *b = ((i.wrapping_mul(41) ^ 0x5c) & 0xff) as u8;
         }
         let mut golden = crate::test::Golden::new("throughput_short_and_boundary");
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)] {
+        let ck = ContextKey::new(ctx);
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&ck)] {
             let tree = TreeHasher::new(mode);
             let local = TreeHasher::new(mode).on_this_core();
             for len in (0usize..=65).chain([127, 128, 1023, 1024, 1025]) {
@@ -2250,18 +2233,66 @@ mod tree_test {
     }
 
     #[test]
-    fn context_key_is_opaque_redacted_and_matches_derive_key() {
+    fn context_key_is_opaque_redacted_and_matches_c2sp_spec_vectors() {
         crate::initialize();
-        let a = context_key("opaque context key test A");
-        let b = context_key("opaque context key test B");
+        let a = ContextKey::new("opaque context key test A");
+        let b = ContextKey::new("opaque context key test B");
         assert_eq!(a, a);
         assert_ne!(a, b);
         assert_eq!(std::format!("{a:?}"), "ContextKey([..])");
         assert_eq!(a.as_bytes().len(), crate::KEY_LEN);
-        assert_eq!(
-            crate::convenience::hash_with(Mode::DeriveKeyWith(&a), b"material"),
-            crate::convenience::hash_with(Mode::DeriveKey("opaque context key test A"), b"material")
-        );
+
+        // Independent known-answer vectors computed directly from the
+        // mathematical C2SP BLAKE3 Lean 4 specification (`c2sp/BLAKE3/Blake3.lean`),
+        // covering empty, non-ASCII UTF-8, multi-block (65 B), and multi-chunk
+        // (1025 B) contexts plus repeated derivations reusing one `ContextKey`.
+        let repeat_az = |n: usize| -> std::string::String { (0..n).map(|i| (b'a' + (i % 26) as u8) as char).collect() };
+        let ctx65 = repeat_az(65);
+        let ctx1025 = repeat_az(1025);
+        let cases: &[(&str, &str, &str, &str)] = &[
+            (
+                "empty",
+                "",
+                "c4dfce4369ccda99e5b170eaff755cf0af0fa41c6e46413e9493258d0be73a60",
+                "cee19426a06b3703e753380fa558db4a9388860596e99c83763cecb60a903e23",
+            ),
+            (
+                "utf8",
+                "café 2026 — 日本語",
+                "8bd4a2e53469d4fd1961f2750fa6e9aa618e88eda1b017c1911a7804bc28ee21",
+                "4c687e35329948fb163ce1df409e99e98c9f7b5511ed9762b70ff69b1033d6aa",
+            ),
+            (
+                "65B",
+                &ctx65,
+                "ac86f82521eb5db4e105091754496ea36ffb19dec4396a0712c0bec38b373751",
+                "5595ddcbc797af634e65332ccbc8bcf7dbd4baa27dc6231144fc43269f8ae00a",
+            ),
+            (
+                "1025B",
+                &ctx1025,
+                "16cca4ea5cd54e71fcc8aa7db37795d20ed65689287f84d864223e1df197b191",
+                "262bddf3c63809599ae986f530436342e56689256e0f96ac7547a8d132470c85",
+            ),
+        ];
+        for &(label, ctx, want_ck_hex, want_out_hex) in cases {
+            let ck = ContextKey::new(ctx);
+            let ck_hex: std::string::String = ck.as_bytes().iter().map(|b| std::format!("{b:02x}")).collect();
+            assert_eq!(ck_hex, want_ck_hex, "{label}: ContextKey::new mismatch vs C2SP spec");
+            let mode = Mode::DeriveKey(&ck);
+            let out_conv = crate::convenience::hash_with(mode, b"material");
+            let out_tree = TreeHasher::new(mode).hash(b"material");
+            let mut hasher = crate::Hasher::new(mode);
+            hasher.update(b"mat");
+            hasher.update(b"erial");
+            let out_stream = hasher.finalize();
+            let out_hex: std::string::String = out_conv.as_bytes().iter().map(|b| std::format!("{b:02x}")).collect();
+            assert_eq!(out_hex, want_out_hex, "{label}: derived digest mismatch vs C2SP spec");
+            assert_eq!(out_tree, out_conv, "{label}: TreeHasher mismatch");
+            assert_eq!(out_stream, out_conv, "{label}: streaming Hasher mismatch");
+            // Reuse the same ContextKey for distinct material.
+            assert_ne!(crate::convenience::hash_with(mode, b"other"), out_conv, "{label}: reuse separation");
+        }
     }
 
     #[test]
@@ -2270,25 +2301,23 @@ mod tree_test {
         let inp32: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(41).wrapping_add(7));
         let key: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(19).wrapping_add(3));
         let ctx = "blake3-servil root32 domain separation test";
-        let ck = context_key(ctx);
+        let ck = ContextKey::new(ctx);
 
         let plain = crate::convenience::hash(&inp32);
         let keyed = crate::convenience::hash_with(Mode::Keyed(&key), &inp32);
-        let derived = crate::convenience::hash_with(Mode::DeriveKey(ctx), &inp32);
-        let derived_ck = crate::convenience::hash_with(Mode::DeriveKeyWith(&ck), &inp32);
+        let derived = crate::convenience::hash_with(Mode::DeriveKey(&ck), &inp32);
 
         let mut golden = crate::test::Golden::new("throughput_root32_modes");
         golden.add(plain.as_bytes());
         golden.add(keyed.as_bytes());
         golden.add(derived.as_bytes());
         golden.check(0x007f52e28c21f884);
-        assert_eq!(derived_ck, derived);
         assert_ne!(plain, keyed);
         assert_ne!(plain, derived);
         assert_ne!(keyed, derived);
         assert_eq!(TreeHasher::new(Mode::Plain).hash(&inp32), plain);
         assert_eq!(TreeHasher::new(Mode::Keyed(&key)).hash(&inp32), keyed);
-        assert_eq!(TreeHasher::new(Mode::DeriveKeyWith(&ck)).hash(&inp32), derived);
+        assert_eq!(TreeHasher::new(Mode::DeriveKey(&ck)).hash(&inp32), derived);
     }
 
     #[test]
@@ -2364,7 +2393,7 @@ mod tree_test {
         }
 
         // Verify Mode::Plain and Mode::DeriveKey domain-flag propagation on Compressor methods.
-        for mode in [Mode::Plain, Mode::DeriveKey("blake3-servil-core mode test")] {
+        for mode in [Mode::Plain, Mode::DeriveKey(&crate::ContextKey::new("blake3-servil-core mode test"))] {
             let mtree = Compressor::new(mode);
             let mut m_at = [[0u8; OUT_LEN]; 11];
             let mut m_seq = [[0u8; OUT_LEN]; 11];
@@ -2477,7 +2506,7 @@ mod tree_test {
     fn compress_at_16_matches_compress_at() {
         crate::initialize();
         let key = [0x5Au8; KEY_LEN];
-        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil trunc16 test")];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil trunc16 test"))];
         let buf: Vec<u8> = (0..=BLOCK_LEN).map(|i| (i * 37 + 11) as u8).collect();
         for mode in modes {
             for on_core in [false, true] {
@@ -2500,7 +2529,7 @@ mod tree_test {
     fn hash_slices_matches_single_buffer_across_all_tiers() {
         crate::initialize();
         let key = [0xA3u8; KEY_LEN];
-        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil hash_slices test")];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil hash_slices test"))];
         let payload: Vec<u8> = (0..66_000).map(|i| ((i * 251 + 17) & 0xff) as u8).collect();
         for mode in modes {
             for on_core in [false, true] {
@@ -2530,7 +2559,7 @@ mod tree_test {
     fn tree_hasher_hasher_and_on_this_core_propagate_platform_and_match() {
         crate::initialize();
         let key = [0x7Cu8; KEY_LEN];
-        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil hasher on_this_core test")];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil hasher on_this_core test"))];
         let payload: Vec<u8> = (0..40_000).map(|i| ((i * 131 + 3) & 0xff) as u8).collect();
         for mode in modes {
             let th_oc = TreeHasher::new(mode).on_this_core();
@@ -2553,7 +2582,7 @@ mod tree_test {
     fn subtree_cv_narrow_matches_subtree_cv_across_modes_and_levels() {
         crate::initialize();
         let key = [0x42u8; KEY_LEN];
-        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil narrow avx512 subtree test")];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil narrow avx512 subtree test"))];
         for level in [0u32, 1, 2, 4, 5, 6] {
             let len = (1usize << level) * CHUNK_LEN;
             let buf: Vec<u8> = (0..len).map(|i| ((i.wrapping_mul(73) ^ (i >> 8).wrapping_mul(31) ^ (i >> 10).wrapping_mul(17) ^ 19) & 0xff) as u8).collect();

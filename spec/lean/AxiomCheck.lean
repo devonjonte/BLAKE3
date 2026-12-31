@@ -2,9 +2,10 @@ import Theorems
 
 /-! Strict axiom audit for `Blake3ServilCore` and `Theorems`. -/
 
-#print axioms Blake3ServilCore.deriveKey_eq_deriveKeyWith_contextKey
-#print axioms Blake3ServilCore.hash_deriveKey_eq_deriveKeyWith
-#print axioms Blake3ServilCore.compressAt_deriveKey_eq_deriveKeyWith
+#print axioms Blake3ServilCore.domain_fromMode_plain
+#print axioms Blake3ServilCore.domain_fromMode_keyed
+#print axioms Blake3ServilCore.domain_fromMode_deriveKey
+#print axioms Blake3ServilCore.treeHasher_deriveKey_eq_c2sp
 #print axioms Blake3ServilCore.compressor_onThisCore_compressAt
 #print axioms Blake3ServilCore.compressor_onThisCore_compressAtTrunc16
 #print axioms Blake3ServilCore.compressor_onThisCore_compressManyAt

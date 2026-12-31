@@ -6,7 +6,7 @@ This directory contains a standalone, Mathlib-free, Aeneas-free Lean 4 specifica
 
 Downstream formally verified Rust crates (such as `blincs-verified`, `git-bolt`, and `b3sum`) call `blake3-servil-core` as their verified cryptographic backend. Importing `Blake3ServilCore.lean` gives downstream proofs a single versioned, executable, kernel-checkable contract for:
 
-- `Mode` (`Plain`, `Keyed`, `DeriveKey`, `DeriveKeyWith`) and `throughput::context_key`
+- `Mode` (`Plain`, `Keyed`, `DeriveKey`) and `ContextKey::new`
 - `throughput::Compressor`: `compress_at`, `compress_at_16`, `compress_many_at`, `compress_many_32_sequential`, `compress_counter_range`, `compress_chains_16{,_strided}`, `compress_merkle_path{,s}_16`
 - `throughput::TreeHasher`: `hash`, `hash_slices`, `hash_many`, `hash_many_keyed_one`, `compressor`, `hasher`, `left_len`
 - `convenience::Hasher` and `OutputReader`: `update`, `finalize`, `finalize_xof`, `position`, `set_position`, `fill`
@@ -20,7 +20,7 @@ Downstream formally verified Rust crates (such as `blincs-verified`, `git-bolt`,
 | `Blake3ServilCore.lean` | Normative Lean 4 specification anchored to `c2sp/BLAKE3/Blake3.lean` + downstream `CoreApiContract` |
 | `Theorems.lean` | 25+ machine-checked theorems including single-block XOF equivalence (`compressAt_eq_xof_for_counter_lt_2_58`), chain composition, streaming chunk-partition invariance, `.on_this_core()` transparency, and `spec_satisfies_contract` |
 | `AxiomCheck.lean` | Strict axiom audit (`[propext, Classical.choice, Quot.sound]` only; zero `sorryAx`, zero `Lean.ofReduceBool`) |
-| `Tests.lean` | Executable conformance runner verifying exact `23` official lengths (`n <= 4096`) x 4 modes in `test_vectors/test_vectors.json` plus all `Compressor`, `TreeHasher`, `Hasher`, and `OutputReader` helpers |
+| `Tests.lean` | Executable conformance runner verifying exact `23` official lengths (`n <= 4096`) x 3 modes in `test_vectors/test_vectors.json` plus all `Compressor`, `TreeHasher`, `Hasher`, and `OutputReader` helpers |
 | `check.py` | Fail-closed checker (`lean -DwarningAsError=true` + `leanchecker` + exact claim inventory axiom audit + mandatory `leanexport`/`leanchecker-paranoid` replay + `Tests.lean`) |
 | `test_check.py` | Planted-fault negative test suite proving `check.py` rejects `sorryAx`, `Lean.ofReduceBool` (`native_decide`), duplicate/omitted/unrecognized claims, missing replay binaries, CI bypass attempts, and empty/corrupted vector files |
 

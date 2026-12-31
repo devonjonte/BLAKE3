@@ -62,9 +62,8 @@ class HotPaths(unittest.TestCase):
         self.assertEqual(check.CLAIMS['HashAll.two'], ['HashAll.Pairs', 'C1u'])
         self.assertEqual(check.CLAIMS['HashAll.many'], ['HashAll.Available', 'C1', 'Walk.Batches'])
         self.assertEqual(check.CLAIMS['Backend.chunk'], ['ChunkKernel.Calls false'])
-        for name in ('hash', 'plain', 'keyed', 'prepared'):
+        for name in ('hash', 'plain', 'keyed', 'derive'):
             self.assertEqual(check.CLAIMS['HashAll.' + name], ['HashAll.Inputs'])
-        self.assertEqual(check.CLAIMS['HashAll.derive'], ['HashAll.Inputs', 'context_key'])
 
     def test_the_two_leaves_take_the_prefix_pointer_and_no_declaration_is_rewritten(self):
         use = b'core.slice.Slice.as_ptr input'

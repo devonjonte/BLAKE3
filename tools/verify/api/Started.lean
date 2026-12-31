@@ -15,12 +15,12 @@ theorem too_early (r : Runtime) (hi lo : U8) (x : Input)
   rw [convenience.hash,hash_serial_cold,premature r hi lo unpub read,bind_fail]
 
 /-- The first call after initialization, without a Ready premise.
-    The raw context and the message may each fill one chunk. -/
+    Applies to all three `Mode` variants unconditionally for any `x` up to one chunk. -/
 theorem short (r : Runtime) (before now : U8) (checks : Result (Platform × Usize))
     (seen : U16) (native : ChunkKernel.Calls hot false) (x : Input) (small : x.val.length ≤ 1024) :
     invoke r before now checks seen (fun h => @convenience.hash h pending hot x) =
       expected now checks seen (Blake3.hash (bytes x.val) 32).data.toList ∧
-    ∀ m : Mode, (match m with | .DeriveKey c => c.val.length ≤ 1024 | _ => True) →
+    ∀ m : Mode,
       invoke r before now checks seen (fun h => @convenience.hash_with h pending hot m x) =
         expected now checks seen (Entry.output m x) := by
   constructor
@@ -28,7 +28,7 @@ theorem short (r : Runtime) (before now : U8) (checks : Result (Platform × Usiz
     let _ : Runtime := h
     obtain ⟨d,call,_,value⟩ := Serial.plain_short ready native x small
     exact ⟨d,call,value⟩
-  · intro m fits
+  · intro m
     apply deliver; intro h ready
     let _ : Runtime := h
     cases m with
@@ -36,10 +36,6 @@ theorem short (r : Runtime) (before now : U8) (checks : Result (Platform × Usiz
       obtain ⟨d,_,call,value⟩ := Serial.plain_short ready native x small
       exact ⟨d,call,value⟩
     | Keyed k => exact Serial.keyed_short ready native k x small
-    | DeriveKeyWith ck => exact Entry.with_from (.DeriveKeyWith ck) x (.prepared ck) (Serial.cold ready native x small)
-    | DeriveKey c =>
-      obtain ⟨_,_,_,useKey⟩ := Serial.derive_short ready native c fits
-      obtain ⟨d,call,_,value⟩ := useKey x small
-      exact ⟨d,call,value⟩
+    | DeriveKey ck => exact Entry.with_from (.DeriveKey ck) x (.derive ck) (Serial.cold ready native x small)
 
 end Launch

@@ -146,7 +146,7 @@ class SpecCheckControlsTest(unittest.TestCase):
             ax_short.write_text("\n".join(lines) + "\n", encoding="utf-8")
             res_short = run_check(sd_short)
             self.assertNotEqual(res_short.returncode, 0)
-            self.assertIn("expected >= 25 claims", res_short.stderr)
+            self.assertIn("expected >= 26 claims", res_short.stderr)
 
     def test_e2e_rejects_missing_replay_binaries_and_ci_bypass(self) -> None:
         res_exp = run_check(SPEC_DIR, extra_env={"LEANEXPORT_BIN": "/nonexistent/leanexport"})

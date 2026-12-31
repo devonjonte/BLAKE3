@@ -277,13 +277,14 @@ fn grouped_cycles_reuse_storage_for_every_key_prefix() {
                         key
                     })
                     .collect();
+                let dk = blake3_servil_multithreaded::ContextKey::new("held key-prefix regression");
                 let mode = |i: usize| {
                     if flavor == 0 || (flavor == 2 && i % 3 == 0) {
                         Mode::Plain
                     } else if flavor == 1 || i % 3 == 1 {
                         Mode::Keyed(&keys[i])
                     } else {
-                        Mode::DeriveKey("held key-prefix regression")
+                        Mode::DeriveKey(&dk)
                     }
                 };
                 let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i))).collect();
@@ -321,10 +322,11 @@ fn prepared_multithreaded_cycles_include_the_workers() {
     let inputs: Vec<_> = (0..3).map(|i| vec![37u8 + i; 4 << 20]).collect();
     let keys = [[19u8; 32], [91u8; 32]];
     let mut g = golden::Golden::new("alloc_prepared_mt_cycles");
+    let dk = blake3_servil_multithreaded::ContextKey::new("prepared worker allocation cycles");
     for shared in [true, false] {
         let mode = |i| match i {
             0 => Mode::Plain,
-            2 => Mode::DeriveKey("prepared worker allocation cycles"),
+            2 => Mode::DeriveKey(&dk),
             _ => Mode::Keyed(&keys[usize::from(!shared && i == 3)]),
         };
         let mut hashers: Vec<_> = (0..4).map(|i| Hasher::new(mode(i))).collect();
@@ -356,10 +358,11 @@ fn grouped_fragmentation_reuses_storage_at_table_boundaries() {
     blake3_servil_multithreaded::initialize_multithreaded(None);
     let input: Vec<u8> = (0..3 * 16 * 1024 + 137).map(|i| (i % 251) as u8).collect();
     let key = [93u8; 32];
+    let dk = blake3_servil_multithreaded::ContextKey::new("bounded grouped storage");
     let mode = |i| match i % 3 {
         0 => Mode::Plain,
         1 => Mode::Keyed(&key),
-        _ => Mode::DeriveKey("bounded grouped storage"),
+        _ => Mode::DeriveKey(&dk),
     };
     let mut g = golden::Golden::new("alloc_grouped_fragmentation");
     for n in [1usize, 127, 128, 129, 257] {
@@ -406,7 +409,7 @@ fn short_messages_fed_by_turns_and_finished_together_allocate_nothing() {
     blake3_servil_multithreaded::initialize();
     let key = [29u8; 32];
     let mut g = golden::Golden::new("alloc_short_messages_by_turns");
-    for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("short messages by turns")] {
+    for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&blake3_servil_multithreaded::ContextKey::new("short messages by turns"))] {
         for n in [2usize, 16, 100, 128, 300] {
             for len in [1usize, 64, 256, 1000, 1024] {
                 let data: Vec<Vec<u8>> = (0..n).map(|i| (0..len).map(|j| (i * 31 + j * 17) as u8).collect()).collect();
@@ -617,7 +620,7 @@ fn pipeline_allocates_nothing_after_creation() {
     let lent_short = vec![0x44u8; 512];
     let lent_long = vec![0x55u8; (1 << 20) + 123];
     let custom_key = [0x77u8; 32];
-    let custom_dk = blake3_servil_multithreaded::throughput::context_key("allocations custom derive");
+    let custom_dk = blake3_servil_multithreaded::ContextKey::new("allocations custom derive");
     let mut batch_holder = Some((OwnedBatch::new(64, 512), vec![[0u8; 32]; 512].into_boxed_slice()));
     let stream_data = vec![0x66u8; 3 * ROOM_LEN + 700];
 
@@ -653,7 +656,7 @@ fn pipeline_allocates_nothing_after_creation() {
                 let m = match owned_idx % 3 {
                     0 => block_on(pipeline.message(200, None)),
                     1 => block_on(pipeline.message_with(Mode::Keyed(&custom_key), 200, None)),
-                    _ => block_on(pipeline.message_with(Mode::DeriveKeyWith(&custom_dk), 200, None)),
+                    _ => block_on(pipeline.message_with(Mode::DeriveKey(&custom_dk), 200, None)),
                 };
                 owned_idx += 1;
                 pipeline.owned(m, buf);

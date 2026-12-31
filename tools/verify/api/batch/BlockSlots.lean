@@ -169,11 +169,15 @@ theorem batch_slot_bytes_refuses_partial (blocks_len message_len : Usize)
 
 /-- **Theorem (`BatchVerify.batch_from_blocks_valid`):** When `message_len` is
     a multiple of 64 and `blocks.len` is a whole multiple of `blocksPerNat message_len`,
-    `Batch::from_blocks` borrows `blocks` with zero copy. -/
+    `Batch::from_blocks` borrows `Block::bytes(blocks)` with exact slot stride. -/
 theorem batch_from_blocks_valid (blocks : Slice block.Block) (message_len : Usize)
     (hmod : message_len.val % 64 = 0)
-    (hdiv : blocks.val.length % blocksPerNat message_len.val = 0) :
-    block.Batch.from_blocks blocks message_len = ok { blocks, message_len } := by
+    (hdiv : blocks.val.length % blocksPerNat message_len.val = 0)
+    (hfit_bytes : (flattenBlocks blocks.val).length ≤ Usize.max) :
+    ∃ slot : Usize,
+      block.Batch.from_blocks blocks message_len =
+        ok { bytes := Slice.from (flattenBlocks blocks.val) hfit_bytes, message_len, slot } ∧
+      slot.val = slotLenNat message_len.val := by
   have hmax_mod : (UScalar.max .Usize + 1) % 64 = 0 := by
     rw [UScalar.max]
     rcases System.Platform.numBits_eq with e | e <;> (rw [UScalarTy.Usize_numBits_eq, e]; decide)
@@ -182,10 +186,11 @@ theorem batch_from_blocks_valid (blocks : Slice block.Block) (message_len : Usiz
   have hfit : message_len.val ≤ UScalar.max .Usize - 63 := by omega
   obtain ⟨r, hr, hrv⟩ := Checked.succeeds (UScalar.rem_spec (x := message_len) (y := 64#usize) (by decide))
   have hr0 : r = 0#usize := UScalar.eq_of_val_eq (by rw [hrv]; change message_len.val % 64 = 0; exact hmod)
-  obtain ⟨slot, hslot, _⟩ := batch_slot_bytes_exact (Slice.len blocks) message_len hfit
+  obtain ⟨slot, hslot, hslotv⟩ := batch_slot_bytes_exact (Slice.len blocks) message_len hfit
     (by simpa [Slice.len_val] using hdiv)
-  unfold block.Batch.from_blocks
-  simp only [block_len_eq, hr, bind_ok, hr0, ↓reduceIte, hslot]
+  refine ⟨slot, ?_, hslotv⟩
+  unfold block.Batch.from_blocks block.Block.bytes block.Block.blocks_as_bytes_raw
+  simp only [block_len_eq, hr, bind_ok, hr0, ↓reduceIte, hslot, hfit_bytes, ↓reduceDIte]
 
 /-- **Theorem (`BatchVerify.batch_from_blocks_refuses_unaligned`):**
     `Batch::from_blocks` panics on any `message_len` not divisible by 64. -/
@@ -200,34 +205,32 @@ theorem batch_from_blocks_refuses_unaligned (blocks : Slice block.Block) (messag
   simp only [block_len_eq, hr, bind_ok, hrne, ↓reduceIte,
              batch_api.core.fmt.rt.Argument.new_display, batch_api.core.fmt.Arguments.new]
 
-/-- **Theorem (`BatchVerify.batch_accessors_exact`):** `Batch::{message_len, len,
-    is_empty, blocks}` return exact field/count views and never divide by zero. -/
-theorem batch_accessors_exact (b : block.Batch) :
+/-- **Theorem (`BatchVerify.batch_accessors_exact`):** `Batch::{bytes, message_len,
+    slot, len, is_empty}` return exact field/count views when `slot > 0`. -/
+theorem batch_accessors_exact (b : block.Batch) (hslot : b.slot.val ≠ 0) :
+    block.Batch.impl.bytes b = ok b.bytes ∧
     block.Batch.impl.message_len b = ok b.message_len ∧
-    block.Batch.impl.blocks b = ok b.blocks ∧
-    block.Batch.is_empty b = ok (decide (b.blocks.val = [])) ∧
+    block.Batch.impl.slot b = ok b.slot ∧
+    block.Batch.is_empty b = ok (decide (b.bytes.val = [])) ∧
     ∃ n : Usize, block.Batch.len b = ok n ∧
-      n.val = b.blocks.val.length / blocksPerNat b.message_len.val := by
-  refine ⟨rfl, rfl, ?_, ?_⟩
+      n.val = b.bytes.val.length / b.slot.val := by
+  refine ⟨rfl, rfl, rfl, ?_, ?_⟩
   · unfold block.Batch.is_empty core.slice.Slice.is_empty
     simp [Slice.length]
-  · obtain ⟨bp, hbp, hbpv⟩ := blocks_per_exact b.message_len
-    have hbp_pos : bp.val ≠ 0 := by rw [hbpv]; unfold blocksPerNat; omega
-    obtain ⟨n, hn, hnv⟩ := UScalar.div_spec (Slice.len b.blocks) hbp_pos
+  · obtain ⟨n, hn, hnv⟩ := UScalar.div_spec (Slice.len b.bytes) hslot
     refine ⟨n, ?_, ?_⟩
-    · unfold block.Batch.len
-      simp only [hbp, bind_ok, hn]
-    · rw [hnv, hbpv]; rfl
+    · unfold block.Batch.len; exact hn
+    · rw [hnv]; rfl
 
 /-- **Theorem (`BatchVerify.part_from_checked_slots_valid`):** (`BLAKE3 #458`)
     For `message_len ≤ Usize.max - 63`, valid slot layout (whole-block stride or
-    packed 16/32 B), and whole-slot `bytes`, `Part::from_checked_slots` succeeds
+    packed 16/32 B), and whole-slot `bytes`, `Batch::from_checked_slots` succeeds
     in both `dev` and `release`. -/
 theorem part_from_checked_slots_valid (bytes : Slice U8) (message_len slot : Usize)
     (hfit : message_len.val ≤ UScalar.max .Usize - 63)
     (hlayout : slot.val = slotLenNat message_len.val ∨ packedProp message_len.val slot.val)
     (hdiv : bytes.val.length % slot.val = 0) :
-    block.Part.from_checked_slots bytes message_len slot = ok { bytes, message_len, slot } := by
+    block.Batch.from_checked_slots bytes message_len slot = ok { bytes, message_len, slot } := by
   obtain ⟨bp, hbp, hbpv⟩ := blocks_per_exact message_len
   have hmul_le : bp.val * (64#usize : Usize).val ≤ UScalar.max .Usize := by
     rw [hbpv]; unfold blocksPerNat; have := usize_max_ge_2_32
@@ -248,7 +251,7 @@ theorem part_from_checked_slots_valid (bytes : Slice U8) (message_len slot : Usi
   obtain ⟨rem, hrem, hremv⟩ := Checked.succeeds
     (UScalar.rem_spec (x := Slice.len bytes) (y := slot) (by omega))
   have hrem0 : rem = 0#usize := UScalar.eq_of_val_eq (by rw [hremv]; exact hdiv)
-  unfold block.Part.from_checked_slots
+  unfold block.Batch.from_checked_slots
   simp only [hbp, bind_ok, block_len_eq, hcm, Std.lift]
   rcases hlayout with hwhole | ⟨h16 | h32, hs⟩
   · have hseq : sb = slot := UScalar.eq_of_val_eq (by rw [hwhole, hsb_eq])
@@ -285,7 +288,7 @@ theorem part_from_checked_slots_refuses (bytes : Slice U8) (message_len slot : U
     (hbad : slot.val = 0 ∨
       (slot.val ≠ slotLenNat message_len.val ∧ ¬ packedProp message_len.val slot.val) ∨
       (0 < slot.val ∧ bytes.val.length % slot.val ≠ 0)) :
-    block.Part.from_checked_slots bytes message_len slot = fail .assertionFailure := by
+    block.Batch.from_checked_slots bytes message_len slot = fail .assertionFailure := by
   obtain ⟨bp, hbp, hbpv⟩ := blocks_per_exact message_len
   have hmul_le : bp.val * (64#usize : Usize).val ≤ UScalar.max .Usize := by
     rw [hbpv]; unfold blocksPerNat; have := usize_max_ge_2_32
@@ -297,7 +300,7 @@ theorem part_from_checked_slots_refuses (bytes : Slice U8) (message_len slot : U
     unfold Usize.checked_mul core.num.checked_mul_UScalar
     change Option.ofResult (bp * 64#usize) = some sb
     rw [hsb.1]; rfl
-  unfold block.Part.from_checked_slots
+  unfold block.Batch.from_checked_slots
   simp only [hbp, bind_ok, block_len_eq, hcm, Std.lift]
   by_cases hs0 : slot.val = 0
   · have hngt : ¬ (slot > 0#usize) := by
@@ -375,7 +378,7 @@ theorem part_from_checked_slots_refuses (bytes : Slice U8) (message_len slot : U
     `assertionFailure` in both `dev` and `release` (never wrapping). -/
 theorem part_from_checked_slots_refuses_overflow (bytes : Slice U8) (message_len slot : Usize)
     (hover : UScalar.max .Usize - 63 < message_len.val) :
-    block.Part.from_checked_slots bytes message_len slot = fail .assertionFailure := by
+    block.Batch.from_checked_slots bytes message_len slot = fail .assertionFailure := by
   obtain ⟨bp, hbp, hbpv⟩ := blocks_per_exact message_len
   have hmax_mod : (UScalar.max .Usize + 1) % 64 = 0 := by
     rw [UScalar.max]
@@ -396,7 +399,7 @@ theorem part_from_checked_slots_refuses_overflow (bytes : Slice U8) (message_len
   have hge := usize_max_ge_2_32
   have hnot16 : message_len.val ≠ 16 := by omega
   have hnot32 : message_len.val ≠ 32 := by omega
-  unfold block.Part.from_checked_slots
+  unfold block.Batch.from_checked_slots
   simp only [hbp, bind_ok, block_len_eq, hcm, Std.lift, heq, Bool.false_eq_true, ↓reduceIte,
              ite_self]
   by_cases hs0 : slot > 0#usize
@@ -404,15 +407,15 @@ theorem part_from_checked_slots_refuses_overflow (bytes : Slice U8) (message_len
   · simp only [massert, hs0, ↓reduceIte, bind_fail]
 
 /-- **Theorem (`BatchVerify.prepared_part_exact`):** For any `Prepared` batch
-    whose checked `Part` has `slot > 0` and `start ≤ end_ ≤ bytes.len / slot`,
-    `Prepared::part` (via `Part::part`) slices `[start * slot .. end_ * slot]`
+    whose checked `Batch` has `slot > 0` and `start ≤ end_ ≤ bytes.len / slot`,
+    `Prepared::part` (via `Batch::part`) slices `[start * slot .. end_ * slot]`
     without overflow or OOB access in both `dev` and `release`. -/
 theorem prepared_part_exact {S : Type _} (inst : block.Prepared S) (self : S)
-    (p0 : block.Part) (start end_ : Usize)
-    (has : inst.as_part self = ok p0)
+    (p0 : block.Batch) (start end_ : Usize)
+    (has : inst.as_batch self = ok p0)
     (hpos : 0 < p0.slot.val) (hord : start.val ≤ end_.val)
     (hin : end_.val ≤ p0.bytes.val.length / p0.slot.val) :
-    ∃ p : block.Part,
+    ∃ p : block.Batch,
       block.Prepared.part.default inst self { start, «end» := end_ } = ok p ∧
       p.bytes.val = p0.bytes.val.slice (start.val * p0.slot.val) (end_.val * p0.slot.val) ∧
       p.message_len = p0.message_len ∧ p.slot = p0.slot := by
@@ -434,26 +437,26 @@ theorem prepared_part_exact {S : Type _} (inst : block.Prepared S) (self : S)
     (core.slice.index.SliceIndexRangeUsizeSlice.index.step_spec
       { start := i2, «end» := i3 } p0.bytes (by exact hi23) (by exact hi3b))
   refine ⟨{ bytes := s1, message_len := p0.message_len, slot := p0.slot }, ?_, by rw [hs1v, hi2v, hi3v], rfl, rfl⟩
-  unfold block.Prepared.part.default block.Part.part
+  unfold block.Prepared.part.default block.Batch.part
   simp only [has, bind_ok, hle1, ↓reduceIte, hcap, hle2, hi2, hi3,
              Slice.index_SliceIndexRangeUsizeSliceInst, hs1]
 
 /-- **Theorem (`BatchVerify.prepared_part_refuses_inverted`):** `Prepared::part`
     panics whenever `end_ < start`. -/
 theorem prepared_part_refuses_inverted {S : Type _} (inst : block.Prepared S) (self : S)
-    (p0 : block.Part) (start end_ : Usize) (has : inst.as_part self = ok p0) (hbad : end_.val < start.val) :
+    (p0 : block.Batch) (start end_ : Usize) (has : inst.as_batch self = ok p0) (hbad : end_.val < start.val) :
     block.Prepared.part.default inst self { start, «end» := end_ } = fail .panic := by
   have hnle : ¬ (start <= end_) := by
     intro h; have := (UScalar.le_equiv ..).mp h; omega
-  unfold block.Prepared.part.default block.Part.part
+  unfold block.Prepared.part.default block.Batch.part
   simp only [has, bind_ok, hnle, ↓reduceIte,
              batch_api.core.fmt.rt.Argument.new_debug, batch_api.core.fmt.Arguments.new]
 
 /-- **Theorem (`BatchVerify.prepared_part_refuses_oob`):** `Prepared::part`
     panics whenever `end_ > bytes.len / slot`. -/
 theorem prepared_part_refuses_oob {S : Type _} (inst : block.Prepared S) (self : S)
-    (p0 : block.Part) (start end_ : Usize)
-    (has : inst.as_part self = ok p0)
+    (p0 : block.Batch) (start end_ : Usize)
+    (has : inst.as_batch self = ok p0)
     (hpos : 0 < p0.slot.val) (hord : start.val ≤ end_.val)
     (hoob : p0.bytes.val.length / p0.slot.val < end_.val) :
     block.Prepared.part.default inst self { start, «end» := end_ } = fail .panic := by
@@ -462,7 +465,7 @@ theorem prepared_part_refuses_oob {S : Type _} (inst : block.Prepared S) (self :
   have hcap_eq : cap.val = p0.bytes.val.length / p0.slot.val := hcapv
   have hnle2 : ¬ (end_ <= cap) := by
     intro h; have := (UScalar.le_equiv ..).mp h; rw [hcap_eq] at this; omega
-  unfold block.Prepared.part.default block.Part.part
+  unfold block.Prepared.part.default block.Batch.part
   simp only [has, bind_ok, hle1, ↓reduceIte, hcap, hnle2,
              batch_api.core.fmt.rt.Argument.new_debug, batch_api.core.fmt.Arguments.new]
 

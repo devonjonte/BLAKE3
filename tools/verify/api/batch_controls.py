@@ -65,8 +65,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'part_from_checked_slots_drop_mod',
         'src/block.rs',
-        '        assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked part must hold whole valid slots");',
-        '        assert!(slot > 0 && valid_layout, "checked part must hold whole valid slots");',
+        '        assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked batch must hold whole valid slots");',
+        '        assert!(slot > 0 && valid_layout, "checked batch must hold whole valid slots");',
         'BlockSlots',
         'release',
     ),

@@ -394,7 +394,7 @@ mod lanes {
                 let bytes = unsafe { core::slice::from_raw_parts(m.input, m.len) };
                 if let Some((message_len, slot)) = self.batch {
                     let digests = unsafe { core::slice::from_raw_parts_mut(m.out as *mut [u8; crate::OUT_LEN], m.len / slot) };
-                    let part = unsafe { blake3_servil_core::__private::part_from_checked_slots(bytes, message_len, slot) };
+                    let part = unsafe { blake3_servil_core::__private::batch_from_checked_slots(bytes, message_len, slot) };
                     tree.hash_many(&part, digests);
                 } else {
                     let hash = tree.hash(bytes);

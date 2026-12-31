@@ -129,7 +129,7 @@ pub(crate) fn blocks_per(message_len: usize) -> usize {
 ///
 /// - `Clone` copies the read-only borrow and byte length without copying blocks.
 /// - `Copy` preserves the read-only borrow and byte length.
-/// - `Debug` prints the message length and its constituent blocks.
+/// - `Debug` prints the message length and active block count.
 /// - `Eq` treats values as equal when their active blocks and byte lengths match.
 /// - `From` borrows a whole-block slice `&'a [Block]` with length `blocks.len() * 64`.
 /// - `PartialEq` compares active blocks and byte length without a constant-time guarantee.
@@ -232,8 +232,8 @@ impl<'a> Blocks<'a> {
     pub(crate) fn from_trusted_slot(blocks: &'a [Block], len: usize) -> Self {
         let used = len.div_ceil(BLOCK_LEN);
         assert!(used <= blocks.len(), "trusted slot length exceeds block count");
-        // Debug-only: O(64) tail-zero scan verifying `Batch`'s construction-time
-        // invariant on every `Batch::message_blocks` hot-path borrow.
+        // Debug-only: O(64) tail-zero scan verifying the trusted slot's
+        // construction-time padding invariant.
         debug_assert!(len % BLOCK_LEN == 0 || blocks[used - 1].0[len % BLOCK_LEN..].iter().all(|&b| b == 0));
         Self::from_parts(&blocks[..used], len)
     }
@@ -329,14 +329,19 @@ impl core::fmt::Debug for Blocks<'_> {
     }
 }
 
-/// Messages of one length borrowed in [`Block`]s, the batch calls' block-aligned
-/// input: each message starts a block, and every byte past each nonempty
-/// message's end is zero.
+/// Messages of one length borrowed in place: the sole kernel-facing batch
+/// representation in `blake3-servil-core`.
+///
+/// Holds either 64-byte-aligned whole-[`Block`] slots (each message starting a
+/// block, with every byte past each nonempty message's end zero) or tightly
+/// packed `16`- / `32`- / `64`-byte message slots (via `Prepared` on
+/// `&[[u8; 16]]`, `&[[u8; 32]]`, `&[[u8; 64]]`, or `Packed<N>`).
 ///
 /// Construct with [`Batch::from_blocks`] when messages already fill whole
 /// 64-byte blocks (such as a Merkle layer's 64-byte parent pairs or fixed-size
-/// records), or [`Batch::from_blocks_with`] for arbitrary message lengths in
-/// caller-owned mutable `[Block]` storage with zero heap allocation.
+/// records), [`Batch::from_blocks_with`] for arbitrary message lengths in
+/// caller-owned mutable `[Block]` storage with zero heap allocation, or narrow
+/// any batch to a subrange with [`Batch::part`].
 ///
 /// ```
 /// # blake3_servil_core::initialize();
@@ -350,15 +355,15 @@ impl core::fmt::Debug for Blocks<'_> {
 ///
 /// # Trait implementations
 ///
-/// - `Clone` copies the read-only borrow and message length without copying
-///   blocks.
-/// - `Copy` preserves the read-only borrow and message length.
-/// - `Prepared` presents the messages in order in whole-block slots, with
-///   at least one block per slot.
+/// - `Clone` copies the read-only borrow, message length, and slot stride
+///   without copying bytes.
+/// - `Copy` preserves the read-only borrow, message length, and slot stride.
+/// - `Prepared` returns `self`.
 #[derive(Clone, Copy)]
 pub struct Batch<'a> {
-    blocks: &'a [Block],
+    bytes: &'a [u8],
     message_len: usize,
+    slot: usize,
 }
 
 #[inline]
@@ -381,14 +386,16 @@ impl<'a> Batch<'a> {
             message_len % BLOCK_LEN == 0,
             "Batch::from_blocks takes messages that fill their blocks, not {message_len} B (use Batch::from_blocks_with for arbitrary lengths)"
         );
-        batch_slot_bytes(blocks.len(), message_len);
-        Batch { blocks, message_len }
+        let slot = batch_slot_bytes(blocks.len(), message_len);
+        Batch { bytes: Block::bytes(blocks), message_len, slot }
     }
 
     /// Initialize `blocks` in place as a batch of `message_len`-byte messages
-    /// with zero allocation: zeroes every padding byte past `message_len` in
-    /// each slot and calls `write_message(i, msg)` with only message `i`'s
-    /// `message_len` bytes so padding bytes can never be left nonzero.
+    /// with zero allocation: zeroes every trailing padding byte past
+    /// `message_len` in each nonempty message's slot (for zero-length messages,
+    /// each logical slot retains its original bytes, which empty-message
+    /// hashing ignores) and calls `write_message(i, msg)` with only message
+    /// `i`'s `message_len` bytes so padding bytes can never be left nonzero.
     ///
     /// Panics if `message_len` overflows a whole-block slot length or `blocks`
     /// does not hold a whole number of slots (validated before mutating
@@ -408,7 +415,7 @@ impl<'a> Batch<'a> {
         }
         drop(write_message);
         core::mem::forget(guard);
-        Batch { blocks, message_len }
+        Batch { bytes: Block::bytes(blocks), message_len, slot }
     }
 
     /// For the crate's own tests: `blocks` as a batch of `message_len`-byte
@@ -416,108 +423,24 @@ impl<'a> Batch<'a> {
     #[cfg(test)]
     pub(crate) fn in_place(blocks: &'a [Block], message_len: usize) -> Self {
         let slot = batch_slot_bytes(blocks.len(), message_len);
+        let bytes = Block::bytes(blocks);
         assert!(
-            Block::bytes(blocks).chunks_exact(slot).all(|s| message_len == 0 || s[message_len..].iter().all(|&b| b == 0)),
+            bytes.chunks_exact(slot).all(|s| message_len == 0 || s[message_len..].iter().all(|&b| b == 0)),
             "a test's batch has a nonzero byte past a message"
         );
-        Batch { blocks, message_len }
+        Batch { bytes, message_len, slot }
     }
 
-    /// The messages' length.
-    #[inline]
-    pub fn message_len(&self) -> usize {
-        self.message_len
-    }
-
-    /// How many whole messages it holds.
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.blocks.len() / blocks_per(self.message_len)
-    }
-
-    /// Whether it holds no messages.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.blocks.is_empty()
-    }
-
-    /// Its blocks, as the kernels read them: each message at the start of
-    /// its blocks, with every byte past a nonempty message's end zero (a
-    /// borrowed zero-length batch preserves its caller's original block
-    /// bytes, which empty-message hashing ignores).
-    #[inline]
-    pub fn blocks(&self) -> &'a [Block] {
-        self.blocks
-    }
-
-    /// Borrow message `i` directly as zero-padded [`Blocks`] with no copy and
-    /// no trailing-zero scan.
-    #[inline]
-    pub fn message_blocks(&self, i: usize) -> Blocks<'a> {
-        let per = blocks_per(self.message_len);
-        let end = i.checked_add(1).and_then(|next| next.checked_mul(per));
-        assert!(end.is_some_and(|end| end <= self.blocks.len()), "message {i} of a batch of {}", self.len());
-        Blocks::from_trusted_slot(&self.blocks[i * per..][..per], self.message_len)
-    }
-}
-
-/// A batch of messages ready to borrow as a checked [`Part`] view for
-/// [`hash_many`](crate::throughput::hash_many) and
-/// [`TreeHasher::hash_many`](crate::throughput::TreeHasher::hash_many).
-///
-/// [`Batch`] borrows aligned [`Block`] storage for messages of any single
-/// length; borrowed `&[[u8; N]]` slices (`N` = 16, 32, or 64) hold fixed-width
-/// messages end to end; [`Part`] borrows a checked subrange; and
-/// `blake3-servil-multithreaded` implements `Prepared` for its owning `OwnedBatch` and
-/// `Packed<N>` types. Because every implementor can only return a checked
-/// [`Part`], this trait is completely safe to implement.
-pub trait Prepared {
-    /// Borrow this batch as a checked [`Part`] view.
-    fn as_part(&self) -> Part<'_>;
-
-    /// The messages `messages` of this batch, as a [`Part`] view: for a
-    /// program that hashes a batch in parts (each part on a thread of its own).
+    /// The complete physical storage of this batch, including any trailing
+    /// zero padding past `message_len()`. Consecutive messages begin
+    /// `self.slot()` bytes apart; address alignment depends on the underlying
+    /// storage (64-byte-aligned for [`Batch::from_blocks`] /
+    /// [`Batch::from_blocks_with`], element-aligned for packed `&[[u8; N]]`
+    /// slices).
     ///
-    /// Requires a range within the batch.
-    ///
-    /// ```
-    /// # blake3_servil_core::initialize();
-    /// use blake3_servil_core::{Mode, throughput::{self, Batch, Block, Prepared}};
-    /// let mut storage = [Block::ZERO; 16];
-    /// let batch = Batch::from_blocks_with(&mut storage, 100, |i, msg| msg.fill(i as u8));
-    /// let (mut whole, mut parts) = ([[0u8; 32]; 8], [[0u8; 32]; 8]);
-    /// throughput::hash_many(Mode::Plain, &batch, &mut whole);
-    /// throughput::hash_many(Mode::Plain, &batch.part(0..3), &mut parts[..3]);
-    /// throughput::hash_many(Mode::Plain, &batch.part(3..8), &mut parts[3..]);
-    /// assert_eq!(whole, parts);
-    /// ```
-    #[inline]
-    fn part(&self, messages: core::ops::Range<usize>) -> Part<'_> {
-        self.as_part().part(messages)
-    }
-}
-
-/// Checked borrowed view of a batch's messages, in place: the sole
-/// kernel-facing batch representation in `blake3-servil-core`.
-///
-/// Enforces valid whole-block padded or tightly packed (`16`/`32`-byte) slot
-/// geometry at construction time so callers and kernel dispatchers share one
-/// validated view.
-///
-/// # Trait implementations
-///
-/// - `Clone` borrows the same range without copying its messages.
-/// - `Copy` preserves the read-only view and its stride.
-/// - `Prepared` returns `self`.
-#[derive(Clone, Copy)]
-pub struct Part<'a> {
-    bytes: &'a [u8],
-    message_len: usize,
-    slot: usize,
-}
-
-impl<'a> Part<'a> {
-    /// The underlying slot-aligned message bytes.
+    /// Note that a batch of zero-length messages (`message_len() == 0`) can
+    /// still be non-empty (`len() > 0`): each empty message occupies one
+    /// logical slot whose stored bytes are ignored by empty-message hashing.
     #[inline]
     pub fn bytes(&self) -> &'a [u8] {
         self.bytes
@@ -535,13 +458,13 @@ impl<'a> Part<'a> {
         self.slot
     }
 
-    /// Number of messages in this view.
+    /// Number of messages in this batch.
     #[inline]
     pub fn len(&self) -> usize {
         self.bytes.len() / self.slot
     }
 
-    /// True if this view contains zero messages.
+    /// Whether this batch holds zero messages.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.bytes.is_empty()
@@ -551,29 +474,34 @@ impl<'a> Part<'a> {
     ///
     /// Panics if `messages` is inverted or extends past `self.len()`.
     #[inline]
-    pub fn part(&self, messages: core::ops::Range<usize>) -> Part<'a> {
+    pub fn part(&self, messages: core::ops::Range<usize>) -> Batch<'a> {
         let slot = self.slot;
         assert!(messages.start <= messages.end && messages.end <= self.bytes.len() / slot, "the part {messages:?} lies within the batch");
-        Part { bytes: &self.bytes[messages.start * slot..messages.end * slot], message_len: self.message_len, slot }
+        Batch { bytes: &self.bytes[messages.start * slot..messages.end * slot], message_len: self.message_len, slot }
     }
 
-    /// Reconstruct a checked `Part` from raw bytes, message length, and slot
+    /// Reconstruct a checked `Batch` from raw bytes, message length, and slot
     /// width previously obtained from a validated batch (such as
-    /// `blake3-servil-multithreaded`'s worker tasks; BLAKE3 #458). Exposed cross-crate only
-    /// through `crate::__private::part_from_checked_slots`.
+    /// `blake3-servil-multithreaded`'s worker tasks; BLAKE3 #458). Exposed
+    /// cross-crate only through `crate::__private::batch_from_checked_slots`.
+    ///
+    /// Slot geometry (`slot > 0`, `slot == blocks_per(message_len) * BLOCK_LEN`
+    /// or tightly packed `slot == message_len ∈ {16, 32}`, and
+    /// `bytes.len() % slot == 0`) is unconditionally checked in every build and
+    /// panics on invalid geometry before constructing the `Batch`.
     ///
     /// # Safety
     ///
-    /// `bytes`, `message_len`, and `slot` must designate a slot-aligned
-    /// subrange (starting on a message boundary, whole `slot` bytes per
-    /// message) with either block-padded whole `BLOCK_LEN` slots whose
-    /// trailing bytes `slot_bytes[message_len..slot]` are zero when
-    /// `message_len > 0`, or tightly packed `16`/`32`-byte slots.
+    /// Whenever `bytes` is non-empty, `message_len > 0`, and `slot != message_len`
+    /// (block-padded slots), every trailing padding byte
+    /// `slot_bytes[message_len..slot]` in every slot of `bytes` must be zero.
+    /// (For empty `bytes`, `message_len == 0`, or tightly packed `16`/`32`-byte
+    /// slots, this padding obligation holds vacuously.)
     #[inline]
     pub(crate) unsafe fn from_checked_slots(bytes: &'a [u8], message_len: usize, slot: usize) -> Self {
         let valid_layout = (blocks_per(message_len).checked_mul(BLOCK_LEN) == Some(slot)) || (slot == message_len && matches!(message_len, 16 | 32));
-        assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked part must hold whole valid slots");
-        Part { bytes, message_len, slot }
+        assert!(slot > 0 && valid_layout && bytes.len() % slot == 0, "checked batch must hold whole valid slots");
+        Batch { bytes, message_len, slot }
     }
 
     /// Safe test-only constructor that checks both slot geometry and trailing
@@ -586,29 +514,56 @@ impl<'a> Part<'a> {
             message_len % BLOCK_LEN == 0 || slot == message_len || bytes.chunks_exact(slot).all(|s| s[message_len..].iter().all(|&b| b == 0)),
             "every slot's bytes past its message are zero"
         );
-        Part { bytes, message_len, slot }
+        Batch { bytes, message_len, slot }
     }
 }
 
-impl Prepared for Part<'_> {
-    #[inline]
-    fn as_part(&self) -> Part<'_> {
-        *self
-    }
-}
+/// A batch of messages ready to borrow as a checked [`Batch`] view for
+/// [`hash_many`](crate::throughput::hash_many) and
+/// [`TreeHasher::hash_many`](crate::throughput::TreeHasher::hash_many).
+///
+/// [`Batch`] borrows aligned [`Block`] storage or a checked subrange for
+/// messages of any single length; borrowed `&[[u8; N]]` slices (`N` = 16, 32,
+/// or 64) hold fixed-width messages end to end; and
+/// `blake3-servil-multithreaded` implements `Prepared` for its owning
+/// `OwnedBatch` and `Packed<N>` types. Because every implementor can only
+/// return a checked [`Batch`], this trait is completely safe to implement.
+pub trait Prepared {
+    /// Borrow this batch as a checked [`Batch`] view.
+    fn as_batch(&self) -> Batch<'_>;
 
-impl<'a> Batch<'a> {
-    /// Borrow this whole batch as a checked [`Part`] view preserving lifetime `'a`.
+    /// The messages `messages` of this batch, as a [`Batch`] view: for a
+    /// program that hashes a batch in parts (each part on a thread of its own).
+    ///
+    /// Requires a range within the batch.
+    ///
+    /// ```
+    /// # blake3_servil_core::initialize();
+    /// use blake3_servil_core::{Mode, throughput::{self, Batch, Block, Prepared}};
+    /// let mut storage = [Block::ZERO; 16];
+    /// let batch = Batch::from_blocks_with(&mut storage, 100, |i, msg| msg.fill(i as u8));
+    /// let (mut whole, mut parts) = ([[0u8; 32]; 8], [[0u8; 32]; 8]);
+    /// throughput::hash_many(Mode::Plain, &batch, &mut whole);
+    /// throughput::hash_many(Mode::Plain, &Prepared::part(&batch, 0..3), &mut parts[..3]);
+    /// throughput::hash_many(Mode::Plain, &Prepared::part(&batch, 3..8), &mut parts[3..]);
+    /// assert_eq!(whole, parts);
+    ///
+    /// // Also works directly on packed fixed-width slices via `Prepared`:
+    /// let packed: [[u8; 32]; 4] = core::array::from_fn(|i| [i as u8; 32]);
+    /// let mut sub = [[0u8; 32]; 2];
+    /// throughput::hash_many(Mode::Plain, &Prepared::part(packed.as_slice(), 1..3), &mut sub);
+    /// assert_eq!(sub[0], *blake3_servil_core::convenience::hash(&packed[1]).as_bytes());
+    /// ```
     #[inline]
-    pub fn as_part(&self) -> Part<'a> {
-        Part { bytes: Block::bytes(self.blocks), message_len: self.message_len, slot: blocks_per(self.message_len) * BLOCK_LEN }
+    fn part(&self, messages: core::ops::Range<usize>) -> Batch<'_> {
+        self.as_batch().part(messages)
     }
 }
 
 impl Prepared for Batch<'_> {
     #[inline]
-    fn as_part(&self) -> Part<'_> {
-        Batch::as_part(self)
+    fn as_batch(&self) -> Batch<'_> {
+        *self
     }
 }
 
@@ -617,8 +572,8 @@ macro_rules! impl_prepared_slice {
         $(
             impl Prepared for [[u8; $n]] {
                 #[inline]
-                fn as_part(&self) -> Part<'_> {
-                    Part { bytes: self.as_flattened(), message_len: $n, slot: $n }
+                fn as_batch(&self) -> Batch<'_> {
+                    Batch { bytes: self.as_flattened(), message_len: $n, slot: $n }
                 }
             }
         )+
@@ -649,15 +604,56 @@ mod test {
         crate::initialize();
         let blocks: std::vec::Vec<Block> = (0..4).map(|i| Block([i as u8; 64])).collect();
         let batch = Batch::from_blocks(&blocks, 128);
-        assert_eq!((batch.len(), batch.is_empty(), batch.blocks().as_ptr()), (2, false, blocks.as_ptr()), "borrowed, not copied");
+        assert_eq!((batch.len(), batch.is_empty()), (2, false));
+        assert_eq!(batch.bytes().as_ptr(), blocks.as_ptr().cast::<u8>(), "borrowed, not copied");
+        assert_eq!(batch.bytes().len(), core::mem::size_of_val(blocks.as_slice()));
         let empty = Batch::from_blocks(&[], 128);
         assert_eq!((empty.len(), empty.is_empty()), (0, true));
+        // Non-empty batch of zero-length messages: one logical slot per block,
+        // preserving physical bytes that empty-message hashing ignores.
+        let zeros = Batch::from_blocks(&blocks, 0);
+        assert_eq!((zeros.len(), zeros.is_empty(), zeros.message_len(), zeros.slot()), (4, false, 0, BLOCK_LEN));
+        let mut zout = [[0u8; 32]; 4];
+        hash_many(Mode::Plain, &zeros, &mut zout);
+        let empty_hash = *crate::convenience::hash(&[]).as_bytes();
+        assert!(zout.iter().all(|d| *d == empty_hash));
         let mut out = [[0u8; 32]; 2];
         hash_many(Mode::Plain, &batch, &mut out);
         assert_eq!(out[1], *crate::convenience::hash(Block::bytes(&blocks[2..])).as_bytes());
         assert!(std::panic::catch_unwind(|| Batch::from_blocks(&blocks, 100)).is_err(), "100-byte messages");
         assert!(std::panic::catch_unwind(|| Batch::from_blocks(&blocks[..1], 128)).is_err(), "one block of 128-byte messages");
         assert!(std::panic::catch_unwind(|| Batch::from_blocks(&blocks[..3], 128)).is_err(), "three blocks of 128-byte messages");
+    }
+
+    #[test]
+    fn prepared_part_trait_dispatch_matches_whole_for_blocks_and_packed() {
+        crate::initialize();
+        fn check_prepared<P: Prepared + ?Sized>(input: &P) {
+            let whole = input.as_batch();
+            let selected = Prepared::part(input, 1..3);
+            assert_eq!(selected.len(), 2);
+            assert_eq!(selected.slot(), whole.slot());
+            assert_eq!(selected.message_len(), whole.message_len());
+            assert_eq!(selected.bytes(), &whole.bytes()[whole.slot()..3 * whole.slot()]);
+            let empty = Prepared::part(input, 2..2);
+            assert_eq!((empty.len(), empty.is_empty(), empty.message_len(), empty.slot()), (0, true, whole.message_len(), whole.slot()));
+            let mut full_out = std::vec![[0u8; 32]; whole.len()];
+            let mut part_out = [[0u8; 32]; 2];
+            hash_many(Mode::Plain, input, &mut full_out);
+            hash_many(Mode::Plain, &selected, &mut part_out);
+            assert_eq!(part_out, full_out[1..3]);
+        }
+
+        let mut storage = [Block::ZERO; 10];
+        let batch = Batch::from_blocks_with(&mut storage, 100, |i, msg| msg.fill(0x10 + i as u8));
+        check_prepared(&batch);
+
+        let packed16: [[u8; 16]; 5] = core::array::from_fn(|i| [0x20 + i as u8; 16]);
+        let packed32: [[u8; 32]; 5] = core::array::from_fn(|i| [0x30 + i as u8; 32]);
+        let packed64: [[u8; 64]; 5] = core::array::from_fn(|i| [0x40 + i as u8; 64]);
+        check_prepared(packed16.as_slice());
+        check_prepared(packed32.as_slice());
+        check_prepared(packed64.as_slice());
     }
 
     #[test]
@@ -673,7 +669,7 @@ mod test {
             });
             assert_eq!((batch.message_len(), batch.len(), batch.is_empty()), (len, 5, false));
             let slot = per * BLOCK_LEN;
-            for (i, s) in Block::bytes(batch.blocks()).chunks_exact(slot).enumerate() {
+            for (i, s) in batch.bytes().chunks_exact(slot).enumerate() {
                 if len > 0 {
                     assert!(s[len..].iter().all(|&b| b == 0), "{len} B msg {i}: padding not zeroed");
                 }
@@ -705,7 +701,7 @@ mod test {
     fn borrowed_array_slices_hash_as_packed() {
         crate::initialize();
         let key = [0x42u8; 32];
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("slice packed")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("slice packed"))] {
             for count in [0, 1, 2, 7, 16, 17, 129, 260] {
                 let s16: Vec<[u8; 16]> = (0..count).map(|i| [(i as u8).wrapping_mul(3); 16]).collect();
                 let mut out16 = vec![[0u8; 32]; count];
@@ -730,13 +726,16 @@ mod test {
                 }
             }
         }
-        // Verify odd-byte-aligned `[u8; 64]` slices (alignment 1) work cleanly.
+        // Verify odd-byte-aligned `[u8; 64]` slices (alignment 1) work cleanly,
+        // using an explicitly 64-byte-aligned `Block` backing buffer so `+1` is
+        // deterministically odd regardless of allocator behavior.
         let count = 17;
-        let mut raw = vec![0u8; 1 + count * 64];
+        let mut backing = vec![Block::ZERO; count + 1];
+        let raw = Block::bytes_mut(&mut backing);
         for i in 0..count {
             raw[1 + i * 64..1 + (i + 1) * 64].fill((i as u8).wrapping_mul(29).wrapping_add(3));
         }
-        let (chunks, rem) = raw[1..].as_chunks::<64>();
+        let (chunks, rem) = raw[1..1 + count * 64].as_chunks::<64>();
         assert!(rem.is_empty());
         assert_eq!((chunks.as_ptr() as usize) & 1, 1);
         let mut out = vec![[0u8; 32]; count];
@@ -748,19 +747,22 @@ mod test {
     }
 
     #[test]
-    fn part_from_checked_slots_refuses_overflow_near_usize_max() {
+    fn batch_from_checked_slots_refuses_overflow_near_usize_max() {
         for message_len in [usize::MAX, usize::MAX - 62, usize::MAX - 63] {
             for slot in [0usize, 16, 32, 64] {
                 let Err(err) = std::panic::catch_unwind(|| {
-                    // Sound: testing the refusal panic on overflowing `message_len`; empty slice has no elements.
-                    unsafe { Part::from_checked_slots(&[], message_len, slot) }
+                    // Sound: `Batch::from_checked_slots` unconditionally rejects invalid
+                    // geometry via runtime `assert!`, and its sole `unsafe` precondition
+                    // (trailing zero padding on nonempty block-padded slots) holds vacuously
+                    // for `&[]`.
+                    unsafe { Batch::from_checked_slots(&[], message_len, slot) }
                 }) else {
-                    panic!("Part::from_checked_slots must refuse message_len={message_len}, slot={slot}");
+                    panic!("Batch::from_checked_slots must refuse message_len={message_len}, slot={slot}");
                 };
                 let msg =
                     err.downcast_ref::<&str>().copied().or_else(|| err.downcast_ref::<std::string::String>().map(std::string::String::as_str)).unwrap_or("");
                 assert!(
-                    msg.contains("checked part must hold whole valid slots"),
+                    msg.contains("checked batch must hold whole valid slots"),
                     "expected layout assertion for message_len={message_len}, slot={slot}, got: {msg:?}"
                 );
             }
@@ -784,7 +786,8 @@ mod test {
         assert_eq!(crate::throughput::hash_blocks(Mode::Plain, wb), crate::convenience::hash(&[0x5au8; 192]));
 
         // from_mut zeros dirty trailing bytes in place across every remainder 0..=63
-        for len in [0usize, 1, 31, 32, 33, 63, 64, 65, 100, 127, 128, 1023, 1024, 1025] {
+        // plus multi-block and chunk-boundary lengths
+        for len in (0usize..=65).chain([100, 127, 128, 1023, 1024, 1025]) {
             let mut storage = std::vec![Block([0xffu8; 64]); len.div_ceil(64) + 1];
             for (i, b) in Block::bytes_mut(&mut storage)[..len].iter_mut().enumerate() {
                 *b = (i.wrapping_mul(31) ^ 0xa5) as u8;
@@ -814,11 +817,11 @@ mod test {
         assert!(Blocks::from_bytes_zero_padded(&Block::bytes(&two)[1..], 64).is_none(), "misaligned bytes rejected");
         assert!(Blocks::from_bytes_zero_padded(&Block::bytes(&two)[..64], 65).is_none(), "short bytes rejected");
 
-        // Batch::message_blocks preserves zero-padded tails cleanly
+        // Blocks::from_trusted_slot preserves zero-padded tails cleanly
         let mut batch_storage = [Block([0xee; 64]); 6];
-        let batch = Batch::from_blocks_with(&mut batch_storage, 100, |i, m| m.fill((i + 1) as u8));
+        let _batch = Batch::from_blocks_with(&mut batch_storage, 100, |i, m| m.fill((i + 1) as u8));
         for i in 0..3 {
-            let mb = batch.message_blocks(i);
+            let mb = Blocks::from_trusted_slot(&batch_storage[i * 2..][..2], 100);
             assert_eq!(mb.len(), 100);
             assert_eq!(crate::throughput::hash_blocks(Mode::Plain, mb), crate::convenience::hash(&[(i + 1) as u8; 100]));
         }

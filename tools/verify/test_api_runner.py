@@ -938,25 +938,21 @@ class ApiRunnerTests(unittest.TestCase):
         # wrapping ops, unrelated massert drift, and hidden changes in attributed/multiline defs.
         dev_funs = "\n".join([
             "@[global_simps, irreducible] def BLOCK_LEN : Std.Usize := 64#usize",
-            "def\n  block.Batch.message_blocks.closure_1.call\n  (a : Std.Usize) : Result Bool := do\n  ok (a <= 1#usize)",
+            "def\n  block.Batch.closure_1.call\n  (a : Std.Usize) : Result Bool := do\n  ok (a <= 1#usize)",
             "def block.Blocks.from_mut : Result Unit := do\n  let a ← b - 1#usize\n  ok ()",
             "def block.Blocks.from_zero_padded : Result Unit := do\n  let a ← b - 1#usize\n  ok ()",
-            "def block.Blocks.from_trusted_slot : Result Unit := do\n  massert c\n  massert b1\n  ok ()",
-            "def block.Batch.message_blocks : Result Unit := do\n  let a ← b * c\n  ok ()",
             "def hasher.subtree_len : Result Unit := do\n  let a ← b - 1#u32\n  ok ()",
             "def Hash.as_bytes : Result Unit := do\n  massert ok0\n  ok ()",
         ]) + "\n"
         rel_funs = (
             dev_funs
             .replace("let a ← b - 1#usize", "let a ← lift (Std.Usize.wrapping_sub b 1#usize)")
-            .replace("  massert b1\n", "")
-            .replace("let a ← b * c", "let a ← lift (Std.Usize.wrapping_mul b c)")
             .replace("let a ← b - 1#u32", "let a ← lift (Std.U32.wrapping_sub b 1#u32)")
         )
         delta = hex_check.check_profile_delta_texts("T", "T", dev_funs, rel_funs)
-        self.assertEqual(delta["total_defs"], 8)
-        self.assertEqual(delta["dev_massert"], 3)
-        self.assertEqual(delta["release_massert"], 2)
+        self.assertEqual(delta["total_defs"], 6)
+        self.assertEqual(delta["dev_massert"], 1)
+        self.assertEqual(delta["release_massert"], 1)
         for bad_rel in (
             dev_funs.replace("  massert ok0\n", "  -- wrapping_add\n"),
             rel_funs.replace("  massert ok0\n", ""),
@@ -1362,7 +1358,7 @@ class ApiRunnerTests(unittest.TestCase):
             "@[reducible]\n"
             "impl_def block.Batch.Insts.Blake3_servil_coreBlockPrepared : block.Prepared\n"
             "  block.Batch := {\n"
-            "  as_part := block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_part\n"
+            "  as_batch := block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch\n"
             "}\n"
             "def throughput.parent_place (p : U64) : Result U64 := do\n"
             "  let i6 ← i5 >>> 1#i32\n"
@@ -1463,7 +1459,7 @@ class ApiRunnerTests(unittest.TestCase):
         dev_funs = hdr + shared_asserts + "".join(dev_defs) + "end core_api\n"
         rel_funs = hdr + shared_asserts + "".join(rel_defs) + "end core_api\n"
         res = cc.check_profile_delta_texts(types_src, types_src, dev_funs, rel_funs)
-        self.assertEqual(res["release_wrapping_ops"], 35)
+        self.assertEqual(res["release_wrapping_ops"], 34)
         self.assertEqual(res["dev_massert"], 11)
         self.assertEqual(res["release_massert"], 4)
         # Suffix appended to delta line must be rejected (complete-line match required).
@@ -1497,7 +1493,7 @@ class ApiRunnerTests(unittest.TestCase):
             1,
         )
         res_look = cc.check_profile_delta_texts(types_src, types_src, lookalike_dev, lookalike_rel)
-        self.assertEqual(res_look["release_wrapping_ops"], 35)
+        self.assertEqual(res_look["release_wrapping_ops"], 34)
 
     def test_core_complete_controls_json_and_witness_hardening(self):
         import json as _json
@@ -1510,9 +1506,9 @@ class ApiRunnerTests(unittest.TestCase):
         xof_lines = xof_path.read_text(encoding="utf-8").splitlines()
         blk_lines = blk_path.read_text(encoding="utf-8").splitlines()
         hasher_line = next(i for i, l in enumerate(xof_lines, 1) if l.startswith("theorem hasher_new_exact"))
-        s16_line = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice16_as_part_exact"))
-        s32_line = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice32_as_part_exact"))
-        s64_line = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice64_as_part_exact"))
+        s16_line = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice16_as_batch_exact"))
+        s32_line = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice32_as_batch_exact"))
+        s64_line = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice64_as_batch_exact"))
         good_xof = _json.dumps({
             "severity": "error", "fileName": xof_file,
             "pos": {"line": hasher_line, "column": 2},
@@ -1556,11 +1552,11 @@ class ApiRunnerTests(unittest.TestCase):
             })
             for w, lno in ((16, s16_line), (32, s32_line), (64, s64_line))
         ]
-        ctrl.verify_rejection("prepared_slice_as_part_wrong_slot", "BlockAndBatch", 1, "\n".join(slice_recs) + "\n")
+        ctrl.verify_rejection("prepared_slice_as_batch_wrong_slot", "BlockAndBatch", 1, "\n".join(slice_recs) + "\n")
         for drop_idx in range(3):
             partial = "\n".join(r for idx, r in enumerate(slice_recs) if idx != drop_idx) + "\n"
             with self.assertRaises(RuntimeError):
-                ctrl.verify_rejection("prepared_slice_as_part_wrong_slot", "BlockAndBatch", 1, partial)
+                ctrl.verify_rejection("prepared_slice_as_batch_wrong_slot", "BlockAndBatch", 1, partial)
         # Witness axiom checker strictly enforces CoreCompleteWitness.refutes + standard axioms.
         self.assertEqual(
             ctrl._check_witness_axioms(
@@ -1639,7 +1635,7 @@ class ApiRunnerTests(unittest.TestCase):
         blk_file = str(blk_path)
         blk_lines = blk_path.read_text(encoding="utf-8").splitlines()
         len_line = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem blocks_len_exact"))
-        other_line = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_part_as_part_exact"))
+        other_line = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_batch_as_batch_exact"))
         good_defeq = _json.dumps({
             "severity": "error", "fileName": blk_file,
             "pos": {"line": len_line, "column": 0},
@@ -2295,9 +2291,9 @@ class ApiRunnerTests(unittest.TestCase):
         # Permuted slice widths (32, 64, 16 on 16, 32, 64 theorems) must be rejected.
         blk_path = (ctrl.CORE_DIR / "BlockAndBatch.lean").resolve()
         blk_lines = blk_path.read_text(encoding="utf-8").splitlines()
-        s16 = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice16_as_part_exact"))
-        s32 = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice32_as_part_exact"))
-        s64 = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice64_as_part_exact"))
+        s16 = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice16_as_batch_exact"))
+        s32 = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice32_as_batch_exact"))
+        s64 = next(i for i, l in enumerate(blk_lines, 1) if l.startswith("theorem prepared_slice64_as_batch_exact"))
         permuted_slices = "\n".join(
             _json.dumps({
                 "severity": "error", "fileName": str(blk_path), "pos": {"line": lno, "column": 2},
@@ -2306,7 +2302,7 @@ class ApiRunnerTests(unittest.TestCase):
             for w, lno in ((32, s16), (64, s32), (16, s64))
         ) + "\n"
         with self.assertRaisesRegex(RuntimeError, r"paired 16/32/64"):
-            ctrl.verify_rejection("prepared_slice_as_part_wrong_slot", "BlockAndBatch", 1, permuted_slices)
+            ctrl.verify_rejection("prepared_slice_as_batch_wrong_slot", "BlockAndBatch", 1, permuted_slices)
         # Standalone signatures renderer includes the Lean kernel constant-audit `#eval`.
         self.assertIn("allowOpaque := true", cc.render_standalone_signatures(sig_text))
 

@@ -26,11 +26,10 @@ theorem keyed_short (k : Key) (x : Input) (small : x.val.length ≤ 1024) :
 
 /-- The two size bounds are independent. Prepare once for every material slice. -/
 theorem derive_short (ctx : Str) (fits : ctx.val.length ≤ 1024) :
-    ∃ ck, context_key ctx = ok ck ∧
+    ∃ ck, ContextKey.new ctx = ok ck ∧
       bytes ck.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32 ∧
       ∀ x : Input, x.val.length ≤ 1024 → ∃ v,
-        convenience.hash_with (.DeriveKey ctx) x = ok v ∧
-        convenience.hash_with (.DeriveKeyWith ck) x = ok v ∧
+        convenience.hash_with (.DeriveKey ck) x = ok v ∧
         v.val.map byte = (Blake3.derive_key (bytes ctx.val) (bytes x.val) 32).data.toList := by
   have first : Entry.Exact hash_serial ctx := by
     intro k f
@@ -39,8 +38,7 @@ theorem derive_short (ctx : Str) (fits : ctx.val.length ≤ 1024) :
   obtain ⟨ck,got,key⟩ := Entry.context_from ctx first
   refine ⟨ck,got,key,?_⟩
   intro x small
-  obtain ⟨v,call,value⟩ := Entry.with_from (.DeriveKeyWith ck) x (.prepared ck) (cold ready native x small)
-  refine ⟨v,?_,call,?_⟩
-  · rw [(Entry.first ready ctx false).2 x,got,bind_ok,call]
-  · rw [Blake3.derive_key,← key]; exact value
+  obtain ⟨v,call,value⟩ := Entry.with_from (.DeriveKey ck) x (.derive ck) (cold ready native x small)
+  refine ⟨v,call,?_⟩
+  rw [value,Entry.output,Entry.domainOf,key,Blake3.derive_key]
 end Serial

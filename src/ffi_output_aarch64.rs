@@ -367,7 +367,7 @@ mod tests {
                 let mode = match i % 3 {
                     0 => crate::Mode::Plain,
                     1 => crate::Mode::Keyed(&key),
-                    _ => crate::Mode::DeriveKey("BLAKE3-Servil bulk-root test"),
+                    _ => crate::Mode::DeriveKey(&crate::ContextKey::new("BLAKE3-Servil bulk-root test")),
                 };
                 let mut h = Hasher::new(mode);
                 if len <= BLOCK_LEN && i % 2 == 0 {

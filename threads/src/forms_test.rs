@@ -89,7 +89,7 @@ fn test_hash_many_multithreaded_inside_guard_pages() {
                 let mut out_page = digests(count, at_end);
                 let mt = out_page.digests();
                 // Sound: `input` is page-aligned (`filled`), `slot`-sized per message, and trailing padding bytes were zero-filled above.
-                let part = unsafe { blake3_servil_core::__private::part_from_checked_slots(input.as_bytes(), len, slot) };
+                let part = unsafe { blake3_servil_core::__private::batch_from_checked_slots(input.as_bytes(), len, slot) };
                 throughput::hash_many_multithreaded(Mode::Plain, &part, mt);
                 for (i, digest) in mt.iter().enumerate() {
                     assert_eq!(*digest, *crate::convenience::hash(&data[i * slot..][..len]).as_bytes(), "mt, {count} x {len} B, message {i}, at end {at_end}");
@@ -155,7 +155,8 @@ fn test_every_multithreaded_call_inside_guard_pages() {
         let mut context_page = Guarded::new(context_text.len(), at_end);
         context_page.bytes().copy_from_slice(context_text.as_bytes());
         let context = core::str::from_utf8(context_page.bytes()).unwrap();
-        for (name, mode) in [("hash", Mode::Plain), ("keyed", Mode::Keyed(key)), ("derive key", Mode::DeriveKey(context))] {
+        let ctx_key = crate::ContextKey::new(context);
+        for (name, mode) in [("hash", Mode::Plain), ("keyed", Mode::Keyed(key)), ("derive key", Mode::DeriveKey(&ctx_key))] {
             for len in lens {
                 let mut flush = filled(len, at_end);
                 let message = flush.bytes().to_vec();
@@ -183,7 +184,7 @@ fn test_every_multithreaded_call_inside_guard_pages() {
                     batch_wants.push(*blake3_servil_core::convenience::hash_with(mode, &m[..len]).as_bytes());
                 }
                 // Sound: `batch` is page-aligned (`filled`), `slot`-sized per message, and trailing padding bytes were zero-filled above.
-                let batch_part = unsafe { blake3_servil_core::__private::part_from_checked_slots(batch.as_bytes(), len, slot) };
+                let batch_part = unsafe { blake3_servil_core::__private::batch_from_checked_slots(batch.as_bytes(), len, slot) };
                 let mut guarded_batch_out = digests(count, at_end);
                 throughput::hash_many_multithreaded(mode, &batch_part, guarded_batch_out.digests());
                 assert_eq!(guarded_batch_out.digests(), batch_wants.as_slice(), "hash_many_multithreaded guarded batch, {what}");
@@ -319,7 +320,7 @@ fn test_hash_each_multithreaded() {
         })
         .collect();
     let key = [9u8; 32];
-    for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("each mt")] {
+    for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("each mt"))] {
         let (mut a, mut b) = (vec![[0u8; OUT_LEN]; items.len()], vec![[0u8; OUT_LEN]; items.len()]);
         throughput::hash_each_multithreaded(mode, &crate::test::items(&crate::test::messages(&items), &items), &mut a);
         throughput::hash_each(mode, &crate::test::items(&crate::test::messages(&items), &items), &mut b);
@@ -352,7 +353,7 @@ fn packed<const N: usize>(count: usize, seed: u8) -> Packed<N> {
 fn packed_messages_hash_multithreaded_as_each_message_alone() {
     crate::initialize_multithreaded(None);
     let key = [9u8; 32];
-    for (name, mode) in [("plain", Mode::Plain), ("keyed", Mode::Keyed(&key)), ("derive", Mode::DeriveKey("packed test"))] {
+    for (name, mode) in [("plain", Mode::Plain), ("keyed", Mode::Keyed(&key)), ("derive", Mode::DeriveKey(&crate::ContextKey::new("packed test")))] {
         for count in [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 100, 1000, 40_000] {
             let leaves = packed::<32>(count, 3);
             let mut out_mt = vec![[0u8; 32]; count];
@@ -411,8 +412,8 @@ fn test_hash_multithreaded_prefetch_window_boundaries() {
     crate::initialize_multithreaded(None);
     let key = [0x5Au8; 32];
     let ctx = "blake3-servil hash_multithreaded prefetch window test";
-    let ctx_key = throughput::context_key(ctx);
-    let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx), Mode::DeriveKeyWith(&ctx_key)];
+    let ctx_key = crate::ContextKey::new(ctx);
+    let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&ctx_key)];
     let max_len: usize = crate::lanes::MIN_SPLIT_LEN + 65;
     let data: Vec<u8> = (0usize..max_len).map(|i| (i.wrapping_mul(37) ^ (i >> 7)) as u8).collect();
     for len in [

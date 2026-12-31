@@ -43,7 +43,7 @@ START_FROM = (
     'crate::throughput::LastCv::len',
     'crate::throughput::TreeHasher::of_domain',
     'crate::throughput::TreeHasher::last_parent_cv',
-    'crate::throughput::context_key',
+    'crate::ContextKey::new',
     'crate::domain::Domain::from_mode',
     'crate::domain::Domain::key',
     'crate::domain::Domain::flags',
@@ -76,7 +76,6 @@ CLAIMS = (
     'ExtraVerify.domain_from_mode_plain',
     'ExtraVerify.domain_from_mode_keyed',
     'ExtraVerify.domain_from_mode_derive_key',
-    'ExtraVerify.domain_from_mode_derive_key_with',
     'ExtraVerify.tree_hasher_of_domain_exact',
     'ExtraVerify.level_of_exact',
     'ExtraVerify.level_of_refuses',
@@ -99,7 +98,7 @@ DEFINITIONS = (
     'extra_api.ContextKey.as_bytes',
     'extra_api.Hash.as_slice',
     'extra_api.output_common.Input.new',
-    'extra_api.throughput.context_key',
+    'extra_api.ContextKey.new',
     'extra_api.platform.words_from_le_bytes_32',
     'extra_api.domain.Domain.plain',
     'extra_api.domain.Domain.from_mode',
@@ -136,7 +135,7 @@ open Aeneas Aeneas.Std Result extra_api ExtraVerify
 #check (context_key_c2sp :
     ∀ [rt : ExtraRuntime], ExtraContract rt → ∀ (context : Str),
       ∃ ck : ContextKey,
-        throughput.context_key context = ok ck ∧
+        ContextKey.new context = ok ck ∧
         bytes ck.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes context.val) 32)
 #check (words_from_le_bytes_32_c2sp :
     ∀ [ExtraRuntime] (k : CvBytes),
@@ -149,17 +148,11 @@ open Aeneas Aeneas.Std Result extra_api ExtraVerify
         domain.Domain.from_mode (.Keyed k) = ok d ∧
         cvWords d.key = Blake3.wordsLE (bytes k.val) 0 8 ∧
         UInt32.ofBitVec (d.flags.bv.zeroExtend 32) = Blake3.KEYED_HASH)
-#check (domain_from_mode_derive_key_with :
+#check (domain_from_mode_derive_key :
     ∀ [ExtraRuntime] (ck : ContextKey),
       ∃ d : domain.Domain,
-        domain.Domain.from_mode (.DeriveKeyWith ck) = ok d ∧
+        domain.Domain.from_mode (.DeriveKey ck) = ok d ∧
         cvWords d.key = Blake3.wordsLE (bytes ck.val) 0 8 ∧
-        UInt32.ofBitVec (d.flags.bv.zeroExtend 32) = Blake3.DERIVE_KEY_MATERIAL)
-#check (domain_from_mode_derive_key :
-    ∀ [rt : ExtraRuntime], ExtraContract rt → ∀ (ctx : Str),
-      ∃ d : domain.Domain,
-        domain.Domain.from_mode (.DeriveKey ctx) = ok d ∧
-        cvWords d.key = Blake3.wordsLE (Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32) 0 8 ∧
         UInt32.ofBitVec (d.flags.bv.zeroExtend 32) = Blake3.DERIVE_KEY_MATERIAL)
 #check (level_of_exact :
     ∀ [ExtraRuntime] (len : U64) (k : Nat), k ≤ 53 → len.val = 1024 * 2 ^ k →

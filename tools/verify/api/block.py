@@ -2,7 +2,7 @@
 from hashlib import sha256
 import re
 
-ENTRY = ['throughput::context_key', 'convenience::hash', 'convenience::hash_with']
+ENTRY = ['ContextKey::new', 'convenience::hash', 'convenience::hash_with']
 ROOTS = ['throughput::TreeHasher::new', 'throughput::TreeHasher::on_this_core',
          'throughput::TreeHasher::compressor',
          'throughput::Compressor::new', 'throughput::Compressor::on_this_core',
@@ -42,21 +42,20 @@ MODELS = ENTRY_MODELS | OBSERVATIONS | STARTUP | {
           'core.slice.SliceArray.as_flattened', 'core.num.U64.trailing_zeros',
           CHUNKS+'.Insts.CoreIterTraitsIteratorIteratorMutASlice.next',
           'U8.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from'}
-CLAIMS = {'OneBlock.'+n: ['Ready','C1','OneBlock.Short'] for n in ('keyed','plain','prepared')}
+CLAIMS = {'OneBlock.'+n: ['Ready','C1','OneBlock.Short'] for n in ('keyed','plain','derive')}
 CLAIMS.update({
-    'OneBlock.derive': ['Ready','C1','OneBlock.Short','context_key'],
-    'OneBlock.xof': ['Ready','C1','OneBlock.Short','DomainOf'], 'OneBlock.complete': ['Ready','C1','OneBlock.Short','DomainOf'],
-    'OneBlock.xof_trunc16': ['Ready','C1','OneBlock.Short','DomainOf'], 'OneBlock.complete_trunc16': ['Ready','C1','OneBlock.Short','DomainOf'],
+    'OneBlock.xof': ['Ready','C1','OneBlock.Short'], 'OneBlock.complete': ['Ready','C1','OneBlock.Short'],
+    'OneBlock.xof_trunc16': ['Ready','C1','OneBlock.Short'], 'OneBlock.complete_trunc16': ['Ready','C1','OneBlock.Short'],
     'OneBlock.compress_at': ['C1','OneBlock.Short'], 'OneBlock.too_long': [],
     'OneBlock.compress_at_16': ['C1','OneBlock.Short'], 'OneBlock.trunc16_too_long': [],
     'OneBlock.selected': [], 'OneBlock.scalar': ['C1','OneBlock.Short'], 'OneBlock.rejected': [],
     'OneBlock.packed': [], 'OneBlock.Encode.invalid_width': [], 'OneBlock.instance_exists': [],
 })
 
-# Requiring the entry definitions keeps the raw context and serial worker
+# Requiring the entry definitions keeps `ContextKey::new` and the serial worker
 # in the export, even if a root is inadvertently dropped from the extraction.
 ENTRY_DEFS = ['Entry.domainOf', 'Entry.prepare', 'Entry.output', 'OneBlock.call', 'OneBlock.call_trunc16'] + [
-    'actual_api.' + n for n in ('throughput.context_key', 'throughput.TreeHasher.hash',
+    'actual_api.' + n for n in ('ContextKey.new', 'throughput.TreeHasher.hash',
         'convenience.hash_with', 'convenience.hash', 'Mode.key', 'Mode.key_and_flags',
         'domain.Domain.from_mode', 'hash_serial', 'hash_serial_cold', 'hash_serial_from',
         'hash_serial_on', 'tree.hash', 'platform.Sme2Turn.take', 'platform.Sme2Turn.impl.platform',
@@ -68,12 +67,12 @@ def entry_claims(arm):
     cold = regular + (['Serial.Prefetch'] if arm else [])
     # On x86 the hot and cold paths have identical external obligations.
     tree = ['HashAll.Inputs'] if arm else []
-    return {'HashRoute.start': [], 'OneBlock.load': ['DomainOf'], 'OneBlock.setup': ['Ready','DomainOf'],
-            'OneBlock.scratch': ['DomainOf'], 'Serial.realized': [], 'Serial.route': [],
+    return {'HashRoute.start': [], 'OneBlock.load': [], 'OneBlock.setup': ['Ready'],
+            'OneBlock.scratch': [], 'Serial.realized': [], 'Serial.route': [],
             'Serial.from_platform': regular + (['Serial.Prefetch if cold'] if arm else []),
-            'Entry.first': ['Ready'], 'Entry.regular': regular, 'Entry.cold': cold, 'Entry.context': regular,
-            'Entry.mode': regular, 'Entry.hash_with': cold, 'Entry.plain': cold,
-            'Entry.receiver': regular + tree, 'Entry.equivalent': cold + tree,
+            'Entry.regular': regular, 'Entry.cold': cold, 'Entry.context': regular,
+            'Entry.mode': [], 'Entry.hash_with': cold, 'Entry.plain': cold,
+            'Entry.receiver': tree, 'Entry.equivalent': cold + tree,
             'Entry.derive': cold + tree, 'Entry.window': regular + (['OneBlock.Short'] if arm else [])}
 
 

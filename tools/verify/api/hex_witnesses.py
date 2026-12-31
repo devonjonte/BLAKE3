@@ -539,38 +539,14 @@ theorem refutes :
              core.slice.index.Slice.index, core.slice.index.SliceIndexRangeToUsizeSlice.index,
              show (2#usize).val = 2 from rfl, h2s, hfp, bind_ok]
 """,
-    'batch_len_wrong_blocks_per_min': """
-theorem refutes :
-    let b : block.Batch := { blocks := mkSliceBlocks [zeroBlock] (by scalar_tac), message_len := 0#usize }
-    block.Batch.len b = ok 0#usize ∧ (0#usize : Usize) ≠ 1#usize := by
-  let b : block.Batch := { blocks := mkSliceBlocks [zeroBlock] (by scalar_tac), message_len := 0#usize }
-  obtain ⟨u, hu, huv⟩ := div_ceil_64_w 0#usize
-  have hu0 : u = 0#usize := UScalar.eq_of_val_eq (by have : (0#usize).val = 0 := rfl; omega)
-  have hmax : core.cmp.impls.OrdUsize.max 0#usize 2#usize = 2#usize := by
-    unfold core.cmp.impls.OrdUsize.max; decide
-  have hdiv : (Slice.len b.blocks) / 2#usize = ok 0#usize := by
-    obtain ⟨q, hq, hqv⟩ := UScalar.div_spec (x := Slice.len b.blocks) (y := 2#usize) (by decide)
-    have hbl : (Slice.len b.blocks).val = 1 := by simp [Slice.len, b, mkSliceBlocks]
-    have : q = 0#usize := UScalar.eq_of_val_eq (by have : (2#usize).val = 2 := rfl; simp [Slice.len, b, mkSliceBlocks] at hqv ⊢; omega)
-    rwa [this] at hq
-  refine ⟨?_, by decide⟩
-  change block.Batch.len b = ok 0#usize
-  unfold block.Batch.len block.blocks_per
-  simp only [b, hu, hu0, hmax, bind_ok]
-  exact hdiv
-""",
     'batch_len_add_one': """
 theorem refutes :
-    let b : block.Batch := { blocks := mkSliceBlocks [zeroBlock] (by scalar_tac), message_len := 64#usize }
+    let b : block.Batch := { bytes := Slice.from (List.replicate 64 0#u8) (by scalar_tac), message_len := 64#usize, slot := 64#usize }
     block.Batch.len b = ok 2#usize ∧ (2#usize : Usize) ≠ 1#usize := by
-  let b : block.Batch := { blocks := mkSliceBlocks [zeroBlock] (by scalar_tac), message_len := 64#usize }
-  obtain ⟨u, hu, huv⟩ := div_ceil_64_w 64#usize
-  have hu1 : u = 1#usize := UScalar.eq_of_val_eq (by have : (64#usize).val = 64 := rfl; have : (1#usize).val = 1 := rfl; omega)
-  have hmax : core.cmp.impls.OrdUsize.max 1#usize 1#usize = 1#usize := by
-    unfold core.cmp.impls.OrdUsize.max; decide
-  have hdiv : (Slice.len b.blocks) / 1#usize = ok 1#usize := by
-    obtain ⟨q, hq, hqv⟩ := UScalar.div_spec (x := Slice.len b.blocks) (y := 1#usize) (by decide)
-    have : q = 1#usize := UScalar.eq_of_val_eq (by have : (1#usize).val = 1 := rfl; simp [Slice.len, b, mkSliceBlocks] at hqv ⊢; omega)
+  let b : block.Batch := { bytes := Slice.from (List.replicate 64 0#u8) (by scalar_tac), message_len := 64#usize, slot := 64#usize }
+  have hdiv : (Slice.len b.bytes) / 64#usize = ok 1#usize := by
+    obtain ⟨q, hq, hqv⟩ := UScalar.div_spec (x := Slice.len b.bytes) (y := 64#usize) (by decide)
+    have : q = 1#usize := UScalar.eq_of_val_eq (by have : (64#usize).val = 64 := rfl; simp [Slice.len, b] at hqv ⊢; omega)
     rwa [this] at hq
   have hw2 : core.num.Usize.wrapping_add 1#usize 1#usize = 2#usize := by
     apply UScalar.eq_of_val_eq
@@ -579,148 +555,25 @@ theorem refutes :
     simpa using Nat.mod_eq_of_lt h2lt
   refine ⟨?_, by decide⟩
   change block.Batch.len b = ok 2#usize
-  have hm : b.message_len = 64#usize := rfl
-  unfold block.Batch.len block.blocks_per
-  simp only [hm, hu, hu1, hmax, hdiv, hw2, bind_ok]
+  unfold block.Batch.len
+  simp only [b, hdiv, hw2, bind_ok]
 """,
     'batch_is_empty_invert': """
 theorem refutes :
-    let b : block.Batch := { blocks := mkSliceBlocks [] (by scalar_tac), message_len := 0#usize }
+    let b : block.Batch := { bytes := Slice.from [] (by scalar_tac), message_len := 0#usize, slot := 64#usize }
     block.Batch.is_empty b = ok false := by
   unfold block.Batch.is_empty core.slice.Slice.is_empty
-  simp [mkSliceBlocks]
+  simp
 """,
     'batch_message_len_add_one': """
 theorem refutes :
-    let b : block.Batch := { blocks := mkSliceBlocks [] (by scalar_tac), message_len := 0#usize }
+    let b : block.Batch := { bytes := Slice.from [] (by scalar_tac), message_len := 0#usize, slot := 64#usize }
     block.Batch.impl.message_len b = ok 1#usize ∧ (1#usize : Usize) ≠ 0#usize := by
   refine ⟨?_, by decide⟩
   unfold block.Batch.impl.message_len
   congr 1; apply UScalar.eq_of_val_eq
   change (0 + 1) % 2 ^ System.Platform.numBits = 1
   simp
-""",
-    'batch_message_blocks_strict_oob_check': """
-theorem refutes :
-    let b : block.Batch := { blocks := mkSliceBlocks [zeroBlock] (by scalar_tac), message_len := 64#usize }
-    block.Batch.message_blocks b 0#usize = fail .panic := by
-  let b : block.Batch := { blocks := mkSliceBlocks [zeroBlock] (by scalar_tac), message_len := 64#usize }
-  obtain ⟨u, hu, huv⟩ := div_ceil_64_w 64#usize
-  have hu1 : u = 1#usize := UScalar.eq_of_val_eq (by have : (64#usize).val = 64 := rfl; have : (1#usize).val = 1 := rfl; omega)
-  have hbp : block.blocks_per 64#usize = ok 1#usize := by
-    unfold block.blocks_per; simp [hu, hu1, core.cmp.impls.OrdUsize.max]
-  have hca : Usize.checked_add 0#usize 1#usize = some 1#usize := by
-    obtain ⟨r, hr, hrv⟩ := Checked.succeeds (UScalar.add_spec (x := 0#usize) (y := 1#usize) (by scalar_tac))
-    have : r = 1#usize := UScalar.eq_of_val_eq (by simp at hrv ⊢; exact hrv)
-    subst this; simp [Usize.checked_add, core.num.checked_add_UScalar, hr, Option.ofResult]
-  have hcm : Usize.checked_mul 1#usize 1#usize = some 1#usize := by
-    obtain ⟨r, hr, hrv⟩ := Checked.succeeds (UScalar.mul_spec (x := 1#usize) (y := 1#usize) (by scalar_tac))
-    have : r = 1#usize := UScalar.eq_of_val_eq (by simp at hrv ⊢; exact hrv)
-    subst this; change UScalar.mul 1#usize 1#usize = ok 1#usize at hr
-    simp [Usize.checked_mul, core.num.checked_mul_UScalar, hr, Option.ofResult]
-  have hm : b.message_len = 64#usize := rfl
-  have hblen : block.Batch.len b = ok 1#usize := by
-    obtain ⟨q, hq, hqv⟩ := UScalar.div_spec (x := Slice.len b.blocks) (y := 1#usize) (by decide)
-    have : q = 1#usize := UScalar.eq_of_val_eq (by have : (1#usize).val = 1 := rfl; simp [Slice.len, b, mkSliceBlocks] at hqv ⊢; omega)
-    subst this; unfold block.Batch.len; simp [hm, hbp, hq]
-  have hlen1 : Slice.len b.blocks = 1#usize := by
-    apply UScalar.eq_of_val_eq; simp [Slice.len, b, mkSliceBlocks]
-  change block.Batch.message_blocks b 0#usize = fail .panic
-  unfold block.Batch.message_blocks
-  simp only [hm, hbp, Std.lift, hca, core.option.Option.and_then,
-             block.Batch.message_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize.call_once,
-             hcm, core.option.Option.is_some_and_some,
-             block.Batch.message_blocks.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeBool.call_once,
-             hlen1, show ¬ ((1#usize : Usize) < 1#usize) by decide, decide_false, Bool.false_eq_true, ↓reduceIte,
-             hblen, bind_ok, panic_fmt_display_w, panic_fmt_new_w]
-""",
-    'batch_message_blocks_return_empty_oob': """
-theorem refutes :
-    let b : block.Batch := { blocks := mkSliceBlocks [zeroBlock] (by scalar_tac), message_len := 64#usize }
-    block.Batch.message_blocks b 1#usize = ok { ptr := .mkDangling, len := 0#usize, _borrow := () } := by
-  let b : block.Batch := { blocks := mkSliceBlocks [zeroBlock] (by scalar_tac), message_len := 64#usize }
-  obtain ⟨u, hu, huv⟩ := div_ceil_64_w 64#usize
-  have hu1 : u = 1#usize := UScalar.eq_of_val_eq (by have : (64#usize).val = 64 := rfl; have : (1#usize).val = 1 := rfl; omega)
-  have hbp : block.blocks_per 64#usize = ok 1#usize := by
-    unfold block.blocks_per; simp [hu, hu1, core.cmp.impls.OrdUsize.max]
-  have hca : Usize.checked_add 1#usize 1#usize = some 2#usize := by
-    obtain ⟨r, hr, hrv⟩ := Checked.succeeds (UScalar.add_spec (x := 1#usize) (y := 1#usize) (by scalar_tac))
-    have : r = 2#usize := UScalar.eq_of_val_eq (by simp at hrv ⊢; exact hrv)
-    subst this; simp [Usize.checked_add, core.num.checked_add_UScalar, hr, Option.ofResult]
-  have hcm : Usize.checked_mul 2#usize 1#usize = some 2#usize := by
-    obtain ⟨r, hr, hrv⟩ := Checked.succeeds (UScalar.mul_spec (x := 2#usize) (y := 1#usize) (by scalar_tac))
-    have : r = 2#usize := UScalar.eq_of_val_eq (by simp at hrv ⊢; exact hrv)
-    subst this; change UScalar.mul 2#usize 1#usize = ok 2#usize at hr
-    simp [Usize.checked_mul, core.num.checked_mul_UScalar, hr, Option.ofResult]
-  have hm : b.message_len = 64#usize := rfl
-  have hblen : block.Batch.len b = ok 1#usize := by
-    obtain ⟨q, hq, hqv⟩ := UScalar.div_spec (x := Slice.len b.blocks) (y := 1#usize) (by decide)
-    have : q = 1#usize := UScalar.eq_of_val_eq (by have : (1#usize).val = 1 := rfl; simp [Slice.len, b, mkSliceBlocks] at hqv ⊢; omega)
-    subst this; unfold block.Batch.len; simp [hm, hbp, hq]
-  obtain ⟨u0, hu0, hu0v⟩ := div_ceil_64_w 0#usize
-  have hu0_eq : u0 = 0#usize := UScalar.eq_of_val_eq (by have : (0#usize).val = 0 := rfl; omega)
-  have hts0 : block.Blocks.from_trusted_slot b.blocks 0#usize = ok { ptr := .mkDangling, len := 0#usize, _borrow := () } := by
-    unfold block.Blocks.from_trusted_slot block.Blocks.from_parts
-    simp [hu0, hu0_eq, massert, Slice.len, b, mkSliceBlocks,
-          core.slice.index.Slice.index, core.slice.index.SliceIndexRangeToUsizeSlice.index,
-          core.ptr.non_null.NonNull.dangling, bind_ok]
-  have hlen1 : Slice.len b.blocks = 1#usize := by
-    apply UScalar.eq_of_val_eq; simp [Slice.len, b, mkSliceBlocks]
-  change block.Batch.message_blocks b 1#usize = ok { ptr := .mkDangling, len := 0#usize, _borrow := () }
-  unfold block.Batch.message_blocks
-  simp only [hm, hbp, Std.lift, hca, core.option.Option.and_then,
-             block.Batch.message_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize.call_once,
-             hcm, core.option.Option.is_some_and_some,
-             block.Batch.message_blocks.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeBool.call_once,
-             hlen1, show ¬ ((2#usize : Usize) ≤ 1#usize) by decide, decide_false, Bool.false_eq_true, ↓reduceIte,
-             hblen, hts0, bind_ok]
-""",
-    'batch_message_blocks_wrong_slot_offset': """
-theorem refutes :
-    let b : block.Batch := { blocks := mkSliceBlocks [zeroBlock, onesBlock] (by scalar_tac), message_len := 64#usize }
-    let s0 : Slice block.Block := mkSliceBlocks [zeroBlock] (by scalar_tac)
-    let s1 : Slice block.Block := mkSliceBlocks [onesBlock] (by scalar_tac)
-    block.Batch.message_blocks b 1#usize = ok { ptr := .mkPtr (Slice block.Block) s0, len := 64#usize, _borrow := () } ∧
-    s0 ≠ s1 := by
-  let b : block.Batch := { blocks := mkSliceBlocks [zeroBlock, onesBlock] (by scalar_tac), message_len := 64#usize }
-  let s0 : Slice block.Block := mkSliceBlocks [zeroBlock] (by scalar_tac)
-  let s1 : Slice block.Block := mkSliceBlocks [onesBlock] (by scalar_tac)
-  refine ⟨?_, ?_⟩
-  · obtain ⟨u, hu, huv⟩ := div_ceil_64_w 64#usize
-    have hu1 : u = 1#usize := UScalar.eq_of_val_eq (by have : (64#usize).val = 64 := rfl; have : (1#usize).val = 1 := rfl; omega)
-    have hbp : block.blocks_per 64#usize = ok 1#usize := by
-      unfold block.blocks_per; simp [hu, hu1, core.cmp.impls.OrdUsize.max]
-    have hca : Usize.checked_add 1#usize 1#usize = some 2#usize := by
-      obtain ⟨r, hr, hrv⟩ := Checked.succeeds (UScalar.add_spec (x := 1#usize) (y := 1#usize) (by scalar_tac))
-      have : r = 2#usize := UScalar.eq_of_val_eq (by simp at hrv ⊢; exact hrv)
-      subst this; simp [Usize.checked_add, core.num.checked_add_UScalar, hr, Option.ofResult]
-    have hcm : Usize.checked_mul 2#usize 1#usize = some 2#usize := by
-      obtain ⟨r, hr, hrv⟩ := Checked.succeeds (UScalar.mul_spec (x := 2#usize) (y := 1#usize) (by scalar_tac))
-      have : r = 2#usize := UScalar.eq_of_val_eq (by simp at hrv ⊢; exact hrv)
-      subst this; change UScalar.mul 2#usize 1#usize = ok 2#usize at hr
-      simp [Usize.checked_mul, core.num.checked_mul_UScalar, hr, Option.ofResult]
-    have hts : block.Blocks.from_trusted_slot s0 64#usize = ok { ptr := .mkPtr (Slice block.Block) s0, len := 64#usize, _borrow := () } := by
-      unfold block.Blocks.from_trusted_slot block.Blocks.from_parts
-      have hs0_eq : Slice.from (s0.val.slice 0 1) (by have := s0.property; simp [List.slice]) = s0 := by
-        apply Slice.ext; simp [List.slice, s0, mkSliceBlocks]
-      simp [hu, hu1, massert, Slice.len, s0, mkSliceBlocks,
-            core.slice.index.Slice.index, core.slice.index.SliceIndexRangeToUsizeSlice.index,
-            core.ptr.non_null.NonNull.Insts.CoreConvertFromShared0T.from,
-            core.ptr.non_null.NonNull.cast, bind_ok]
-    have hs0_def : Slice.from [zeroBlock] (by scalar_tac) = s0 := rfl
-    change block.Batch.message_blocks b 1#usize = ok { ptr := .mkPtr (Slice block.Block) s0, len := 64#usize, _borrow := () }
-    unfold block.Batch.message_blocks
-    simp [hbp, Std.lift, hca, core.option.Option.and_then,
-          block.Batch.message_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize.call_once,
-          hcm, block.Batch.message_blocks.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeBool.call_once,
-          core.slice.index.Slice.index, core.slice.index.SliceIndexRangeFromUsizeSlice.index,
-          core.slice.index.SliceIndexRangeToUsizeSlice.index,
-          hs0_def, hts, bind_ok, b, mkSliceBlocks]
-  · intro heq
-    have h0 := congrArg (fun sl : Slice block.Block => sl.val[0]?) heq
-    have hb : zeroBlock = onesBlock := by simpa [s0, s1, mkSliceBlocks] using h0
-    have h00 := congrArg (fun blk : block.Block => blk.val[0]?) hb
-    simp [zeroBlock, onesBlock] at h00
 """,
 })
 

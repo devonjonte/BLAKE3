@@ -26,12 +26,12 @@ fn every_tail_through_two_chunks_matches_official() {
     blake3_servil_core::initialize();
     let key = std::array::from_fn(|i| i as u8);
     let context = "tree hash native boundary";
-    let prepared = blake3_servil_core::throughput::context_key(context);
+    let prepared = blake3_servil_core::ContextKey::new(context);
     let threshold = 16 * CHUNK_LEN;
     let bytes = message(threshold + BLOCK_LEN);
     let mut g = golden::Golden::new("tree_shape_every_tail_two_chunks");
     for (label, mode) in
-        [("plain", Mode::Plain), ("keyed", Mode::Keyed(&key)), ("derive", Mode::DeriveKey(context)), ("prepared", Mode::DeriveKeyWith(&prepared))]
+        [("plain", Mode::Plain), ("keyed", Mode::Keyed(&key)), ("derive", Mode::DeriveKey(&prepared)), ("prepared", Mode::DeriveKey(&prepared))]
     {
         let tree = Tree::new(mode);
         let local = Tree::new(mode).on_this_core();
@@ -49,7 +49,7 @@ fn every_tail_through_two_chunks_matches_official() {
 
 #[test]
 fn reused_context_and_material_match_official() {
-    use blake3_servil_core::{convenience::hash_with, throughput::context_key};
+    use blake3_servil_core::{ContextKey, convenience::hash_with};
     blake3_servil_core::initialize();
     let sizes = [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 2047, 2048, 2049, 16383, 16384, 16385, 65535, 65536, 65537];
     let bytes = message(65537);
@@ -57,9 +57,9 @@ fn reused_context_and_material_match_official() {
     let mut g = golden::Golden::new("tree_shape_reused_context_and_material");
     for context in ascii.iter().map(String::as_str).chain(["é\0β", "e\u{301}\0β"]) {
         let len = context.len();
-        let key = context_key(context);
-        let raw = Mode::DeriveKey(context);
-        let cached = Mode::DeriveKeyWith(&key);
+        let key = ContextKey::new(context);
+        let raw = Mode::DeriveKey(&key);
+        let cached = Mode::DeriveKey(&key);
         let tree = Tree::new(raw);
         let pinned = Tree::new(raw).on_this_core();
         let prepared = Tree::new(cached);

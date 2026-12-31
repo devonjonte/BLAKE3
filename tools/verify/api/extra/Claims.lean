@@ -18,7 +18,6 @@ open ExtraVerify
 #print axioms ExtraVerify.domain_from_mode_plain
 #print axioms ExtraVerify.domain_from_mode_keyed
 #print axioms ExtraVerify.domain_from_mode_derive_key
-#print axioms ExtraVerify.domain_from_mode_derive_key_with
 #print axioms ExtraVerify.tree_hasher_of_domain_exact
 #print axioms ExtraVerify.level_of_exact
 #print axioms ExtraVerify.level_of_refuses

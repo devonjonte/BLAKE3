@@ -280,7 +280,7 @@ mod tests {
     #[test]
     fn core_wrapper_interop_roundtrip_and_tree_hasher() {
         crate::initialize();
-        let tree = crate::throughput::TreeHasher::new(Mode::DeriveKey("wrapper-interop"));
+        let tree = crate::throughput::TreeHasher::new(Mode::DeriveKey(&crate::ContextKey::new("wrapper-interop")));
         let mut h: Hasher = tree.hasher().into();
         h.write_all(b"hello ").unwrap();
         h.update_reader(Cursor::new(b"world"), None).unwrap();

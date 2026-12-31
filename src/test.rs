@@ -931,7 +931,7 @@ fn test_xof_partial_block_cache_seeks_and_clones() {
     for platform in every_platform() {
         let key = [0x42u8; 32];
         let mut golden = Golden::new("test_xof_partial_block_cache");
-        for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("partial XOF block cache")] {
+        for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&crate::ContextKey::new("partial XOF block cache"))] {
             let mut hasher = crate::Hasher::new(mode);
             hasher.set_platform_for_test(platform);
             assert_eq!(hasher.platform(), platform);
@@ -1073,11 +1073,12 @@ fn test_reset() {
     assert_eq!(keyed_hasher.finalize(), crate::convenience::hash_with(crate::Mode::Keyed(key), &[42; CHUNK_LEN + 3]),);
 
     let context = "BLAKE3 2020-02-12 10:20:58 reset test";
-    let mut kdf = crate::Hasher::new(crate::Mode::DeriveKey(context));
+    let kdf_ck = crate::ContextKey::new(context);
+    let mut kdf = crate::Hasher::new(crate::Mode::DeriveKey(&kdf_ck));
     kdf.update(&[42; 3 * CHUNK_LEN + 7]);
     kdf.reset();
     kdf.update(&[42; CHUNK_LEN + 3]);
-    let expected = *crate::convenience::hash_with(crate::Mode::DeriveKey(context), &[42; CHUNK_LEN + 3]).as_bytes();
+    let expected = *crate::convenience::hash_with(crate::Mode::DeriveKey(&kdf_ck), &[42; CHUNK_LEN + 3]).as_bytes();
     assert_eq!(kdf.finalize(), expected);
 
     // A reset after the stack holds values (past the stage, which keeps
@@ -1581,8 +1582,8 @@ pub(crate) mod guard_pages {
             let mut context_page = Guarded::new(context_text.len(), at_end);
             context_page.bytes().copy_from_slice(context_text.as_bytes());
             let context = core::str::from_utf8(context_page.bytes()).unwrap();
-            let context_key = crate::throughput::context_key(context);
-            for (name, mode) in [("hash", Mode::Plain), ("keyed", Mode::Keyed(key)), ("derive key", Mode::DeriveKey(context))] {
+            let context_key = crate::ContextKey::new(context);
+            for (name, mode) in [("hash", Mode::Plain), ("keyed", Mode::Keyed(key)), ("derive key", Mode::DeriveKey(&context_key))] {
                 for len in lens {
                     let mut flush = filled(len, at_end);
                     let message = flush.bytes().to_vec();
@@ -1594,10 +1595,6 @@ pub(crate) mod guard_pages {
                     crate::convenience::hash_xof(mode, flush.bytes()).fill(xof.bytes());
                     golden.add(&want);
                     golden.add(xof.bytes());
-                    if let Mode::DeriveKey(_) = mode {
-                        let material = Mode::DeriveKeyWith(&context_key);
-                        assert_eq!(*crate::convenience::hash_with(material, flush.bytes()).as_bytes(), want, "hash_with, its context hashed once, {what}");
-                    }
                     // The message's whole blocks flush against the page, zero-padded past `len`.
                     let mut region = filled(len.div_ceil(64).max(1) * 64, at_end);
                     region.bytes()[..len].copy_from_slice(&message);

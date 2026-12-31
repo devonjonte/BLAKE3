@@ -20,11 +20,11 @@ AXIOMS = {'Classical.choice', 'Quot.sound', 'propext'}
 # Additional path policy for the two suites with the full serial caller.
 # All suites also require every name in the supplied policy.
 PROOF_PATHS = {
-    'Entry.derive': ('Entry.equivalent', 'Entry.first', 'Entry.context', 'Blake3.derive_key'),
+    'Entry.derive': ('Entry.equivalent', 'Entry.context', 'Blake3.derive_key'),
     'Entry.equivalent': ('Entry.receiver', 'Entry.hash_with', 'actual_api.Hash.as_bytes', 'Entry.output'),
     'Entry.context': ('Entry.regular', 'Serial.from_platform', 'Serial.route', 'Backend.serial', 'Walk.hash',
-                      'actual_api.throughput.context_key', 'Blake3.blake3', 'Blake3.DERIVE_KEY_CONTEXT'),
-    'Entry.hash_with': ('Entry.mode', 'OneBlock.load', 'OneBlock.scratch', 'Entry.cold', 'Entry.context',
+                      'actual_api.ContextKey.new', 'Blake3.blake3', 'Blake3.DERIVE_KEY_CONTEXT'),
+    'Entry.hash_with': ('Entry.mode', 'OneBlock.load', 'OneBlock.scratch', 'Entry.cold',
                         'actual_api.convenience.hash_with', 'Blake3.DERIVE_KEY_MATERIAL'),
     'Entry.receiver': ('Entry.prepare', 'Entry.mode', 'OneBlock.setup', 'HashAll.hash', 'Backend.serial',
                        'actual_api.throughput.TreeHasher.hash'),
@@ -47,11 +47,11 @@ STARTUP_PATHS = {
 }
 ARM_PATHS = STARTUP_PATHS | {
     'Launch.short': ('Launch.invoke', 'Launch.first', 'Launch.published',
-                     'Serial.plain_short', 'Serial.keyed_short', 'Serial.derive_short',
+                     'Serial.plain_short', 'Serial.keyed_short', 'Entry.with_from',
                      'actual_api.convenience.hash', 'actual_api.convenience.hash_with'),
     'Serial.plain_short': ('Serial.short', 'Blake3.hash'),
     'Serial.keyed_short': ('Serial.short', 'Blake3.keyed_hash'),
-    'Serial.derive_short': ('Serial.short', 'Entry.context_from', 'Entry.first', 'Blake3.derive_key'),
+    'Serial.derive_short': ('Serial.short', 'Entry.context_from', 'Entry.with_from', 'Blake3.derive_key'),
     'Serial.short': ('Serial.local_turn', 'ChunkKernel.ordinary', 'ChunkKernel.calls_iff'),
     'HashAll.one_plain': ('ChunkKernel.unrolled', 'ChunkKernel.one', 'ChunkKernel.calls_iff'),
     'ChunkKernel.calls_iff': ('ChunkProgram.unique', 'ChunkKernel.agreement'),
@@ -71,7 +71,7 @@ ARM_CODE_PATHS = STARTUP_CODE_PATHS | {
 KERNELS = 'actual_api.tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels.'
 WALK = ('actual_api.hash_serial_on', 'actual_api.tree.hash', 'actual_api.tree.hash_tree',
         'actual_api.tree.root_children', 'actual_api.tree.wide', KERNELS + 'chunk_root', KERNELS + 'parent_root')
-CONTEXT = ('actual_api.throughput.context_key', 'actual_api.domain.Domain.from_mode',
+CONTEXT = ('actual_api.domain.Domain.from_mode',
            'actual_api.platform.words_from_le_bytes_32')
 CODE_PATHS = {
     'Entry.prepare': CONTEXT + ('actual_api.throughput.TreeHasher.new',
@@ -79,8 +79,8 @@ CODE_PATHS = {
     'actual_api.convenience.hash_with': CONTEXT + WALK + (
         'actual_api.Mode.key', 'actual_api.Mode.key_and_flags', 'actual_api.hash_serial_cold',
         'actual_api.core.mem.maybe_uninit.MaybeUninit.write'),
-    'actual_api.throughput.context_key': WALK + ('actual_api.core.str.Str.as_bytes', 'actual_api.hash_serial',
-                                                'actual_api.hash_serial_from', 'actual_api.DERIVE_KEY_CONTEXT'),
+    'actual_api.ContextKey.new': WALK + ('actual_api.core.str.Str.as_bytes', 'actual_api.hash_serial',
+                                         'actual_api.hash_serial_from', 'actual_api.DERIVE_KEY_CONTEXT'),
     'actual_api.throughput.TreeHasher.hash': WALK + ('actual_api.throughput.TreeHasher.turn',
                                                     'actual_api.platform.Sme2Turn.impl.platform'),
 }

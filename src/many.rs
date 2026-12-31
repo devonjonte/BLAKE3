@@ -54,8 +54,8 @@ pub fn assert_slots(input: &[u8], len: usize, slot: usize, count: usize) {
     // zero past each nonempty message (BLAKE3 #205; empty messages ignore
     // their slot bytes per `Batch::from_blocks`): checked in debug builds.
     // Debug-only: O(count * padding) scan over every batch slot's padding
-    // bytes; too expensive per batch call in release, where Batch/Part types
-    // guarantee zero padding for safe callers.
+    // bytes; too expensive per batch call in release, where `Batch` guarantees
+    // zero padding for safe callers.
     debug_assert!(
         len % BLOCK_LEN == 0 || slot == len || input.chunks_exact(slot).all(|s| s[len..].iter().all(|&b| b == 0)),
         "every slot's bytes past its message are zero"
@@ -162,14 +162,14 @@ fn hash_many_multi_checked(input: &[u8], len: usize, slot: usize, key: &CVWords,
     }
 }
 
-/// `outputs[i] = hash(part.bytes()[i * part.slot()..][..part.message_len()])`
-/// for every message in the checked [`Part`](crate::throughput::Part), in the
+/// `outputs[i] = hash(batch.bytes()[i * batch.slot()..][..batch.message_len()])`
+/// for every message in the checked [`Batch`](crate::throughput::Batch), in the
 /// mode of `key` and `flags` (IV and 0 for plain hashing), on `platform`:
 /// messages of up to a chunk go to the kernels TABLE at a time, 2 to 15 chunks
 /// side by side on SME2, others through the one-message path. Requires one
-/// output per message in `part` (`part.len() == outputs.len()`).
-pub fn hash_many_on(part: crate::throughput::Part<'_>, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
-    let (input, len, slot) = (part.bytes(), part.message_len(), part.slot());
+/// output per message in `batch` (`batch.len() == outputs.len()`).
+pub fn hash_many_on(batch: crate::throughput::Batch<'_>, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+    let (input, len, slot) = (batch.bytes(), batch.message_len(), batch.slot());
     // One-block messages first, on the path they took before slots (a
     // shared entry cost 64 B x 3 7% in the regression check).
     if len == BLOCK_LEN && outputs.len() >= 2 {
@@ -1288,9 +1288,9 @@ mod test {
         bytes
     }
 
-    /// Test helper: wrap raw slot bytes in a checked `Part` and dispatch to `hash_many_on`.
+    /// Test helper: wrap raw slot bytes in a checked `Batch` and dispatch to `hash_many_on`.
     fn hash_many_raw(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
-        hash_many_on(crate::throughput::Part::from_test_slots(input, len, slot), key, flags, outputs, platform);
+        hash_many_on(crate::throughput::Batch::from_test_slots(input, len, slot), key, flags, outputs, platform);
     }
 
     /// Message `i` of a batch of `len`-byte messages.
@@ -1791,13 +1791,13 @@ mod test {
         platforms.extend(Platform::avx512());
         let key = [0x5Au8; crate::KEY_LEN];
         let context = "Linux whole-block batch dispatch";
-        let context_key = crate::throughput::context_key(context);
+        let context_key = crate::ContextKey::new(context);
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(&key), crate::KEYED_HASH),
             (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL),
         ];
-        let api_modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(context)];
+        let api_modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&context_key)];
         let mut golden = crate::test::Golden::new("whole_blocks_x86_full_width");
         for len in [128, 256, 512, CHUNK_LEN, 2047, 2048, 2049, 4095, 4096, 4097] {
             for count in (0..=33).chain([63, 64, 127, 128, 129, 255]) {
@@ -1843,7 +1843,7 @@ mod test {
         crate::initialize();
         let key = b"whats the Elvish word for friend";
         let context = "BLAKE3 2019-12-27 16:29:52 test vectors context";
-        let context_key = crate::throughput::context_key(context);
+        let context_key = crate::ContextKey::new(context);
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
@@ -1903,7 +1903,7 @@ mod test {
         crate::initialize();
         let key = b"whats the Elvish word for friend";
         let context = "BLAKE3 2019-12-27 16:29:52 test vectors context";
-        let context_key = crate::throughput::context_key(context);
+        let context_key = crate::ContextKey::new(context);
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
@@ -1935,7 +1935,7 @@ mod test {
         crate::initialize();
         let key = b"whats the Elvish word for friend";
         let context = "BLAKE3 2019-12-27 16:29:52 test vectors context";
-        let context_key = crate::throughput::context_key(context);
+        let context_key = crate::ContextKey::new(context);
         let modes = [
             (*crate::IV, 0),
             (crate::platform::words_from_le_bytes_32(key), crate::KEYED_HASH),
@@ -2001,11 +2001,11 @@ mod test {
         platforms.push(Platform::neon().expect("NEON on AArch64"));
         let key = [0x5Au8; crate::KEY_LEN];
         let context = "blake3-servil many modes test";
-        let context_key = crate::throughput::context_key(context);
+        let context_key = crate::ContextKey::new(context);
         let modes: [(CVWords, u8, &dyn Fn(&[u8]) -> [u8; OUT_LEN]); 2] = [
             (crate::platform::words_from_le_bytes_32(&key), crate::KEYED_HASH, &|m| *crate::convenience::hash_with(crate::Mode::Keyed(&key), m).as_bytes()),
             (crate::platform::words_from_le_bytes_32(context_key.as_bytes()), crate::DERIVE_KEY_MATERIAL, &|m| {
-                *crate::convenience::hash_with(crate::Mode::DeriveKey(context), m).as_bytes()
+                *crate::convenience::hash_with(crate::Mode::DeriveKey(&context_key), m).as_bytes()
             }),
         ];
         for len in [0, 1, 63, BLOCK_LEN, 100, 256, 1000, CHUNK_LEN, CHUNK_LEN + 1, 2000, 2 * CHUNK_LEN, 4000, 15 * CHUNK_LEN, 16 * CHUNK_LEN + 5] {
@@ -2030,7 +2030,7 @@ mod test {
     fn test_small_batches_after_a_pause() {
         crate::initialize();
         let key = [7u8; 32];
-        for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("after a pause")] {
+        for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&crate::ContextKey::new("after a pause"))] {
             for len in [0, 1, 31, 63, 64] {
                 for count in 1..=17 {
                     let slot = slot_len(len);
@@ -2106,12 +2106,12 @@ mod test {
         let key_bytes = [0x5Au8; 32];
         let keyed = crate::platform::words_from_le_bytes_32(&key_bytes);
         let ctx = "single batch";
-        let derive_key = crate::throughput::context_key(ctx);
+        let derive_key = crate::ContextKey::new(ctx);
         let derive = crate::platform::words_from_le_bytes_32(derive_key.as_bytes());
         let modes = [
             (crate::Mode::Plain, crate::IV, 0u8),
             (crate::Mode::Keyed(&key_bytes), &keyed, crate::KEYED_HASH),
-            (crate::Mode::DeriveKey(ctx), &derive, crate::DERIVE_KEY_MATERIAL),
+            (crate::Mode::DeriveKey(&derive_key), &derive, crate::DERIVE_KEY_MATERIAL),
         ];
         // Empty output slices do no hashing.
         for (len, slot) in [(0usize, BLOCK_LEN), (32, 32), (64, BLOCK_LEN)] {

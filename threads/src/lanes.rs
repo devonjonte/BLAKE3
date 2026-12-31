@@ -102,7 +102,7 @@
 //!   energy at best).
 
 use crate::Sme2Turn;
-use crate::throughput::{Cv as ChainingValue, LastCv, Prepared, TreeHasher, level_of};
+use crate::throughput::{Cv as ChainingValue, LastCv, TreeHasher, level_of};
 use crate::{CHUNK_LEN, Hash};
 #[cfg(test)]
 use crate::{Hasher, KEY_LEN};
@@ -221,38 +221,31 @@ fn next_piece_len(remaining: usize, threads: usize) -> usize {
     1 << (usize::BITS - 1 - want.leading_zeros())
 }
 
-/// Which mode a public call was given: with a key and a context string,
+/// Which mode a public call was given: with its key pointer,
 /// a [`crate::Mode`] in parts ([`parts`], [`whole`]).
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
     Plain,
     Keyed,
     DeriveKey,
-    DeriveKeyWith,
 }
 
-/// `mode` in parts that travel in registers, for the pool's out-of-line
-/// calls. A `Mode` itself is three words and travels by address; given
-/// the caller's own, the compiler kept the caller's in memory, and the
-/// short path, inlined beside, read it back from there even where it is a
-/// constant (a store, a load and two compares on every short call).
+/// `mode` in parts that travel in registers, for the pool's out-of-line calls.
 #[inline(always)]
-pub(crate) fn parts<'a>(mode: crate::Mode<'a>) -> (Kind, Option<&'a [u8; crate::KEY_LEN]>, Option<&'a crate::ContextKey>, &'a str) {
+pub(crate) fn parts<'a>(mode: crate::Mode<'a>) -> (Kind, Option<&'a [u8; crate::KEY_LEN]>, Option<&'a crate::ContextKey>) {
     match mode {
-        crate::Mode::Plain => (Kind::Plain, None, None, ""),
-        crate::Mode::Keyed(key) => (Kind::Keyed, Some(key), None, ""),
-        crate::Mode::DeriveKey(context) => (Kind::DeriveKey, None, None, context),
-        crate::Mode::DeriveKeyWith(key) => (Kind::DeriveKeyWith, None, Some(key), ""),
+        crate::Mode::Plain => (Kind::Plain, None, None),
+        crate::Mode::Keyed(key) => (Kind::Keyed, Some(key), None),
+        crate::Mode::DeriveKey(key) => (Kind::DeriveKey, None, Some(key)),
     }
 }
 
 /// The mode [`parts`] took apart.
-fn whole<'a>(kind: Kind, key: Option<&'a [u8; crate::KEY_LEN]>, ctx_key: Option<&'a crate::ContextKey>, context: &'a str) -> crate::Mode<'a> {
+fn whole<'a>(kind: Kind, key: Option<&'a [u8; crate::KEY_LEN]>, ctx_key: Option<&'a crate::ContextKey>) -> crate::Mode<'a> {
     match kind {
         Kind::Plain => crate::Mode::Plain,
         Kind::Keyed => crate::Mode::Keyed(key.expect("a keyed mode's key")),
-        Kind::DeriveKey => crate::Mode::DeriveKey(context),
-        Kind::DeriveKeyWith => crate::Mode::DeriveKeyWith(ctx_key.expect("a context key")),
+        Kind::DeriveKey => crate::Mode::DeriveKey(ctx_key.expect("a context key")),
     }
 }
 
@@ -262,8 +255,8 @@ fn whole<'a>(kind: Kind, key: Option<&'a [u8; crate::KEY_LEN]>, ctx_key: Option<
 /// `TreeHasher::new` inlined there, hash_multithreaded of 256 B read 6.3%
 /// slower on a Ryzen 9700X).
 #[inline(never)]
-pub(crate) fn hash_in(kind: Kind, key: Option<&[u8; crate::KEY_LEN]>, ctx_key: Option<&crate::ContextKey>, context: &str, input: &[u8]) -> Hash {
-    hash_over_pool(&TreeHasher::new(whole(kind, key, ctx_key, context)), input)
+pub(crate) fn hash_in(kind: Kind, key: Option<&[u8; crate::KEY_LEN]>, ctx_key: Option<&crate::ContextKey>, input: &[u8]) -> Hash {
+    hash_over_pool(&TreeHasher::new(whole(kind, key, ctx_key)), input)
 }
 
 /// [`hash_many_over_pool`] in the mode of these [`parts`], out of line as
@@ -273,11 +266,10 @@ pub(crate) fn hash_many_in(
     kind: Kind,
     key: Option<&[u8; crate::KEY_LEN]>,
     ctx_key: Option<&crate::ContextKey>,
-    context: &str,
-    batch: crate::throughput::Part,
+    batch: crate::throughput::Batch,
     outputs: &mut [[u8; crate::OUT_LEN]],
 ) {
-    hash_many_over_pool(&TreeHasher::new(whole(kind, key, ctx_key, context)), batch, outputs)
+    hash_many_over_pool(&TreeHasher::new(whole(kind, key, ctx_key)), batch, outputs)
 }
 
 /// The hash of `input`, of MIN_SPLIT_LEN bytes or more, in `tree`'s mode,
@@ -438,7 +430,7 @@ pub(crate) fn subtree_halves(tree: &TreeHasher, level: u32, index: u64, input: &
 }
 
 enum RangeInput<'a> {
-    Messages(crate::throughput::Part<'a>),
+    Messages(crate::throughput::Batch<'a>),
     Each(&'a [crate::throughput::Blocks<'a>]),
 }
 
@@ -477,8 +469,7 @@ fn run_ranges(
 /// The hashes of `batch`'s messages, two or more in MIN_SPLIT_LEN bytes
 /// or more, in `tree`'s mode, over the machine's threads (a smaller batch
 /// is the caller's, on its own thread: the public call's short path).
-pub(crate) fn hash_many_over_pool(tree: &TreeHasher, batch: crate::throughput::Part, outputs: &mut [[u8; crate::OUT_LEN]]) {
-    let batch = batch.as_part();
+pub(crate) fn hash_many_over_pool(tree: &TreeHasher, batch: crate::throughput::Batch, outputs: &mut [[u8; crate::OUT_LEN]]) {
     let (input, slot) = (batch.bytes(), batch.slot());
     assert_eq!(Some(input.len()), slot.checked_mul(outputs.len()), "input holds one slot per output");
     let count = outputs.len();
@@ -633,9 +624,9 @@ enum Work<'a> {
         narrow: bool,
     },
     /// Ranges of a batch of messages of one length, each in its slot of
-    /// whole blocks in `input` (`offset` and `len` count messages); one
-    /// digest each.
-    Messages { batch: crate::throughput::Part<'a>, tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
+    /// whole blocks or tightly packed 16/32/64-byte records in `batch`
+    /// (`offset` and `len` count messages); one digest each.
+    Messages { batch: crate::throughput::Batch<'a>, tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
     /// Ranges of a collection's items (`offset` and `len` count items),
     /// each under MIN_SPLIT_LEN; one digest each.
     Each { items: &'a [crate::throughput::Blocks<'a>], tree: TreeHasher, pieces: &'a [Piece], outputs: *mut [u8; crate::OUT_LEN] },
@@ -5496,8 +5487,8 @@ impl Task {
                 let digests = unsafe { core::slice::from_raw_parts_mut(m.out as *mut [u8; crate::OUT_LEN], count) };
                 // Sound: the Pipeline keeps a validated `Prepared` batch's
                 // slots alive until the group publishes `completed_epoch`.
-                let part = unsafe { blake3_servil_core::__private::part_from_checked_slots(bytes, message_len, slot) };
-                tree.hash_many(&part, digests);
+                let batch = unsafe { blake3_servil_core::__private::batch_from_checked_slots(bytes, message_len, slot) };
+                tree.hash_many(&batch, digests);
             }
             return;
         }
@@ -5639,7 +5630,7 @@ mod test {
         // The core's own tests initialize on their first call; a test here says so.
         crate::initialize();
         let key = [93u8; KEY_LEN];
-        let context_key = crate::throughput::context_key("parallel merge test");
+        let context_key = crate::ContextKey::new("parallel merge test");
         let mut golden = crate::test::Golden::new("threads_lanes_simd_merge");
         for (threads, len) in [(3, MIN_SPLIT_LEN + 1025), (2, (64 << 20) + 1)] {
             let pieces = cut_subtrees(len, threads);
@@ -5649,7 +5640,7 @@ mod test {
             let placed: Vec<ChainingValue> =
                 whole.iter().zip(&cvs).map(|(p, bytes)| ChainingValue::at(level_of(p.len as u64), (p.offset / p.len) as u64, *bytes)).collect();
             let last = LastCv::at((end.offset / CHUNK_LEN) as u64, end.len as u64, cvs[whole.len()]);
-            for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKeyWith(&context_key)] {
+            for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&context_key)] {
                 let got = merge_root(&pieces, &mut placed.clone(), last, &TreeHasher::new(mode), len);
                 golden.add(got.as_bytes());
             }
@@ -5719,7 +5710,8 @@ mod test {
         let context = "equal queue members";
         let counts: &[usize] = &[2, 3, 4, 7, 8, 15, 16, 17, 63, MEMBERS];
         let offsets: &[usize] = &[0, 1, 7, 63];
-        let api_modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(context)];
+        let ck = crate::ContextKey::new(context);
+        let api_modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&ck)];
         let mut golden = crate::test::Golden::new("equal_members");
         for len in [64, 128, 192, 256, 512, 1024] {
             for &count in counts {
@@ -5785,7 +5777,7 @@ mod test {
     fn grouped_variable_members_dispatch_and_match_reference() {
         crate::initialize();
         let key = [0x42u8; 32];
-        let modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("grouped variable members")];
+        let modes = [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&crate::ContextKey::new("grouped variable members"))];
         let cases: &[(&str, &[usize], bool)] = &[
             ("32B x 16", &[32; 16], true),
             ("100B x 8", &[100; 8], true),
@@ -6734,15 +6726,15 @@ mod test {
                 hash_mt(&input[..len], crate::Mode::Keyed(&key)),
                 "keyed len = {len}"
             );
-            let context_key = crate::throughput::context_key("lanes test");
+            let context_key = crate::ContextKey::new("lanes test");
             assert_eq!(
                 *{
-                    let mut hasher = Hasher::new(crate::Mode::DeriveKeyWith(&context_key));
+                    let mut hasher = Hasher::new(crate::Mode::DeriveKey(&context_key));
                     hasher.update(&input[..len]);
                     hasher.finalize()
                 }
                 .as_bytes(),
-                *hash_mt(&input[..len], crate::Mode::DeriveKeyWith(&context_key)).as_bytes(),
+                *hash_mt(&input[..len], crate::Mode::DeriveKey(&context_key)).as_bytes(),
                 "derive len = {len}"
             );
         }

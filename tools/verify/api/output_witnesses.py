@@ -40,7 +40,6 @@ def baseHost : OutputHost := {
   compress_in_place := fun _ _ _ _ _ _ => ok zeroCV
   compress_one_at := fun out _ _ _ _ _ => ok (Array.repeat out 0#u8)
   hash_many_keyed_one_block := fun _ _ _ o _ => ok (0#usize, o)
-  context_key := fun _ => ok zeroBytes32
   hash_serial_blocks_on := fun _ _ _ _ => ok zeroBytes32
   hash_serial_on := fun _ _ _ _ => ok zeroBytes32
 }

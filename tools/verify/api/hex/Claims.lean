@@ -15,5 +15,3 @@ import SubtreeAndBlocks
 #print axioms HexVerify.batch_message_len_exact
 #print axioms HexVerify.batch_is_empty_exact
 #print axioms HexVerify.batch_len_exact
-#print axioms HexVerify.batch_message_blocks_refuses_oob
-#print axioms HexVerify.batch_message_blocks_exact

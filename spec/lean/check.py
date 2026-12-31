@@ -20,7 +20,7 @@ from pathlib import Path
 SPEC_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SPEC_DIR.parents[1]
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-MIN_CLAIMS = 25
+MIN_CLAIMS = 26
 
 
 def is_ci() -> bool:

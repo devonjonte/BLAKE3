@@ -4,7 +4,7 @@ import Blake3ServilCore
 # Theorems for `Blake3ServilCore`
 
 Machine-checked Lean 4.36.0 theorems establishing:
-1. Mode/context-key equivalence (`Mode.deriveKey ctx` ≡ `Mode.deriveKeyWith (contextKey ctx)`).
+1. Mode/context-key domain flags (`Domain.fromMode` on `.plain`, `.keyed`, `.deriveKey`).
 2. Observational transparency of `.onThisCore` across `Compressor`, `TreeHasher`, and `Hasher`.
 3. Output sizes and 16-byte truncation identity (`compressAtTrunc16 = (compressAt ...).extract 0 16`).
 4. **Single-block counter-tweak XOF equivalence (`compressAt_eq_xof_for_counter_lt_2_58`)**:
@@ -43,18 +43,27 @@ theorem byteArray_extract_extract (b : ByteArray) (n m : Nat) (h : m ≤ n) :
   simp only [Array.toList_extract, List.extract_eq_take_drop, List.drop_zero,
              Nat.sub_zero, List.take_take, Nat.min_eq_left h]
 
-/-! ## 1. Mode & Context-Key Equivalence -/
+/-! ## 1. Mode & Context-Key Domain Flags -/
 
-theorem deriveKey_eq_deriveKeyWith_contextKey (ctx : ByteArray) :
-    Domain.fromMode (.deriveKey ctx) = Domain.fromMode (.deriveKeyWith (contextKey ctx)) := rfl
+theorem domain_fromMode_plain :
+    Domain.fromMode .plain = { key := Blake3.IV, flags := 0 } := rfl
 
-theorem hash_deriveKey_eq_deriveKeyWith (ctx msg : ByteArray) :
-    (TreeHasher.new (.deriveKey ctx)).hash msg =
-    (TreeHasher.new (.deriveKeyWith (contextKey ctx))).hash msg := rfl
+theorem domain_fromMode_keyed (k : ByteArray) :
+    Domain.fromMode (.keyed k) = { key := Blake3.wordsLE k 0 8, flags := Blake3.KEYED_HASH } := rfl
 
-theorem compressAt_deriveKey_eq_deriveKeyWith (ctx inp : ByteArray) (ctr : UInt64) :
-    (Compressor.new (.deriveKey ctx)).compressAt inp ctr =
-    (Compressor.new (.deriveKeyWith (contextKey ctx))).compressAt inp ctr := rfl
+theorem domain_fromMode_deriveKey (ck : ByteArray) :
+    Domain.fromMode (.deriveKey ck) = { key := Blake3.wordsLE ck 0 8, flags := Blake3.DERIVE_KEY_MATERIAL } := rfl
+
+/-- End-to-end key-derivation composition: `ContextKey::new(context)` followed by
+    `TreeHasher::new(Mode::DeriveKey(&ck)).hash(material)` equals C2SP BLAKE3
+    key derivation (`BLAKE3(wordsLE(BLAKE3(IV, DERIVE_KEY_CONTEXT, context, 32)), DERIVE_KEY_MATERIAL, material, 32)`). -/
+theorem treeHasher_deriveKey_eq_c2sp (context material : ByteArray) :
+    (TreeHasher.new (.deriveKey (contextKey context))).hash material =
+      Blake3.blake3
+        (Blake3.wordsLE (Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT context OUT_LEN) 0 8)
+        Blake3.DERIVE_KEY_MATERIAL
+        material
+        OUT_LEN := rfl
 
 /-! ## 2. Observational Transparency of `onThisCore` -/
 

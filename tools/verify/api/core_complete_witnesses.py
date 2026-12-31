@@ -609,10 +609,10 @@ theorem refutes :
 """,
     'part_bytes_empty': """
 theorem refutes :
-    let p : block.Part := { bytes := mkSlice [7#u8] (by decide), message_len := 1#usize, slot := 64#usize }
-    block.Part.impl.bytes p ≠ ok p.bytes := by
+    let p : block.Batch := { bytes := mkSlice [7#u8] (by decide), message_len := 1#usize, slot := 64#usize }
+    block.Batch.impl.bytes p ≠ ok p.bytes := by
   dsimp only
-  unfold block.Part.impl.bytes mkSlice
+  unfold block.Batch.impl.bytes mkSlice
   apply ok_ne_ok
   intro h
   have hl := congrArg (fun s : Slice U8 => s.val.length) h
@@ -620,10 +620,10 @@ theorem refutes :
 """,
     'part_message_len_slot': """
 theorem refutes :
-    let p : block.Part := { bytes := mkSlice [] (by decide), message_len := 1#usize, slot := 64#usize }
-    block.Part.impl.message_len p ≠ ok p.message_len := by
+    let p : block.Batch := { bytes := mkSlice [] (by decide), message_len := 1#usize, slot := 64#usize }
+    block.Batch.impl.message_len p ≠ ok p.message_len := by
   dsimp only
-  unfold block.Part.impl.message_len
+  unfold block.Batch.impl.message_len
   exact ok_ne_ok (by decide)
 """,
 }
@@ -631,18 +631,18 @@ theorem refutes :
 WITNESSES.update({
     'part_slot_msg_len': """
 theorem refutes :
-    let p : block.Part := { bytes := mkSlice [] (by decide), message_len := 1#usize, slot := 64#usize }
-    block.Part.impl.slot p ≠ ok p.slot := by
+    let p : block.Batch := { bytes := mkSlice [] (by decide), message_len := 1#usize, slot := 64#usize }
+    block.Batch.impl.slot p ≠ ok p.slot := by
   dsimp only
-  unfold block.Part.impl.slot
+  unfold block.Batch.impl.slot
   exact ok_ne_ok (by decide)
 """,
     'part_len_bytes': """
 theorem refutes :
-    let p : block.Part := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
-    block.Part.len p ≠ ok 1#usize := by
+    let p : block.Batch := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
+    block.Batch.len p ≠ ok 1#usize := by
   dsimp only
-  unfold block.Part.len mkSlice
+  unfold block.Batch.len mkSlice
   apply ok_ne_ok
   intro h
   have hv := congrArg UScalar.val h
@@ -650,16 +650,16 @@ theorem refutes :
 """,
     'part_is_empty_invert': """
 theorem refutes :
-    let p : block.Part := { bytes := mkSlice [] (by decide), message_len := 0#usize, slot := 64#usize }
-    block.Part.is_empty p = ok false := by
-  unfold block.Part.is_empty core.slice.Slice.is_empty mkSlice
+    let p : block.Batch := { bytes := mkSlice [] (by decide), message_len := 0#usize, slot := 64#usize }
+    block.Batch.is_empty p = ok false := by
+  unfold block.Batch.is_empty core.slice.Slice.is_empty mkSlice
   simp
 """,
     'prepared_part_empty_range': """
 theorem refutes :
-    let p : block.Part := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
-    ∃ p' : block.Part,
-      block.Prepared.part.default block.Part.Insts.Blake3_servil_coreBlockPrepared p { start := 0#usize, «end» := 1#usize } = ok p' ∧
+    let p : block.Batch := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
+    ∃ p' : block.Batch,
+      block.Prepared.part.default block.Batch.Insts.Blake3_servil_coreBlockPrepared p { start := 0#usize, «end» := 1#usize } = ok p' ∧
       p'.bytes.val.length ≠ 64 := by
   dsimp only
   have hlen64 : (Slice.from (List.replicate 64 0#u8) (le_usize_max (by decide))).len = 64#usize := by
@@ -669,8 +669,8 @@ theorem refutes :
   have h0le : (0#usize : Usize).val ≤ (Slice.from (List.replicate 64 0#u8) (le_usize_max (by decide))).length := by simp
   apply Exists.intro _
   constructor
-  · unfold block.Prepared.part.default block.Part.Insts.Blake3_servil_coreBlockPrepared
-      block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part block.Part.part
+  · unfold block.Prepared.part.default block.Batch.Insts.Blake3_servil_coreBlockPrepared
+      block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch block.Batch.part
       core.slice.index.Slice.index core.slice.index.SliceIndexRangeUsizeSlice
       core.slice.index.SliceIndexRangeUsizeSlice.index mkSlice
     simp only [hlen64, hdiv, hwm, h0le, Std.lift, Slice.from_val, List.slice,
@@ -679,41 +679,27 @@ theorem refutes :
     rfl
   · simp
 """,
-    'prepared_part_as_part_zero_slot': """
+    'prepared_batch_as_batch_zero_slot': """
 theorem refutes :
-    let p : block.Part := { bytes := mkSlice [] (by decide), message_len := 0#usize, slot := 64#usize }
-    block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part p ≠ ok p := by
+    let p : block.Batch := { bytes := mkSlice [] (by decide), message_len := 0#usize, slot := 64#usize }
+    block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch p ≠ ok p := by
   dsimp only
-  unfold block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part mkSlice
+  unfold block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch mkSlice
   apply ok_ne_ok
   intro h
-  have hs := congrArg block.Part.slot h
+  have hs := congrArg block.Batch.slot h
   exact absurd hs (by decide)
 """,
-    'prepared_batch_as_part_empty': """
+    'prepared_slice_as_batch_wrong_slot': """
 theorem refutes :
-    let b : block.Batch := { blocks := mkSlice [block.Block.ZERO] (by decide), message_len := 64#usize }
-    ∃ p : block.Part,
-      block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_part b = ok p ∧
-      p.bytes.val.length ≠ 64 := by
-  dsimp only
-  apply Exists.intro _
-  constructor
-  · unfold block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_part BLOCK_LEN mkSlice
-    simp only [Std.lift, bind_ok]
-    rfl
-  · simp [Std.Array.empty, Array.to_slice]
-""",
-    'prepared_slice_as_part_wrong_slot': """
-theorem refutes :
-    (∃ p16 : block.Part,
-      SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_part (mkSlice [Array.repeat 16#usize 0#u8] (by decide)) = ok p16 ∧
+    (∃ p16 : block.Batch,
+      SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_batch (mkSlice [Array.repeat 16#usize 0#u8] (by decide)) = ok p16 ∧
       p16.slot ≠ 16#usize) ∧
-    (∃ p32 : block.Part,
-      SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_part (mkSlice [Array.repeat 32#usize 0#u8] (by decide)) = ok p32 ∧
+    (∃ p32 : block.Batch,
+      SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_batch (mkSlice [Array.repeat 32#usize 0#u8] (by decide)) = ok p32 ∧
       p32.slot ≠ 32#usize) ∧
-    (∃ p64 : block.Part,
-      SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_part (mkSlice [Array.repeat 64#usize 0#u8] (by decide)) = ok p64 ∧
+    (∃ p64 : block.Batch,
+      SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_batch (mkSlice [Array.repeat 64#usize 0#u8] (by decide)) = ok p64 ∧
       p64.slot ≠ 64#usize) := by
   have hfl16 : (List.map (fun a : Array U8 16#usize => a.val) [Array.repeat 16#usize 0#u8]).flatten.length ≤ Usize.max :=
     le_usize_max (by simp)
@@ -723,37 +709,20 @@ theorem refutes :
     le_usize_max (by simp)
   refine ⟨?_, ?_, ?_⟩
   · apply Exists.intro _; constructor
-    · unfold SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_part core.slice.SliceArray.as_flattened mkSlice
+    · unfold SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_batch core.slice.SliceArray.as_flattened mkSlice
       have ha := usize_add_eq 16#usize 1#usize 17#usize (by decide) rfl
       simp only [Slice.from_val, hfl16, ha, bind_ok, ↓reduceDIte]; rfl
     · change (17#usize : Usize) ≠ 16#usize; decide
   · apply Exists.intro _; constructor
-    · unfold SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_part core.slice.SliceArray.as_flattened mkSlice
+    · unfold SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_batch core.slice.SliceArray.as_flattened mkSlice
       have ha := usize_add_eq 32#usize 1#usize 33#usize (by decide) rfl
       simp only [Slice.from_val, hfl32, ha, bind_ok, ↓reduceDIte]; rfl
     · change (33#usize : Usize) ≠ 32#usize; decide
   · apply Exists.intro _; constructor
-    · unfold SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_part core.slice.SliceArray.as_flattened mkSlice
+    · unfold SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_batch core.slice.SliceArray.as_flattened mkSlice
       have ha := usize_add_eq 64#usize 1#usize 65#usize (by decide) rfl
       simp only [Slice.from_val, hfl64, ha, bind_ok, ↓reduceDIte]; rfl
     · change (65#usize : Usize) ≠ 64#usize; decide
-""",
-    'batch_as_part_zero_message_len': """
-theorem refutes :
-    let b : block.Batch := { blocks := mkSlice [block.Block.ZERO] (by decide), message_len := 1#usize }
-    ∃ p : block.Part, block.Batch.as_part b = ok p ∧ p.message_len ≠ 1#usize := by
-  dsimp only
-  have hfl : (flattenBlocks [block.Block.ZERO]).length ≤ Usize.max := le_usize_max (by simp [flattenBlocks])
-  have hdc := usize_div_ceil_eq 1#usize 64#usize 1#usize (by decide) (by decide)
-  have hm := usize_mul_eq 1#usize 64#usize 64#usize (by decide) rfl
-  have hmax : core.cmp.impls.OrdUsize.max 1#usize 1#usize = 1#usize := by unfold core.cmp.impls.OrdUsize.max; decide
-  apply Exists.intro _
-  constructor
-  · unfold block.Batch.as_part block.Block.bytes block.Block.blocks_as_bytes_raw
-      block.blocks_per BLOCK_LEN mkSlice
-    simp only [Slice.from_val, hfl, hdc, hmax, hm, bind_ok, ↓reduceDIte]
-    rfl
-  · change (0#usize : Usize) ≠ 1#usize; decide
 """,
     'batch_from_blocks_with_nonzero_pad': """
 theorem refutes :
@@ -910,7 +879,12 @@ theorem refutes :
             core.slice.iter.ChunksExactMut.Insts.CoreIterTraitsIteratorIteratorMutASlice.next, hraw64, resBuf]
     rw [hb2, bind_ok]
   obtain ⟨resBuf, hloop_eq, hres_len, hres_at1⟩ := hloop
-  refine ⟨{ blocks := back resBuf, message_len := 1#usize }, back resBuf, ?_, by rw [hback_eq resBuf hres_len, hres_at1]; decide⟩
+  have hfl_res : (flattenBlocks (back resBuf).val).length ≤ Usize.max :=
+    le_usize_max (by rw [hback_eq resBuf hres_len, hres_len]; decide)
+  have hout : block.Block.bytes (back resBuf) = ok (Slice.from (flattenBlocks (back resBuf).val) hfl_res) := by
+    unfold block.Block.bytes block.Block.blocks_as_bytes_raw
+    simp only [hfl_res, ↓reduceDIte]
+  refine ⟨{ bytes := Slice.from (flattenBlocks (back resBuf).val) hfl_res, message_len := 1#usize, slot := 64#usize }, back resBuf, ?_, by rw [hback_eq resBuf hres_len, hres_at1]; decide⟩
   unfold block.Batch.from_blocks_with
   dsimp only
   rw [hslot]; simp only [bind_ok]
@@ -925,9 +899,9 @@ theorem refutes :
   rw [henum]; simp only [Bind.bind, bind_ok]
   change (do let (_wm, back1) ← block.Batch.from_blocks_with_loop fnm ⟨cem0, 0#usize⟩ _ 1#usize (); _) = _
   rw [hloop_eq]; simp only [Bind.bind, bind_ok]
-  change (do @core.mem.drop Unit dm (); core.mem.forget (); ok (({ blocks := back resBuf, message_len := 1#usize } : block.Batch), back resBuf)) = _
+  change (do @core.mem.drop Unit dm (); core.mem.forget (); let s ← block.Block.bytes (back resBuf); ok (({ bytes := s, message_len := 1#usize, slot := 64#usize } : block.Batch), back resBuf)) = _
   have hdrop_u : @core.mem.drop Unit dm () = ok () := rfl
-  rw [hdrop_u]; simp only [core.mem.forget, Bind.bind, bind_ok]
+  rw [hdrop_u]; simp only [core.mem.forget, hout, Bind.bind, bind_ok]
 """,
 })
 
@@ -1033,19 +1007,19 @@ theorem refutes :
     'tree_hasher_hash_many_zero_flags': """
 theorem refutes :
     letI : CoreHost := mkHost (hash_serial_on := fun _ _ flg _ => if flg = 1#u8 then ok one32 else ok zero32)
-    let p : block.Part := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
+    let p : block.Batch := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
     let out : Slice (Array U8 32#usize) := mkSlice [one32] (by decide)
-    ∃ out', throughput.TreeHasher.hash_many block.Part.Insts.Blake3_servil_coreBlockPrepared (dummyTreeHasher 1#u8) p out = ok out' ∧
+    ∃ out', throughput.TreeHasher.hash_many block.Batch.Insts.Blake3_servil_coreBlockPrepared (dummyTreeHasher 1#u8) p out = ok out' ∧
       out'.val[0]? ≠ some one32 := by
   letI : CoreHost := mkHost (hash_serial_on := fun _ _ flg _ => if flg = 1#u8 then ok one32 else ok zero32)
   dsimp only
-  let p : block.Part := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
+  let p : block.Batch := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
   let out : Slice (Array U8 32#usize) := mkSlice [one32] (by decide)
   apply Exists.intro (mkSlice [zero32] (by decide))
   refine ⟨?_, by simp [mkSlice]; decide⟩
-  unfold throughput.TreeHasher.hash_many block.Part.Insts.Blake3_servil_coreBlockPrepared
-    block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part
-    block.Part.impl.message_len block.Part.impl.slot
+  unfold throughput.TreeHasher.hash_many block.Batch.Insts.Blake3_servil_coreBlockPrepared
+    block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch
+    block.Batch.impl.message_len block.Batch.impl.slot
     domain.Domain.impl.key
     many.sme2_sized throughput.TreeHasher.turn_if platform.Sme2Turn.impl.platform
     many.hash_many_on many.assert_slots many.slot_len
@@ -1078,7 +1052,7 @@ theorem refutes :
   have h64_le : (64#usize : Usize).val ≤ (mkSlice (List.replicate 64 0#u8) (by decide)).length := by simp [mkSlice]
   rw [holen, hfm]
   simp only [hplen, hcmul, hnext64, hmax64, hpeq, h64_le, Std.lift, bind_ok,
-             block.Part.impl.bytes, block.Part.impl.message_len, block.Part.impl.slot,
+             block.Batch.impl.bytes, block.Batch.impl.message_len, block.Batch.impl.slot,
              show (1#usize : Usize) ≤ 1#usize by decide,
              show ¬ ((1#usize : Usize) ≥ 2#usize) by decide, ↓reduceIte]
   exact (congrArg (fun x => Bind.bind x _) hsme).trans <| (bind_ok false _).trans <|
@@ -1089,17 +1063,17 @@ theorem refutes :
     'tree_hasher_hash_many_skip_mismatch': """
 theorem refutes :
     letI : CoreHost := mkHost
-    let p : block.Part := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
+    let p : block.Batch := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
     let out : Slice (Array U8 32#usize) := mkSlice [] (by decide)
-    throughput.TreeHasher.hash_many block.Part.Insts.Blake3_servil_coreBlockPrepared (dummyTreeHasher 0#u8) p out ≠ fail .panic := by
+    throughput.TreeHasher.hash_many block.Batch.Insts.Blake3_servil_coreBlockPrepared (dummyTreeHasher 0#u8) p out ≠ fail .panic := by
   letI : CoreHost := mkHost
   dsimp only
-  have hok : throughput.TreeHasher.hash_many block.Part.Insts.Blake3_servil_coreBlockPrepared (dummyTreeHasher 0#u8)
+  have hok : throughput.TreeHasher.hash_many block.Batch.Insts.Blake3_servil_coreBlockPrepared (dummyTreeHasher 0#u8)
       { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
       (mkSlice [] (by decide)) = ok (mkSlice [] (by decide)) := by
-    unfold throughput.TreeHasher.hash_many block.Part.Insts.Blake3_servil_coreBlockPrepared
-      block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part
-      block.Part.impl.message_len block.Part.impl.slot
+    unfold throughput.TreeHasher.hash_many block.Batch.Insts.Blake3_servil_coreBlockPrepared
+      block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch
+      block.Batch.impl.message_len block.Batch.impl.slot
       domain.Domain.impl.key domain.Domain.impl.flags
       many.sme2_sized throughput.TreeHasher.turn_if platform.Sme2Turn.impl.platform
       many.hash_many_on many.assert_slots many.slot_len
@@ -1120,7 +1094,7 @@ theorem refutes :
     have hfm := first_mut_nil (mkSlice ([] : List (Array U8 32#usize)) (by decide)) (by simp [mkSlice])
     rw [holen, hfm]
     simp only [hsme, hturn, hsme_p, hnext64, hmax64, hrem0, bind_ok,
-               block.Part.impl.bytes, block.Part.impl.message_len, block.Part.impl.slot,
+               block.Batch.impl.bytes, block.Batch.impl.message_len, block.Batch.impl.slot,
                show (0#usize : Usize) ≤ 1#usize by decide,
                show ¬ ((0#usize : Usize) ≥ 2#usize) by decide, ↓reduceIte]
     rfl
@@ -1290,9 +1264,9 @@ theorem refutes :
     letI : CoreHost := mkHost
       (domain_from_mode := fun _ => ok (dummyDomain 1#u8))
       (hash_serial_on := fun _ _ flg _ => if flg = 1#u8 then ok one32 else ok zero32)
-    let p : block.Part := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
+    let p : block.Batch := { bytes := mkSlice (List.replicate 64 0#u8) (by decide), message_len := 64#usize, slot := 64#usize }
     let out : Slice (Array U8 32#usize) := mkSlice [one32] (by decide)
-    ∃ out', throughput.hash_many block.Part.Insts.Blake3_servil_coreBlockPrepared (.Keyed zero32) p out = ok out' ∧
+    ∃ out', throughput.hash_many block.Batch.Insts.Blake3_servil_coreBlockPrepared (.Keyed zero32) p out = ok out' ∧
       out'.val[0]? ≠ some one32 := by
   letI : CoreHost := mkHost
     (domain_from_mode := fun _ => ok (dummyDomain 1#u8))
@@ -1302,7 +1276,7 @@ theorem refutes :
   refine ⟨?_, by simp [mkSlice]; decide⟩
   unfold throughput.hash_many core.mem.maybe_uninit.MaybeUninit.uninit
     Mode.key Mode.key_and_flags domain.Domain.from_mode domain.Domain.impl.key domain.Domain.impl.flags
-    block.Part.Insts.Blake3_servil_coreBlockPrepared block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part
+    block.Batch.Insts.Blake3_servil_coreBlockPrepared block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch
     hash_many_serial hash_many_serial_from platform.Platform.detect
     many.sme2_sized platform.Sme2Turn.take platform.Sme2Turn.impl.platform
     many.hash_many_on many.assert_slots many.slot_len
@@ -1336,7 +1310,7 @@ theorem refutes :
   have h64_le : (64#usize : Usize).val ≤ (mkSlice (List.replicate 64 0#u8) (by decide)).length := by simp [mkSlice]
   rw [holen, hfm]
   simp only [hdom, hdet, hsme, htake, hsme_p, dummyDomain, hplen, hcmul, hnext64, hmax64, hrem0, hpeq, h64_le,
-             Std.lift, bind_ok, block.Part.impl.bytes, block.Part.impl.message_len, block.Part.impl.slot,
+             Std.lift, bind_ok, block.Batch.impl.bytes, block.Batch.impl.message_len, block.Batch.impl.slot,
              core.mem.maybe_uninit.MaybeUninit.write,
              show (1#usize : Usize) ≤ 1#usize by decide,
              show ¬ ((1#usize : Usize) ≥ 2#usize) by decide, ↓reduceIte]

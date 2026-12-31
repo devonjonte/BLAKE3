@@ -6,7 +6,7 @@ import Lean.Data.Json
 
 Runs via `lean --run spec/lean/Tests.lean test_vectors/test_vectors.json`:
 1. Reproduces official BLAKE3 test vectors across `Mode.plain`, `Mode.keyed`,
-   `Mode.deriveKey`, and `Mode.deriveKeyWith (contextKey ...)` via `TreeHasher.hash`,
+   and `Mode.deriveKey (contextKey ...)` via `TreeHasher.hash`,
    `TreeHasher.hashSlices`, `Hasher.updateList` + `finalize`, and `OutputReader.fill`.
 2. Verifies `Compressor.{compressAt, compressAtTrunc16, compressManyAt,
    compressMany32Sequential, compressCounterRange, compressChains16Trunc16,
@@ -41,8 +41,7 @@ def main (args : List String) : IO Unit := do
     let input : ByteArray := ⟨(Array.range n).map fun i => (i % 251).toUInt8⟩
     for (field, mode) in [("hash", Mode.plain),
                           ("keyed_hash", Mode.keyed key),
-                          ("derive_key", Mode.deriveKey ctx),
-                          ("derive_key", Mode.deriveKeyWith ck)] do
+                          ("derive_key", Mode.deriveKey ck)] do
       let wantFull ← IO.ofExcept (c.getObjValAs? String field)
       let want32 := wantFull.take 64
       let tree := TreeHasher.new mode
@@ -117,4 +116,4 @@ def main (args : List String) : IO Unit := do
   check (th.hashMany [b32, b32b] == [th.hash b32, th.hash b32b]) "TreeHasher.hashMany"
   check (hashManyKeyedOne [key, ck] b32 == [(TreeHasher.new (.keyed key)).hash b32, (TreeHasher.new (.keyed ck)).hash b32]) "hashManyKeyedOne"
 
-  IO.println s!"Blake3ServilCore Tests.lean: PASS ({checked} official vector lengths x 4 modes + Compressor/TreeHasher/Hasher/OutputReader checks)"
+  IO.println s!"Blake3ServilCore Tests.lean: PASS ({checked} official vector lengths x 3 modes + Compressor/TreeHasher/Hasher/OutputReader checks)"

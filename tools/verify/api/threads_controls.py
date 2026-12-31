@@ -25,8 +25,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'lanes_parts_keyed_drops_key',
         'threads/src/lanes.rs',
-        '        crate::Mode::Keyed(key) => (Kind::Keyed, Some(key), None, ""),',
-        '        crate::Mode::Keyed(_key) => (Kind::Keyed, None, None, ""),',
+        '        crate::Mode::Keyed(key) => (Kind::Keyed, Some(key), None),',
+        '        crate::Mode::Keyed(_key) => (Kind::Keyed, None, None),',
         'Lanes',
         'dev',
     ),

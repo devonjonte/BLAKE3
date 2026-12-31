@@ -183,7 +183,7 @@ theorem machine_checked_api [host : Runtime] [pending : Pending] [hot : RootCall
       x.val.length ≤ 1024 →
       Launch.invoke r before now checks seen (fun h => @convenience.hash h pending hot x) =
         Launch.expected now checks seen (Blake3.hash (bytes x.val) 32).data.toList ∧
-      ∀ m : Mode, (match m with | .DeriveKey c => c.val.length ≤ 1024 | _ => True) →
+      ∀ m : Mode,
         Launch.invoke r before now checks seen (fun h => @convenience.hash_with h pending hot m x) =
           Launch.expected now checks seen (Entry.output m x)) ∧
     -- 2. `TreeHasher::hash` (0..=1024 B)
@@ -216,11 +216,10 @@ theorem machine_checked_api_after_init [host : Runtime] [pending : Pending] [hot
       ∃ v, convenience.hash_with (.Keyed k) x = ok v ∧
         v.val.map byte = (Blake3.keyed_hash (bytes k.val) (bytes x.val) 32).data.toList) ∧
     (∀ (ctx : Str), ctx.val.length ≤ 1024 →
-      ∃ ck, context_key ctx = ok ck ∧
+      ∃ ck, ContextKey.new ctx = ok ck ∧
         bytes ck.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32 ∧
         ∀ x : Input, x.val.length ≤ 1024 → ∃ v,
-          convenience.hash_with (.DeriveKey ctx) x = ok v ∧
-          convenience.hash_with (.DeriveKeyWith ck) x = ok v ∧
+          convenience.hash_with (.DeriveKey ck) x = ok v ∧
           v.val.map byte = (Blake3.derive_key (bytes ctx.val) (bytes x.val) 32).data.toList) ∧
     (∀ (own : Bool) (x : S U8) (t : U64), x.val.length ≤ 64 → t.val < 2^58 →
       OneBlock.call .Plain own x t = ok ((Blake3.hash (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val))) ∧
@@ -228,7 +227,7 @@ theorem machine_checked_api_after_init [host : Runtime] [pending : Pending] [hot
       OneBlock.call (.Keyed k) own x t =
         ok ((Blake3.keyed_hash (bytes k.val) (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val))) ∧
     (∀ (ck : ContextKey) (own : Bool) (x : S U8) (t : U64), x.val.length ≤ 64 → t.val < 2^58 →
-      OneBlock.call (.DeriveKeyWith ck) own x t =
+      OneBlock.call (.DeriveKey ck) own x t =
         ok ((Blake3.blake3 (Blake3.wordsLE (bytes ck.val) 0 8) Blake3.DERIVE_KEY_MATERIAL
           (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val))) :=
   ⟨fun x small => Serial.plain_short hc.ready hm.chunk_ordinary x small,
@@ -236,7 +235,7 @@ theorem machine_checked_api_after_init [host : Runtime] [pending : Pending] [hot
    fun ctx fits => Serial.derive_short hc.ready hm.chunk_ordinary ctx fits,
    fun own x t h ht => OneBlock.plain hc.ready hm.c1 hm.short_le32 own x t h ht,
    fun k own x t h ht => OneBlock.keyed hc.ready hm.c1 hm.short_le32 k own x t h ht,
-   fun ck own x t h ht => OneBlock.prepared hc.ready hm.c1 hm.short_le32 ck own x t h ht⟩
+   fun ck own x t h ht => OneBlock.derive hc.ready hm.c1 hm.short_le32 ck own x t h ht⟩
 
 /-- Full arbitrary-length public API contract for the AArch64 entry suite, explicitly
     parameterized by the four typed assumption records (`CallerObligation`, `StdAxioms`,
@@ -247,26 +246,26 @@ theorem full_public_api [host : Runtime] [pending : Pending] [hot : RootCalls] [
     -- 1. `convenience::hash` (all lengths)
     (∀ x : Input, ∃ v, convenience.hash x = ok v ∧ convenience.hash_with .Plain x = ok v ∧
       v.val.map byte = (Blake3.hash (bytes x.val) 32).data.toList) ∧
-    -- 2. `convenience::hash_with` (all 4 modes, all lengths)
+    -- 2. `convenience::hash_with` (all 3 modes, all lengths)
     (∀ (m : Mode) (x : Input), ∃ v, convenience.hash_with m x = ok v ∧ v.val.map byte = Entry.output m x) ∧
-    -- 3. `throughput::context_key` (all UTF-8 context strings, all lengths)
-    (∀ ctx : Str, ∃ ck, context_key ctx = ok ck ∧
+    -- 3. `ContextKey::new` (all UTF-8 context strings, all lengths)
+    (∀ ctx : Str, ∃ ck, ContextKey.new ctx = ok ck ∧
       bytes ck.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32) ∧
     -- 4. `TreeHasher::new` (+ optional `on_this_core`) + `hash` == `convenience::hash_with` == C2SP (all lengths)
     (∀ (m : Mode) (own : Bool), ∃ s, Entry.prepare m own = ok s ∧ (own = true → s.platform = .NEON) ∧
       ∀ x : Input, ∃ v, s.hash x = ok v ∧ convenience.hash_with m x = ok v ∧
         Hash.as_bytes v = ok v ∧ v.val.map byte = Entry.output m x) ∧
-    -- 5. Single derived `ContextKey` & `TreeHasher` matches raw `Mode::DeriveKey` for all inputs
-    (∀ (ctx : Str) (own : Bool), ∃ ck s, context_key ctx = ok ck ∧
+    -- 5. Single `ContextKey::new` & `TreeHasher` matches C2SP `Blake3.derive_key` for all inputs
+    (∀ (ctx : Str) (own : Bool), ∃ ck s, ContextKey.new ctx = ok ck ∧
       bytes ck.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32 ∧
-      Entry.prepare (.DeriveKey ctx) own = ok s ∧ Entry.prepare (.DeriveKeyWith ck) own = ok s ∧
-      ∀ x : Input, ∃ v, s.hash x = ok v ∧ convenience.hash_with (.DeriveKey ctx) x = ok v ∧
-        convenience.hash_with (.DeriveKeyWith ck) x = ok v ∧
+      Entry.prepare (.DeriveKey ck) own = ok s ∧
+      ∀ x : Input, ∃ v, s.hash x = ok v ∧ convenience.hash_with (.DeriveKey ck) x = ok v ∧
         v.val.map byte = (Blake3.derive_key (bytes ctx.val) (bytes x.val) 32).data.toList) ∧
-    -- 6. Raw `Mode::DeriveKey` + `Compressor::compress_at` XOF window (all `t < 2^58`)
+    -- 6. `ContextKey::new` + `Compressor::compress_at` XOF window (all `t < 2^58`)
     (∀ (ctx : Str) (own : Bool) (x : Input) (t : U64), x.val.length ≤ 64 → t.val < 2^58 →
-      OneBlock.call (.DeriveKey ctx) own x t =
-        ok ((Blake3.derive_key (bytes ctx.val) (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val))) ∧
+      ∃ ck, ContextKey.new ctx = ok ck ∧
+        OneBlock.call (.DeriveKey ck) own x t =
+          ok ((Blake3.derive_key (bytes ctx.val) (bytes x.val) (64*t.val+32)).data.toList.drop (64*t.val))) ∧
     -- 7. `Compressor::compress_many_at<N, 16>` (exact 16-byte C2SP root prefix + XOF window + mismatch panic)
     (∀ {n : Usize} (s : Compressor) (xs : Tweak.Inputs n) (ts : S U64) (ys : Tweak.Outputs),
       Tweak.Width n → xs.val.length = ys.val.length → ts.val.length = ys.val.length →

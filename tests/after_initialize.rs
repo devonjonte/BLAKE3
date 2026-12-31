@@ -25,13 +25,13 @@ fn context_key_is_ffi_transparent() {
     blake3_servil_core::initialize();
     assert_eq!(core::mem::size_of::<ContextKey>(), KEY_LEN);
     assert_eq!(core::mem::align_of::<ContextKey>(), core::mem::align_of::<[u8; KEY_LEN]>());
-    let key = blake3_servil_core::throughput::context_key("ffi-transparent context key");
+    let key = blake3_servil_core::ContextKey::new("ffi-transparent context key");
     let got = roundtrip(FfiMode { kind: 2, key });
     assert_eq!(got.kind, 2);
     assert_eq!(got.key, key);
     assert!(core::ptr::eq(got.key.as_bytes().as_ptr(), (&raw const got.key).cast::<u8>()));
-    let via_key = convenience::hash_with(Mode::DeriveKeyWith(&got.key), b"payload");
-    let via_ctx = convenience::hash_with(Mode::DeriveKey("ffi-transparent context key"), b"payload");
+    let via_key = convenience::hash_with(Mode::DeriveKey(&got.key), b"payload");
+    let via_ctx = convenience::hash_with(Mode::DeriveKey(&blake3_servil_core::ContextKey::new("ffi-transparent context key")), b"payload");
     assert_eq!(via_key, via_ctx);
 }
 

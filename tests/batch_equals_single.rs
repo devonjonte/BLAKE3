@@ -23,9 +23,9 @@ where
 #[test]
 fn every_batch_slot_hashes_as_its_message_alone() {
     initialize();
-    let ctx = context_key("batch test");
+    let ctx = blake3_servil_core::ContextKey::new("batch test");
     let lengths: [usize; 8] = [0, 1, 64, 1024, 1025, 16383, 16384, 16385];
-    for mode in [Mode::Plain, Mode::Keyed(&[3; 32]), Mode::DeriveKey("batch test"), Mode::DeriveKeyWith(&ctx)] {
+    for mode in [Mode::Plain, Mode::Keyed(&[3; 32]), Mode::DeriveKey(&blake3_servil_core::ContextKey::new("batch test")), Mode::DeriveKey(&ctx)] {
         for count in (0..=40).chain([127, 128, 129]) {
             packed::<16>(mode, count);
             packed::<32>(mode, count);
@@ -41,7 +41,7 @@ fn every_batch_slot_hashes_as_its_message_alone() {
                 });
                 check(mode, &batch, &expected);
                 if len % 64 == 0 {
-                    check(mode, &Batch::from_blocks(batch.blocks(), len), &expected);
+                    check(mode, &Batch::from_blocks(&storage, len), &expected);
                 }
             }
             let mut blocks: Vec<_> = (0..count).map(|i| vec![Block([i as u8; 64]); lengths[i % 8].div_ceil(64)]).collect();

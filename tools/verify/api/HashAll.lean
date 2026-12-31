@@ -154,10 +154,9 @@ theorem hash (laws : Inputs host pending hot) (s : TreeHasher) (x : Input) :
   · exact two laws.pairs laws.parent s x (by omega) pair
   exact many laws.turns laws.ordinary s x (by omega) (fun _ => laws.batch _ _)
 
-/-- Actual constructor through byte accessor, with either pinning choice.
-    As in `compress_at`, raw context strings require `context_key`'s result. -/
+/-- Actual constructor through byte accessor, with either pinning choice. -/
 theorem configured (laws : Inputs host pending hot) {m : Mode} {k : KeyWords} {f : UInt32}
-    (mode : DomainOf host m k f) (own : Bool) (x : Input) :
+    (mode : DomainOf m k f) (own : Bool) (x : Input) :
     Hot.call m own x = ok (Blake3.blake3 k f (bytes x.val) 32).data.toList := by
   obtain ⟨s,_,keys,flags,use⟩ := Hot.receiver laws.ready mode own x
   obtain ⟨v,run,post⟩ := hash laws s x
@@ -171,18 +170,9 @@ theorem keyed (laws : Inputs host pending hot) (key : Key) (own : Bool) (x : Inp
     Hot.call (.Keyed key) own x = ok (Blake3.keyed_hash (bytes key.val) (bytes x.val) 32).data.toList :=
   configured laws (.keyed key) own x
 
-theorem prepared (laws : Inputs host pending hot) (key : ContextKey) (own : Bool) (x : Input) :
-    Hot.call (.DeriveKeyWith key) own x = ok (Blake3.blake3 (Blake3.wordsLE (bytes key.val) 0 8)
+theorem derive (laws : Inputs host pending hot) (key : ContextKey) (own : Bool) (x : Input) :
+    Hot.call (.DeriveKey key) own x = ok (Blake3.blake3 (Blake3.wordsLE (bytes key.val) 0 8)
       Blake3.DERIVE_KEY_MATERIAL (bytes x.val) 32).data.toList :=
-  configured laws (.prepared key) own x
-
-/-- Only the raw context mode needs the separate first phase to be correct. -/
-theorem derive (laws : Inputs host pending hot) (ctx : Str) (key : ContextKey)
-    (obtained : context_key ctx = ok key)
-    (firstPhase : bytes key.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32)
-    (own : Bool) (x : Input) :
-    Hot.call (.DeriveKey ctx) own x = ok (Blake3.derive_key (bytes ctx.val) (bytes x.val) 32).data.toList := by
-  rw [Blake3.derive_key,← firstPhase]
-  exact configured laws (.context ctx key obtained) own x
+  configured laws (.derive key) own x
 
 end HashAll

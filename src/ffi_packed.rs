@@ -1293,7 +1293,8 @@ pub(crate) mod tests {
         let key = [0x42u8; 32];
         let ctx = "blake3-servil packed direct-load test";
         let mut golden = crate::test::Golden::new(golden_name);
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(ctx)] {
+        let ck = crate::ContextKey::new(ctx);
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&ck)] {
             for count in [0usize, 1, 7, 8, 9, 10, 11, 12, 15, 16, 17, 22, 24, 27, 32, 33, 43] {
                 let mut packed = std::vec![[0u8; N]; count];
                 for (i, slot) in packed.iter_mut().enumerate() {
@@ -1365,7 +1366,7 @@ pub(crate) mod tests {
                 }
                 let mut out = std::vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&input, len, len), &crate::IV, 0, &mut out, platform);
+                crate::many::hash_many_on(crate::throughput::Batch::from_test_slots(&input, len, len), &crate::IV, 0, &mut out, platform);
                 let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 #[cfg(target_arch = "x86_64")]
                 let expected = if matches!(platform, Platform::AVX512) && count == 32 { x32_entry } else { entries[idx] };
@@ -1389,7 +1390,7 @@ pub(crate) mod tests {
                 let input = std::vec![0x5Au8; count * 64];
                 let mut out32 = std::vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&input, 64, 64), &crate::IV, 0, &mut out32, platform);
+                crate::many::hash_many_on(crate::throughput::Batch::from_test_slots(&input, 64, 64), &crate::IV, 0, &mut out32, platform);
                 let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert!(ran32.contains(&expected) && ran32.len() == 1, "avx512 packed64 full32 count={count}: {ran32:?}");
             }
@@ -1401,7 +1402,7 @@ pub(crate) mod tests {
                 let input = std::vec![0x5Au8; count * 64];
                 let mut out32 = std::vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&input, 64, 64), &crate::IV, 0, &mut out32, platform);
+                crate::many::hash_many_on(crate::throughput::Batch::from_test_slots(&input, 64, 64), &crate::IV, 0, &mut out32, platform);
                 let ran32 = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert!(ran32.contains(&expected64) && ran32.len() == 1, "non-Apple NEON packed64 full32 count={count}: {ran32:?}");
             }
@@ -1481,7 +1482,8 @@ pub(crate) mod tests {
         let key_bytes = [0x42u8; 32];
         let ctx = "blake3-servil neon packed tail test";
         let mut golden = crate::test::Golden::new("ffi_packed_neon_padded_tail");
-        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(ctx)] {
+        let ck = crate::ContextKey::new(ctx);
+        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(&ck)] {
             let (key, flags) = mode.key_and_flags();
             for (idx, len) in [16usize, 32, 64].into_iter().enumerate() {
                 for (count, want_done, want_ran) in [
@@ -1600,7 +1602,7 @@ pub(crate) mod tests {
                         }
                         let mut out = Guarded::new(count * OUT_LEN, at_end);
                         let out_slice = out.bytes().as_chunks_mut::<OUT_LEN>().0;
-                        crate::many::hash_many_on(crate::throughput::Part::from_test_slots(input.bytes(), len, len), &crate::IV, 0, out_slice, platform);
+                        crate::many::hash_many_on(crate::throughput::Batch::from_test_slots(input.bytes(), len, len), &crate::IV, 0, out_slice, platform);
                         for got in out_slice.iter() {
                             golden.add(got);
                         }
@@ -1944,7 +1946,7 @@ pub(crate) mod tests {
         let at32 = ffi_neon::blake3_servil_aarch64_compress_at32 as *const () as usize;
 
         let mut golden = crate::test::Golden::new("ffi_packed_aarch64_compress_one_at");
-        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil compress_at16/32 test")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil compress_at16/32 test"))] {
             let (key, flags) = mode.key_and_flags();
             for len in 0usize..=64 {
                 for &ctr in &[0u64, 1, 0xFFFF_FFFF, 0x1_0000_0000, ((0xCu64) << 54) | 0x42, u64::MAX] {
@@ -2116,7 +2118,7 @@ pub(crate) mod tests {
         let x4_ob = ffi_neon::blake3_servil_neon_x4_one_block as *const () as usize;
         let x3_ob = ffi_neon::blake3_servil_neon_x3_sha3_one_block as *const () as usize;
         let has_sha3 = crate::neon_hybrid::sha3_detected();
-        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil x4_one_block test")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil x4_one_block test"))] {
             let (mk, mf) = mode.key_and_flags();
             for count in 3usize..=15 {
                 let want_entry = if count % 4 != 0 && has_sha3 { x3_ob } else { x4_ob };
@@ -2148,7 +2150,7 @@ pub(crate) mod tests {
         // across all modes, `last_len in 0..=64`, and both guard-page alignments.
         if has_sha3 {
             let x2_ob = ffi_neon::blake3_servil_neon_x2_sha3_one_block as *const () as usize;
-            for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey("blake3-servil x2_sha3_one_block test")] {
+            for mode in [Mode::Plain, Mode::Keyed(&key_bytes), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil x2_sha3_one_block test"))] {
                 let (mk, mf) = mode.key_and_flags();
                 for last_len in [0usize, 1, 16, 31, 32, 48, 63, 64] {
                     for at_end in [false, true] {

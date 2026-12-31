@@ -39,7 +39,7 @@ fn guard_allocator_places_byte_buffers_flush_against_prot_none_page() {
 fn core_operations_never_overread_or_overwrite_under_guard_pages() {
     initialize();
     const KEY: [u8; 32] = [0x3Cu8; 32];
-    let modes = [Mode::Plain, Mode::Keyed(&KEY), Mode::DeriveKey("guard-alloc-core-context")];
+    let modes = [Mode::Plain, Mode::Keyed(&KEY), Mode::DeriveKey(&blake3_servil_core::ContextKey::new("guard-alloc-core-context"))];
     let lengths = [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 2048, 4095, 4096, 4097, 16384, 16385, 32768, 65537];
 
     let mut g = golden::Golden::new("core_guard_alloc");

@@ -1066,7 +1066,7 @@ mod test {
         #[cfg(not(target_arch = "aarch64"))]
         let flat_here = false;
         let mut golden = crate::test::Golden::new("incremental_below_pool_threshold");
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("below the pool's threshold")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("below the pool's threshold"))] {
             let (mut serial, mut pooled) = (Hasher::new(mode), Hasher::new(mode));
             let (mut fed, mut seen) = (0, [0u64; 2]);
             // A group; a group and a part; the rest of that group; a
@@ -1186,7 +1186,7 @@ mod test {
         let key = [0x42u8; 32];
         let other_key = [0x73u8; 32];
         let mut golden = crate::test::Golden::new("incremental_clone_from_prefix");
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("in-place prefix checkpoint")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("in-place prefix checkpoint"))] {
             for len in [0usize, 64, 1024, 1025, 2048, STAGE_LEN - 1, STAGE_LEN, 2 * STAGE_LEN + 17] {
                 let mut source = Hasher::new(mode);
                 for part in input[..len].chunks(17) {
@@ -1254,7 +1254,7 @@ mod test {
         let input = painted();
         let key = [0x5a; 32];
         let mut golden = crate::test::Golden::new("incremental_finalize_and_extend");
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("finalize, then more")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("finalize, then more"))] {
             for first in [0usize, 1, 17, 63, 64, 65, 1000, 1024, 1025, STAGE_LEN - 1, STAGE_LEN, STAGE_LEN + 1, 2 * STAGE_LEN - 300] {
                 for more in [0usize, 1, 64, 1500, STAGE_LEN] {
                     for piece in [usize::MAX, 7] {
@@ -1458,7 +1458,7 @@ mod test {
         let key = [0x51u8; 32];
         let rows_here = (4..=hasher::ROW).contains(&Platform::detect().simd_degree());
         let mut golden = crate::test::Golden::new("incremental_later_groups_rows_and_tail");
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("rows and tails")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("rows and tails"))] {
             let mut h = Hasher::new(mode);
             let (mut fed, mut rows) = (0, 0);
             for (n, new_rows) in [(STAGE_LEN, 0), (STAGE_LEN + 100, 1), (STAGE_LEN - 100, 1), (2 * STAGE_LEN + 7, 2), (STAGE_LEN - 7, 1)] {
@@ -1764,7 +1764,7 @@ mod test {
         let mut data = std::vec![0u8; max_len];
         crate::test::paint_test_input(&mut data);
         let key = [0x6du8; KEY_LEN];
-        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("blake3-servil #782 framed test")];
+        let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("blake3-servil #782 framed test"))];
 
         // 1. Causal invariant: exact multiple-of-16 KiB total after a short
         //    prefix must incur 0 stage copies during the body update (and a

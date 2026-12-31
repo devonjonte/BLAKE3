@@ -22,7 +22,7 @@ and assumption ledger.
 | Gate | Current Count | Source |
 | --- | --- | --- |
 | C2SP BLAKE3 Lean 4 specification lemmas/theorems | **7** | `c2sp/BLAKE3/*.lean` |
-| Standalone Rust API specification claims | **25** | `spec/lean/AxiomCheck.lean` |
+| Standalone Rust API specification claims | **26** | `spec/lean/AxiomCheck.lean` |
 | Shipped Rust files audited for `Sound:` / `Debug-only:` | **52** | `tools/unsafe_reasons.py` |
 | Crash-only MIR Drop configs (`standard` / `build-std`) | **14** / **4** | `tools/verify/check_mir_drops.py` |
 | Allowlisted MIR `Drop` impls | **2** (`src/platform.rs` (`Sme2Turn`), `src/self_test.rs` (`Failed`)) | `tools/verify/check_mir_drops.py` |
@@ -32,25 +32,25 @@ and assumption ledger.
 
 | Suite | Driver | Entry Roots | Proved Claims | Planted Controls |
 | --- | --- | ---: | ---: | ---: |
-| `aarch64` | `tools/verify/api/check.py` | 22 | 141 | 68 |
+| `aarch64` | `tools/verify/api/check.py` | 22 | 138 | 68 |
 | `hasher` | `tools/verify/api/hasher_check.py` | 9 | 16 | 6 |
-| `extra` | `tools/verify/api/extra_check.py` | 21 | 27 | 11 |
+| `extra` | `tools/verify/api/extra_check.py` | 21 | 26 | 11 |
 | `threads` | `tools/verify/api/threads_check.py` | 24 | 26 | 12 |
 | `inc` | `tools/verify/api/inc_check.py` | 13 | 25 | 11 |
 | `tree` | `tools/verify/api/tree_check.py` | 16 | 29 | 17 |
-| `batch` | `tools/verify/api/batch_check.py` | 19 | 32 | 19 |
+| `batch` | `tools/verify/api/batch_check.py` | 20 | 32 | 19 |
 | `range` | `tools/verify/api/range_check.py` | 5 | 7 | 13 |
 | `merkle` | `tools/verify/api/merkle_check.py` | 15 | 20 | 21 |
-| `hex` | `tools/verify/api/hex_check.py` | 13 | 16 | 20 |
+| `hex` | `tools/verify/api/hex_check.py` | 12 | 14 | 16 |
 | `output` | `tools/verify/api/output_check.py` | 15 | 26 | 25 |
-| `core_complete` | `tools/verify/api/core_complete_check.py` | 32 | 72 | 39 |
+| `core_complete` | `tools/verify/api/core_complete_check.py` | 31 | 70 | 37 |
 | `stdio` | `tools/verify/api/stdio_check.py` | 12 | 41 | 23 |
 | `x86_scalar` | `tools/verify/api/x86_scalar_check.py` | 2 | 2 | 6 |
-| **Total (14 suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **480** | **291** |
+| **Total (14 suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **472** | **285** |
 
 ### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)
 
-Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **141/480** claims) under release machine-code checks (`--arm-chunk`, enabled in CI). The remaining **13** suites (**339/480** claims) carry suite-local `Runtime`/`Host` contracts not aggregated in `guarantee.FAMILY`:
+Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **138/472** claims) under release machine-code checks (`--arm-chunk`, enabled in CI). The remaining **13** suites (**334/472** claims) carry suite-local `Runtime`/`Host` contracts not aggregated in `guarantee.FAMILY`:
 
 | Classification | Count | Premises |
 | --- | ---: | --- |

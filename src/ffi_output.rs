@@ -663,7 +663,7 @@ mod tests {
                 }
                 let mut out = std::vec![[0u8; OUT_LEN]; count];
                 crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                crate::many::hash_many_on(crate::throughput::Part::from_test_slots(&bytes, len, len), crate::IV, 0, &mut out, platform);
+                crate::many::hash_many_on(crate::throughput::Batch::from_test_slots(&bytes, len, len), crate::IV, 0, &mut out, platform);
                 let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                 assert!(!ran.contains(&e16) && !ran.contains(&e8), "Packed<{len}> count={count} must not expand into output16/output8: {ran:?}");
                 if width == 16 {
@@ -699,19 +699,14 @@ mod tests {
                         }
                     });
                     let mut out = std::vec![[0u8; OUT_LEN]; count];
-                    let part = batch.as_part();
-                    for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey("x86-short-last")] {
+                    for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&crate::ContextKey::new("x86-short-last"))] {
                         let (kw, fl) = match mode {
                             crate::Mode::Plain => (*crate::IV, 0u8),
                             crate::Mode::Keyed(k) => (crate::platform::words_from_le_bytes_32(k), crate::KEYED_HASH),
-                            crate::Mode::DeriveKey(ctx) => (
-                                crate::platform::words_from_le_bytes_32(crate::hash_serial(ctx.as_bytes(), crate::IV, crate::DERIVE_KEY_CONTEXT).as_bytes()),
-                                crate::DERIVE_KEY_MATERIAL,
-                            ),
-                            crate::Mode::DeriveKeyWith(_) => unreachable!(),
+                            crate::Mode::DeriveKey(ck) => (crate::platform::words_from_le_bytes_32(ck.as_bytes()), crate::DERIVE_KEY_MATERIAL),
                         };
                         crate::RAN_ENTRIES.with(|r| r.borrow_mut().clear());
-                        crate::many::hash_many_on(part, &kw, fl, &mut out, plat);
+                        crate::many::hash_many_on(batch, &kw, fl, &mut out, plat);
                         let ran = crate::RAN_ENTRIES.with(|r| r.borrow().clone());
                         if pw == 0 || count < 4 {
                             assert!(!ran.contains(&e16) && !ran.contains(&e8), "{plat:?} {count} x {len} B should stay serial");
@@ -789,7 +784,7 @@ mod tests {
                 let mode = match i % 3 {
                     0 => crate::Mode::Plain,
                     1 => crate::Mode::Keyed(&key),
-                    _ => crate::Mode::DeriveKey("BLAKE3-Servil bulk-root test"),
+                    _ => crate::Mode::DeriveKey(&crate::ContextKey::new("BLAKE3-Servil bulk-root test")),
                 };
                 let mut h = Hasher::new(mode);
                 if len <= BLOCK_LEN && i % 2 == 0 {

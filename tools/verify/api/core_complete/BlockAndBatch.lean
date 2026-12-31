@@ -69,20 +69,6 @@ theorem ord_usize_max_val (a b : Usize) : (core.cmp.impls.OrdUsize.max a b).val 
       have : ¬ (b.val < a.val) := h; omega
     simp only [h, ↓reduceIte]; omega
 
-theorem blocks_per_exact (message_len : Usize) :
-    block.blocks_per message_len =
-      ok (UScalar.ofNatCore (blocksPerNat message_len.val) (by
-        unfold blocksPerNat
-        have hb := message_len.hBounds
-        have h64 := sixtyfour_lt_usize_pow
-        omega)) := by
-  unfold block.blocks_per
-  rw [div_ceil_64_ok]
-  simp only [bind_ok]
-  congr 1; apply UScalar.eq_of_val_eq
-  rw [ord_usize_max_val, UScalar.ofNatCore_val_eq, UScalar.ofNatCore_val_eq]
-  rfl
-
 /-! ### 64-byte block ↔ byte bijection lemmas -/
 
 theorem length_flattenBlocks (bs : List (Array U8 64#usize)) :
@@ -711,34 +697,34 @@ theorem blocks_as_bytes_exact (b : block.Blocks) (bs : Slice block.Block)
       congr 1
 
 /-- **Theorems (`part_{bytes,message_len,slot,len,is_empty}_exact`):**
-    Exact specifications for all five `Part` accessors. -/
-theorem part_bytes_exact [host : CoreHost] (p : block.Part) :
-    block.Part.impl.bytes p = ok p.bytes := rfl
+    Exact specifications for all five `Batch` accessors. -/
+theorem part_bytes_exact [host : CoreHost] (p : block.Batch) :
+    block.Batch.impl.bytes p = ok p.bytes := rfl
 
-theorem part_message_len_exact [host : CoreHost] (p : block.Part) :
-    block.Part.impl.message_len p = ok p.message_len := rfl
+theorem part_message_len_exact [host : CoreHost] (p : block.Batch) :
+    block.Batch.impl.message_len p = ok p.message_len := rfl
 
-theorem part_slot_exact [host : CoreHost] (p : block.Part) :
-    block.Part.impl.slot p = ok p.slot := rfl
+theorem part_slot_exact [host : CoreHost] (p : block.Batch) :
+    block.Batch.impl.slot p = ok p.slot := rfl
 
-theorem part_len_exact [host : CoreHost] (p : block.Part) (hslot : p.slot.val ≠ 0) :
-    block.Part.len p = ok (UScalar.ofNatCore (p.bytes.val.length / p.slot.val) (by
+theorem part_len_exact [host : CoreHost] (p : block.Batch) (hslot : p.slot.val ≠ 0) :
+    block.Batch.len p = ok (UScalar.ofNatCore (p.bytes.val.length / p.slot.val) (by
       have hle := Nat.div_le_self p.bytes.val.length p.slot.val
       have := p.bytes.len.hBounds; simpa [Slice.len] using Nat.lt_of_le_of_lt hle this)) := by
-  unfold block.Part.len
+  unfold block.Batch.len
   rw [uscalar_div_ok p.bytes.len p.slot hslot]
   rfl
 
-theorem part_is_empty_exact [host : CoreHost] (p : block.Part) :
-    block.Part.is_empty p = ok (decide (p.bytes.val.length = 0)) := by
-  unfold block.Part.is_empty core.slice.Slice.is_empty; rfl
+theorem part_is_empty_exact [host : CoreHost] (p : block.Batch) :
+    block.Batch.is_empty p = ok (decide (p.bytes.val.length = 0)) := by
+  unfold block.Batch.is_empty core.slice.Slice.is_empty; rfl
 
-/-- **Theorem (`prepared_part_exact`):** `Prepared::part` delegates to `as_part`
+/-- **Theorem (`prepared_part_exact`):** `Prepared::part` delegates to `as_batch`
     and slices `[start * slot .. end * slot]` for every valid range `start ≤ end ≤ len`. -/
 theorem prepared_part_exact [host : CoreHost] {Self : Type}
-    (inst : block.Prepared Self) (x : Self) (p : block.Part)
+    (inst : block.Prepared Self) (x : Self) (p : block.Batch)
     (r : core.ops.range.Range Usize)
-    (has : inst.as_part x = ok p)
+    (has : inst.as_batch x = ok p)
     (hslot : p.slot.val ≠ 0)
     (hord : r.start.val ≤ r.«end».val)
     (hin : r.«end».val ≤ p.bytes.val.length / p.slot.val) :
@@ -765,7 +751,7 @@ theorem prepared_part_exact [host : CoreHost] {Self : Type}
   have hin_u : r.«end» ≤ UScalar.ofNatCore (p.bytes.len.val / p.slot.val)
       (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) p.bytes.len.hBounds) := by
     change r.«end».val ≤ p.bytes.len.val / p.slot.val; simpa [Slice.len] using hin
-  unfold block.Prepared.part.default block.Part.part
+  unfold block.Prepared.part.default block.Batch.part
   simp only [has, bind_ok, hord_u, ↓reduceIte, hdiv, hin_u, Std.lift,
              show Usize.wrapping_mul = UScalar.wrapping_mul (ty := .Usize) from rfl,
              hm_s, hwm_s, hm_e, hwm_e]
@@ -781,13 +767,13 @@ theorem prepared_part_exact [host : CoreHost] {Self : Type}
 /-- **Theorem (`prepared_part_refuses_bad_range`):** `Prepared::part` panics on
     inverted (`start > end`) or out-of-bounds (`end > len`) ranges. -/
 theorem prepared_part_refuses_bad_range [host : CoreHost] {Self : Type}
-    (inst : block.Prepared Self) (x : Self) (p : block.Part)
+    (inst : block.Prepared Self) (x : Self) (p : block.Batch)
     (r : core.ops.range.Range Usize)
-    (has : inst.as_part x = ok p)
+    (has : inst.as_batch x = ok p)
     (hslot : p.slot.val ≠ 0)
     (hbad : r.«end».val < r.start.val ∨ p.bytes.val.length / p.slot.val < r.«end».val) :
     block.Prepared.part.default inst x r = fail panic := by
-  unfold block.Prepared.part.default block.Part.part
+  unfold block.Prepared.part.default block.Batch.part
   simp only [has, bind_ok]
   by_cases hord : r.start ≤ r.«end»
   · have hord' : r.start.val ≤ r.«end».val := hord
@@ -802,41 +788,6 @@ theorem prepared_part_refuses_bad_range [host : CoreHost] {Self : Type}
   · simp only [hord, ↓reduceIte, Bind.bind, bind_ok,
                core.fmt.rt.Argument.new_debug, core.fmt.Arguments.new,
                core.fmt.rt.Argument, core.fmt.Arguments]
-
-/-- **Theorem (`batch_as_part_exact`):** `Batch::as_part` exposes the exact
-    flattened bytes `flattenBlocks b.blocks.val`, `b.message_len`, and
-    `slot = blocksPerNat(b.message_len) * 64`. -/
-theorem batch_as_part_exact (b : block.Batch)
-    (hfit_bytes : b.blocks.val.length * 64 ≤ UScalar.max .Usize)
-    (hfit_slot : blocksPerNat b.message_len.val * 64 ≤ UScalar.max .Usize) :
-    ∃ p : block.Part,
-      block.Batch.as_part b = ok p ∧
-      p.bytes.val = flattenBlocks b.blocks.val ∧
-      p.bytes.val.length = b.blocks.val.length * 64 ∧
-      p.message_len = b.message_len ∧
-      p.slot = UScalar.ofNatCore (blocksPerNat b.message_len.val * 64) (lt_pow_of_le_max hfit_slot) := by
-  obtain ⟨raw, hbytes, hraw_val, hraw_len⟩ := block_bytes_exact b.blocks hfit_bytes
-  have hbp := blocks_per_exact b.message_len
-  let perU : Usize := UScalar.ofNatCore (blocksPerNat b.message_len.val) (by
-    have hle := Nat.le_mul_of_pos_right (blocksPerNat b.message_len.val) (by decide : 0 < 64)
-    exact lt_pow_of_le_max (Nat.le_trans hle hfit_slot))
-  have hfit' : perU.val * BLOCK_LEN.val ≤ UScalar.max .Usize := by
-    simpa [perU, block_len_val] using hfit_slot
-  have hm := uscalar_mul_ok perU BLOCK_LEN hfit'
-  have hwm := uscalar_wmul_eq perU BLOCK_LEN hfit'
-  have hm_eq : UScalar.ofNatCore (perU.val * BLOCK_LEN.val) (lt_pow_of_le_max hfit') =
-      UScalar.ofNatCore (blocksPerNat b.message_len.val * 64) (lt_pow_of_le_max hfit_slot) := by
-    apply UScalar.eq_of_val_eq; simp [perU, block_len_val]
-  refine ⟨{ bytes := raw, message_len := b.message_len,
-            slot := UScalar.ofNatCore (blocksPerNat b.message_len.val * 64) (lt_pow_of_le_max hfit_slot) },
-          ?_, hraw_val, hraw_len, rfl, rfl⟩
-  unfold block.Batch.as_part
-  simp only [hbytes, bind_ok, hbp, Std.lift,
-             show Usize.wrapping_mul = UScalar.wrapping_mul (ty := .Usize) from rfl]
-  have hper_eq : UScalar.ofNatCore (blocksPerNat b.message_len.val) (by
-      unfold blocksPerNat; have hb := b.message_len.hBounds; have h64 := sixtyfour_lt_usize_pow; omega) = perU := rfl
-  rw [hper_eq]
-  simp only [hm, hwm, hm_eq, bind_ok]
 
 /-- Mathematical `batchSlotNat(m) = max(nextMultipleOf(m, 64), 64) = blocksPerNat(m) * 64`. -/
 theorem blocksPerNat_mul_64 (m : Nat) :
@@ -1277,7 +1228,8 @@ theorem batch_from_blocks_with_exact {F : Type} [dm : core_api.DropModel F]
     ∃ (batch : block.Batch) (blocks' : Slice block.Block),
       block.Batch.from_blocks_with fnm blocks message_len f = ok (batch, blocks') ∧
       batch.message_len = message_len ∧
-      batch.blocks = blocks' ∧
+      batch.bytes.val = flattenBlocks blocks'.val ∧
+      batch.slot.val = blocksPerNat message_len.val * 64 ∧
       blocks'.val.length = blocks.val.length ∧
       flattenBlocks blocks'.val =
         (batchFoldSlots stepF (blocksPerNat message_len.val * 64) message_len.val
@@ -1324,17 +1276,19 @@ theorem batch_from_blocks_with_exact {F : Type} [dm : core_api.DropModel F]
       (by simp [hcount_mul]) (by rw [Nat.add_mul, Nat.one_mul]; omega) (by simpa using hcount_le) hfnm_raw
   let blocks' : Slice block.Block := bytesBack resBuf
   obtain ⟨hflat_b', hlen_b'⟩ := hback_sound resBuf (by rw [hres_len, hraw_len])
-  refine ⟨{ blocks := blocks', message_len }, blocks', ?_, rfl, rfl, hlen_b',
+  obtain ⟨outBytes, houtBytes, houtBytes_val, _⟩ := block_bytes_exact blocks' (by rw [hlen_b']; exact hfit_bytes)
+  let slotU : Usize := UScalar.ofNatCore (blocksPerNat message_len.val * 64) (lt_pow_of_le_max hfit_slot)
+  refine ⟨{ bytes := outBytes, message_len, slot := slotU }, blocks', ?_, rfl, houtBytes_val, rfl, hlen_b',
           by rw [hflat_b', hres_fold, hraw_val]; rfl, ?_⟩
   · unfold block.Batch.from_blocks_with
     dsimp only
     rw [hslot_ok]; simp only [Bind.bind, bind_ok]
     rw [hbm]; simp only [Bind.bind, bind_ok]
     change (do let (cem, chunks_exact_mut_back) ← core.slice.Slice.chunks_exact_mut raw _; _) = _
-    have hcem : core.slice.Slice.chunks_exact_mut raw (UScalar.ofNatCore (blocksPerNat message_len.val * 64) (lt_pow_of_le_max hfit_slot)) =
+    have hcem : core.slice.Slice.chunks_exact_mut raw slotU =
         ok (⟨raw, slotLen, 0⟩, fun it => it.buf) := by
       unfold core.slice.Slice.chunks_exact_mut
-      simp only [UScalar.ofNatCore_val_eq, show blocksPerNat message_len.val * 64 ≠ 0 from hslot_ne0, ↓reduceIte]
+      simp only [slotU, UScalar.ofNatCore_val_eq, show blocksPerNat message_len.val * 64 ≠ 0 from hslot_ne0, ↓reduceIte]
       rfl
     rw [hcem]; simp only [Bind.bind, bind_ok]
     let cem0 : core.slice.iter.ChunksExactMut U8 := { buf := raw, width := slotLen, offset := 0 }
@@ -1349,8 +1303,8 @@ theorem batch_from_blocks_with_exact {F : Type} [dm : core_api.DropModel F]
       unfold core.mem.drop
       rw [hf_eq, hraw_val]
       exact hdrop
-    change (do core.mem.drop fFinal; core.mem.forget (); ok (({ blocks := blocks', message_len } : block.Batch), blocks')) = _
-    rw [hdrop_f]; simp only [Bind.bind, bind_ok, core.mem.forget]
+    change (do core.mem.drop fFinal; core.mem.forget (); let s ← block.Block.bytes blocks'; ok (({ bytes := s, message_len, slot := slotU } : block.Batch), blocks')) = _
+    rw [hdrop_f]; simp only [Bind.bind, bind_ok, core.mem.forget, houtBytes]
   · intro j hj hpos q hq hq2 hp'
     revert hp'
     rw [hflat_b']
@@ -1585,22 +1539,17 @@ private theorem flatten_arrays_length {T : Type _} {N : Usize} (xs : List (Array
   | cons a tl ih =>
     simp [List.length_append, a.property, ih, Nat.add_mul, Nat.one_mul, Nat.add_comm]
 
-/-- **Theorem (`prepared_part_as_part_exact`):** `<Part as Prepared>::as_part` returns `self`. -/
-theorem prepared_part_as_part_exact [host : CoreHost] (p : block.Part) :
-    block.Part.Insts.Blake3_servil_coreBlockPrepared.as_part p = ok p := rfl
+/-- **Theorem (`prepared_batch_as_batch_exact`):** `<Batch as Prepared>::as_batch` returns `self`. -/
+theorem prepared_batch_as_batch_exact [host : CoreHost] (b : block.Batch) :
+    block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch b = ok b := rfl
 
-/-- **Theorem (`prepared_batch_as_part_exact`):** `<Batch as Prepared>::as_part` delegates
-    directly to `Batch::as_part`. -/
-theorem prepared_batch_as_part_exact [host : CoreHost] (b : block.Batch) :
-    block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_part b = block.Batch.as_part b := rfl
-
-/-- **Theorems (`prepared_slice{16,32,64}_as_part_exact`):** `<[[u8; N]] as Prepared>::as_part`
-    flattens all `N`-byte messages into a contiguous `Part` with `message_len = slot = N`. -/
-theorem prepared_slice16_as_part_exact [host : CoreHost]
+/-- **Theorems (`prepared_slice{16,32,64}_as_batch_exact`):** `<[[u8; N]] as Prepared>::as_batch`
+    flattens all `N`-byte messages into a contiguous `Batch` with `message_len = slot = N`. -/
+theorem prepared_slice16_as_batch_exact [host : CoreHost]
     (s : Slice (Array U8 16#usize))
     (hfit : s.val.length * 16 ≤ Usize.max) :
     ∃ p,
-      SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_part s = ok p ∧
+      SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_batch s = ok p ∧
       p.bytes.val = (s.val.map fun a => a.val).flatten ∧
       p.bytes.val.length = s.val.length * 16 ∧
       p.message_len = 16#usize ∧
@@ -1610,14 +1559,14 @@ theorem prepared_slice16_as_part_exact [host : CoreHost]
   have hle : (s.val.map fun a => a.val).flatten.length ≤ Usize.max := by rwa [hlen]
   refine ⟨{ bytes := Slice.from (s.val.map fun a => a.val).flatten hle, message_len := 16#usize, slot := 16#usize },
           ?_, by simp, by simpa using hlen, rfl, rfl⟩
-  unfold SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_part core.slice.SliceArray.as_flattened
+  unfold SliceArrayU816.Insts.Blake3_servil_coreBlockPrepared.as_batch core.slice.SliceArray.as_flattened
   simp only [hle, ↓reduceDIte, Bind.bind, bind_ok]
 
-theorem prepared_slice32_as_part_exact [host : CoreHost]
+theorem prepared_slice32_as_batch_exact [host : CoreHost]
     (s : Slice (Array U8 32#usize))
     (hfit : s.val.length * 32 ≤ Usize.max) :
     ∃ p,
-      SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_part s = ok p ∧
+      SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_batch s = ok p ∧
       p.bytes.val = (s.val.map fun a => a.val).flatten ∧
       p.bytes.val.length = s.val.length * 32 ∧
       p.message_len = 32#usize ∧
@@ -1627,14 +1576,14 @@ theorem prepared_slice32_as_part_exact [host : CoreHost]
   have hle : (s.val.map fun a => a.val).flatten.length ≤ Usize.max := by rwa [hlen]
   refine ⟨{ bytes := Slice.from (s.val.map fun a => a.val).flatten hle, message_len := 32#usize, slot := 32#usize },
           ?_, by simp, by simpa using hlen, rfl, rfl⟩
-  unfold SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_part core.slice.SliceArray.as_flattened
+  unfold SliceArrayU832.Insts.Blake3_servil_coreBlockPrepared.as_batch core.slice.SliceArray.as_flattened
   simp only [hle, ↓reduceDIte, Bind.bind, bind_ok]
 
-theorem prepared_slice64_as_part_exact [host : CoreHost]
+theorem prepared_slice64_as_batch_exact [host : CoreHost]
     (s : Slice (Array U8 64#usize))
     (hfit : s.val.length * 64 ≤ Usize.max) :
     ∃ p,
-      SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_part s = ok p ∧
+      SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_batch s = ok p ∧
       p.bytes.val = (s.val.map fun a => a.val).flatten ∧
       p.bytes.val.length = s.val.length * 64 ∧
       p.message_len = 64#usize ∧
@@ -1644,7 +1593,7 @@ theorem prepared_slice64_as_part_exact [host : CoreHost]
   have hle : (s.val.map fun a => a.val).flatten.length ≤ Usize.max := by rwa [hlen]
   refine ⟨{ bytes := Slice.from (s.val.map fun a => a.val).flatten hle, message_len := 64#usize, slot := 64#usize },
           ?_, by simp, by simpa using hlen, rfl, rfl⟩
-  unfold SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_part core.slice.SliceArray.as_flattened
+  unfold SliceArrayU864.Insts.Blake3_servil_coreBlockPrepared.as_batch core.slice.SliceArray.as_flattened
   simp only [hle, ↓reduceDIte, Bind.bind, bind_ok]
 
 end CoreVerify

@@ -62,7 +62,10 @@ use std::{
 /// The modes a walk's Pipeline takes in turn, and official BLAKE3's hash in
 /// each: a Pipeline that ignored its key or its context fails here.
 const KEY: [u8; 32] = [7; 32];
-const MODES: [Mode<'static>; 3] = [Mode::Plain, Mode::Keyed(&KEY), Mode::DeriveKey("BLAKE3-Servil Pipeline lifecycle test")];
+fn modes() -> [Mode<'static>; 3] {
+    static CTX: std::sync::OnceLock<blake3_servil_multithreaded::ContextKey> = std::sync::OnceLock::new();
+    [Mode::Plain, Mode::Keyed(&KEY), Mode::DeriveKey(CTX.get_or_init(|| blake3_servil_multithreaded::ContextKey::new("BLAKE3-Servil Pipeline lifecycle test")))]
+}
 
 struct Counter(AtomicUsize, thread::Thread);
 impl Wake for Counter {
@@ -319,11 +322,11 @@ async fn exercise() {
     for messages in 1..=3 {
         for rooms in 0..=2 {
             let limits = Limits { messages, rooms };
-            without_owners(MODES[(messages + rooms) % 3], limits, &data, &mut g).await;
+            without_owners(modes()[(messages + rooms) % 3], limits, &data, &mut g).await;
             const DEPTH: usize = 5;
             let mut digits = [0; DEPTH];
             loop {
-                let mut w = Walk::new(MODES[paths % 3], limits, &data[..ROOM_LEN + 251], &mut g);
+                let mut w = Walk::new(modes()[paths % 3], limits, &data[..ROOM_LEN + 251], &mut g);
                 let mut widths = [0; DEPTH];
                 for d in 0..DEPTH {
                     let choices = w.choices();
@@ -342,7 +345,7 @@ async fn exercise() {
     const SEED: u64 = 0x774aa90;
     eprintln!("seed {SEED:#x}");
     let mut rng = SplitMix64(SEED);
-    let mut w = Walk::new(MODES[1], Limits { messages: 3, rooms: 2 }, &data, &mut g);
+    let mut w = Walk::new(modes()[1], Limits { messages: 3, rooms: 2 }, &data, &mut g);
     for _ in 0..2300 {
         let choices = w.choices();
         w.step(choices[rng.range(choices.len())]).await;
@@ -361,7 +364,7 @@ fn run(n: usize) {
 fn a_pipeline_and_its_tokens_move_to_another_thread_mid_message() {
     blake3_servil_multithreaded::initialize_multithreaded(Some(3.try_into().unwrap()));
     let data: Vec<u8> = (0..ROOM_LEN + 37).map(|j| (j % 251) as u8).collect();
-    let mode = MODES[1];
+    let mode = modes()[1];
     let mut p = Pipeline::<usize, Vec<u8>>::new(mode, Limits { messages: 2, rooms: 2 });
     let (mut m, mut first, mut second) = block_on(async { (p.message(9, None).await, p.room().await, p.room().await) });
     first.bytes_mut().copy_from_slice(&data[..ROOM_LEN]);
@@ -382,7 +385,7 @@ fn a_pipeline_and_its_tokens_move_to_another_thread_mid_message() {
 #[test]
 fn keyed_pipeline_with_owners_and_batches_mixes_owned_and_packed() {
     blake3_servil_multithreaded::initialize_multithreaded(Some(3.try_into().unwrap()));
-    let mode = MODES[1];
+    let mode = modes()[1];
     let mut p = Pipeline::<usize, Vec<u8>, blake3_servil_multithreaded::throughput::Packed<32>>::new(mode, Limits { messages: 4, rooms: 0 });
     let owned_msg: Vec<u8> = (0..3000).map(|i| ((i * 19 + 5) & 0xff) as u8).collect();
     let mut packed = blake3_servil_multithreaded::throughput::Packed::<32>::new(1030);

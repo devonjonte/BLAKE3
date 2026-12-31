@@ -22,8 +22,7 @@ abbrev blake3_servil_core.Hash := Std.Array U8 32#usize
 inductive blake3_servil_core.Mode where
   | Plain
   | Keyed : Std.Array U8 32#usize → blake3_servil_core.Mode
-  | DeriveKey : Str → blake3_servil_core.Mode
-  | DeriveKeyWith : Std.Array U8 32#usize → blake3_servil_core.Mode
+  | DeriveKey : Std.Array U8 32#usize → blake3_servil_core.Mode
 
 /-- Value carrier for `blake3_servil_core::OutputReader` (XOF stream + 64-bit cursor). -/
 structure blake3_servil_core.OutputReader where

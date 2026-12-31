@@ -147,7 +147,7 @@ noncomputable def call (m : Mode) (own : Bool) (x : S U8) : Result (List UInt8) 
 variable {m : Mode} {k : KeyWords} {f : UInt32}
 
 /-- Set up and observe the call without assuming that hashing succeeds. -/
-theorem receiver (ready : Ready host) (mode : DomainOf host m k f) (own : Bool) (x : S U8) :
+theorem receiver (ready : Ready host) (mode : DomainOf m k f) (own : Bool) (x : S U8) :
     ∃ s : TreeHasher, (own = true → s.platform = .NEON) ∧ words s.domain.key = k ∧ s.domain.flags.val.toUInt32 = f ∧
       call m own x = Std.bind (s.hash x) (fun out => ok (out.val.map byte)) := by
   obtain ⟨p,hp⟩ := ready
@@ -158,10 +158,9 @@ theorem receiver (ready : Ready host) (mode : DomainOf host m k f) (own : Bool) 
   refine ⟨⟨d, if own then platform.Platform.NEON else p⟩,fun ho => by simp [ho],keys,flags,?_⟩
   simp only [call,init,core,bind_ok,Hash.as_bytes]
 
-/-- Raw context strings need a separate observation of `context_key`.
-    Keyed mode needs just the supplied 32 bytes. -/
+/-- All three `Mode` variants prepare in `O(1)` with zero context-derivation premise. -/
 theorem configured (ready : Ready host) (native : C1out hot)
-    (mode : DomainOf host m k f) (own : Bool) (x : S U8) (h : x.val.length ≤ 64) :
+    (mode : DomainOf m k f) (own : Bool) (x : S U8) (h : x.val.length ≤ 64) :
     call m own x = ok (Blake3.blake3 k f (bytes x.val) 32).data.toList := by
   obtain ⟨s,_,keys,flags,use⟩ := receiver ready mode own x
   obtain ⟨v,run,post⟩ := hash native s x h

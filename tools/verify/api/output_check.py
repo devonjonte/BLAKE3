@@ -61,7 +61,6 @@ OPAQUE = (
     'crate::platform::_::detect',
     'crate::platform::_::take',
     'crate::platform::_::drop',
-    'crate::throughput::context_key',
     'crate::hash_serial_blocks_on',
     'crate::hash_serial_on',
 )

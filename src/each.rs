@@ -1315,8 +1315,12 @@ mod test {
         let mut input = vec![0u8; 4 * crate::STAGE_LEN];
         crate::test::paint_test_input(&mut input);
         let key = [0x5a; 32];
-        let mut hashers =
-            [Hasher::new(Mode::Plain), Hasher::new(Mode::Keyed(&key)), Hasher::new(Mode::Plain), Hasher::new(Mode::DeriveKey("cohort separation"))];
+        let mut hashers = [
+            Hasher::new(Mode::Plain),
+            Hasher::new(Mode::Keyed(&key)),
+            Hasher::new(Mode::Plain),
+            Hasher::new(Mode::DeriveKey(&crate::ContextKey::new("cohort separation"))),
+        ];
         assert_eq!(hashers[0].domain().key(), crate::IV);
         assert_eq!(hashers[2].domain().key(), crate::IV);
         for piece in input.chunks(4096) {
@@ -1907,7 +1911,7 @@ mod test {
         for n in [2, 16, 17, 64, 128, 130] {
             for len in [0, 1, 63, 64, 65, 255, 1023, 1024, 1025, 2048, 16385] {
                 for width in [17, 256] {
-                    for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("grouped first chunk")] {
+                    for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("grouped first chunk"))] {
                         let data: Vec<Vec<u8>> = (0..n).map(|i| (0..len).map(|j| (i * 37 + j * 13) as u8).collect()).collect();
                         let mut hashers: Vec<_> = (0..n).map(|_| Hasher::new(mode)).collect();
                         for start in (0..len).step_by(width) {
@@ -2006,7 +2010,7 @@ mod test {
         let entry = crate::sme2::ffi::blake3_servil_sme2_hash16_messages_512 as *const () as usize;
         let ran = || crate::RAN_ENTRIES.with(|r| r.borrow().contains(&entry));
         let mut golden = crate::test::Golden::new("each_sme2_whole_block_table");
-        for mode in [Mode::Plain, Mode::Keyed(&secret), Mode::DeriveKey("a table of whole blocks")] {
+        for mode in [Mode::Plain, Mode::Keyed(&secret), Mode::DeriveKey(&crate::ContextKey::new("a table of whole blocks"))] {
             let mut room = core::mem::MaybeUninit::uninit();
             let (key, flags) = mode.key(&mut room);
             for len in (64usize..=1024).step_by(64) {
@@ -2106,8 +2110,15 @@ mod test {
         // Two held hashers stay below the lanes' count: each keyed one alone.
         assert_eq!(passes(&[Mode::Keyed(&a), Mode::Keyed(&b)]), 2, "a pair of keyed hashers, on either route");
         assert_eq!(passes(&[Mode::Keyed(&a); 2]), 2, "equal keys take the same two passes");
-        let derived = passes(&[Mode::DeriveKey("shared context"); 3]);
-        assert_eq!(derived, passes(&[Mode::DeriveKey("context a"), Mode::DeriveKey("context b"), Mode::DeriveKey("context c")]));
+        let derived = passes(&[Mode::DeriveKey(&crate::ContextKey::new("shared context")); 3]);
+        assert_eq!(
+            derived,
+            passes(&[
+                Mode::DeriveKey(&crate::ContextKey::new("context a")),
+                Mode::DeriveKey(&crate::ContextKey::new("context b")),
+                Mode::DeriveKey(&crate::ContextKey::new("context c"))
+            ])
+        );
         assert_eq!(derived, if independent { 1 } else { 3 }, "derived-key equality stays private");
         // Public routing and the ready-table bound fix the pass count.
         let bounded = 600usize.div_ceil(TABLE) as u64;
@@ -2130,6 +2141,7 @@ mod test {
             let inputs: Vec<Vec<u8>> =
                 (0..n).map(|i| (0..2 * crate::STAGE_LEN + i % 71).map(|j| ((i * 37 + j * 17 + (j >> 8)) % 251) as u8).collect()).collect();
             let keys: Vec<[u8; 32]> = (0..n).map(|i| core::array::from_fn(|j| (i * 37 + j * 11) as u8)).collect();
+            let dk = crate::ContextKey::new("distinct held rows");
             for flavor in 0..4 {
                 let mode = |i: usize| match flavor {
                     0 => Mode::Plain,
@@ -2138,7 +2150,7 @@ mod test {
                     _ => match i % 3 {
                         0 => Mode::Plain,
                         1 => Mode::Keyed(&keys[i]),
-                        _ => Mode::DeriveKey("distinct held rows"),
+                        _ => Mode::DeriveKey(&dk),
                     },
                 };
                 let mut hashers: Vec<_> = (0..n).map(|i| Hasher::new(mode(i))).collect();
@@ -2182,13 +2194,14 @@ mod test {
                                 key
                             })
                             .collect();
+                        let dk = crate::ContextKey::new("held key-prefix regression");
                         let mode = |i: usize| {
                             if !mixed || i % 3 == 1 {
                                 Mode::Keyed(&keys[i])
                             } else if i % 3 == 0 {
                                 Mode::Plain
                             } else {
-                                Mode::DeriveKey("held key-prefix regression")
+                                Mode::DeriveKey(&dk)
                             }
                         };
                         let mut hashers: Vec<_> = (0..n)
@@ -2245,6 +2258,7 @@ mod test {
             for n in [2usize, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
                 for flavor in 0..4 {
                     let keys: Vec<[u8; 32]> = (0..n).map(|i| core::array::from_fn(|j| (i * 37 + j * 11) as u8)).collect();
+                    let dk = crate::ContextKey::new("held parent lanes");
                     let modes: Vec<Mode<'_>> = (0..n)
                         .map(|i| match flavor {
                             0 => Mode::Plain,
@@ -2253,7 +2267,7 @@ mod test {
                             _ => match i % 3 {
                                 0 => Mode::Plain,
                                 1 => Mode::Keyed(&keys[i]),
-                                _ => Mode::DeriveKey("held parent lanes"),
+                                _ => Mode::DeriveKey(&dk),
                             },
                         })
                         .collect();
@@ -2446,7 +2460,7 @@ mod test {
         }
         let items: Vec<&[u8]> = lens.iter().enumerate().map(|(j, &l)| &input[j % 3..j % 3 + l.min(input.len() - 2)]).collect();
         let key = [9u8; 32];
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("hash_each test")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("hash_each test"))] {
             let mut out = vec![[0u8; OUT_LEN]; items.len()];
             crate::throughput::hash_each(mode, &crate::test::items(&crate::test::messages(&items), &items), &mut out);
             for (item, digest) in items.iter().zip(&out) {
@@ -2575,7 +2589,7 @@ mod test {
         let blocks = crate::test::messages(&slices);
         let items = crate::test::items(&blocks, &slices);
         let mut golden = crate::test::Golden::new("each_middle_all_chunk_counts");
-        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("each middle simd")] {
+        for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("each middle simd"))] {
             let mut out = std::vec![[0u8; OUT_LEN]; items.len()];
             crate::throughput::hash_each(mode, &items, &mut out);
             for got in &out {

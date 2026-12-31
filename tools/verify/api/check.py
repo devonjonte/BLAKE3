@@ -58,12 +58,12 @@ CLAIMS.update({'Tweak.realized': [], 'Tweak.finish': ['C1','OneBlock.Short'], 'T
 CLAIMS.update({'Dispatch.realized': [], 'Dispatch.coverage': ['Dispatch.Laws'], 'Dispatch.sme2_overlap': []})
 CLAIMS.update({'Top.place': [], 'Top.invalid': [], 'Top.last': [], 'Top.check': [],
                'Top.compatible': [], 'Top.parent': ['C1u'], 'Top.join': ['C1u'],
-               'Top.rebuild': ['C1u'], 'Top.configured': ['Ready','C1u','DomainOf']})
+               'Top.rebuild': ['C1u'], 'Top.configured': ['Ready','C1u']})
 FEWER_AXIOMS = {'ChunkProgram.checked': 'propext', 'Dispatch.realized': 'propext, Quot.sound',
                 'ChunkInput.range': 'propext, Quot.sound'}
 CLAIMS.update({'Hot.realized': [], 'Hot.arguments': [], 'Hot.too_long': [], 'Hot.route': [],
                'Hot.single': ['C1out'], 'Hot.hash': ['C1out'], 'Hot.same': ['C1out','C1','OneBlock.Short'],
-               'Hot.receiver': ['Ready','DomainOf'], 'Hot.configured': ['Ready','C1out','DomainOf']})
+               'Hot.receiver': ['Ready'], 'Hot.configured': ['Ready','C1out']})
 CLAIMS.update({'ChunkInput.'+name: [] for name in ('cover','range','used_val','arguments','refused')})
 CLAIMS.update({'ChunkProgram.checked': [], 'ChunkKernel.agreement': [], 'ChunkKernel.calls_iff': []})
 ORDINARY, UNROLLED = 'ChunkKernel.Calls false', 'ChunkKernel.Calls true'
@@ -77,9 +77,9 @@ CLAIMS.update({'HashAll.one': [UNROLLED], 'HashAll.one_plain': ['Ready',UNROLLED
                'HashAll.two': ['HashAll.Pairs','C1u'],
                'HashAll.many': ['HashAll.Available','C1','Walk.Batches'], 'HashAll.realized': [],
                'HashAll.available': ['HashAll.Flag'],
-               'HashAll.hash': ['HashAll.Inputs'], 'HashAll.configured': ['HashAll.Inputs','DomainOf'],
+               'HashAll.hash': ['HashAll.Inputs'], 'HashAll.configured': ['HashAll.Inputs'],
                'HashAll.plain': ['HashAll.Inputs'], 'HashAll.keyed': ['HashAll.Inputs'],
-               'HashAll.prepared': ['HashAll.Inputs'], 'HashAll.derive': ['HashAll.Inputs','context_key']})
+               'HashAll.derive': ['HashAll.Inputs']})
 CLAIMS['Serial.local_turn'] = []
 for name in ('short', 'plain_short', 'keyed_short', 'derive_short'):
     CLAIMS['Serial.'+name] = ['Ready', ORDINARY]

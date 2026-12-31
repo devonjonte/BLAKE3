@@ -551,13 +551,8 @@ theorem hash_xof_c2sp [rt : TreeRuntime] (hc : TreeContract rt)
       exact ⟨d.key, d.flags, some d.key, by
         unfold Mode.key Mode.key_and_flags core.mem.maybe_uninit.MaybeUninit.write domain.Domain.from_mode
         simp only [hd, domain.Domain.impl.key, domain.Domain.impl.flags, bind_ok]; rfl, hdk, hdf⟩
-    | DeriveKey ctx =>
-      obtain ⟨d, hd, hdk, hdf⟩ := hc.domain_from_mode_exact (.DeriveKey ctx)
-      exact ⟨d.key, d.flags, some d.key, by
-        unfold Mode.key Mode.key_and_flags core.mem.maybe_uninit.MaybeUninit.write domain.Domain.from_mode
-        simp only [hd, domain.Domain.impl.key, domain.Domain.impl.flags, bind_ok]; rfl, hdk, hdf⟩
-    | DeriveKeyWith ck =>
-      obtain ⟨d, hd, hdk, hdf⟩ := hc.domain_from_mode_exact (.DeriveKeyWith ck)
+    | DeriveKey ck =>
+      obtain ⟨d, hd, hdk, hdf⟩ := hc.domain_from_mode_exact (.DeriveKey ck)
       exact ⟨d.key, d.flags, some d.key, by
         unfold Mode.key Mode.key_and_flags core.mem.maybe_uninit.MaybeUninit.write domain.Domain.from_mode
         simp only [hd, domain.Domain.impl.key, domain.Domain.impl.flags, bind_ok]; rfl, hdk, hdf⟩

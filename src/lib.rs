@@ -279,6 +279,12 @@ mod test_support;
 
 mod asm;
 mod block;
+/// Convenience hashing API (`hash`, `hash_with`, `hash_xof`, `Hasher`).
+///
+/// Kept as an explicit submodule separate from [`throughput`] so callers see
+/// both ordinary slice-based hashing (`convenience`) and sustained/batched
+/// hashing (`throughput`, plus multithreaded `Pipeline` in
+/// `blake3-servil-multithreaded`).
 pub mod convenience;
 mod ct;
 mod each;
@@ -955,8 +961,8 @@ pub fn initialize() {
 /// let _ = Batch::in_place;
 /// ```
 /// ```compile_fail,E0624
-/// use blake3_servil_core::throughput::Part;
-/// let _ = Part::from_checked_slots;
+/// use blake3_servil_core::throughput::Batch;
+/// let _ = Batch::from_checked_slots;
 /// ```
 /// ```compile_fail,E0599
 /// use blake3_servil_core::throughput::TreeHasher;
@@ -1015,16 +1021,16 @@ pub mod __private {
         crate::block::blocks_per(message_len)
     }
 
-    /// Reconstruct a checked `Part` from raw slot-aligned bytes of a validated
+    /// Reconstruct a checked `Batch` from raw slot-aligned bytes of a validated
     /// `Prepared` batch (used by `blake3-servil-multithreaded`'s worker tasks; BLAKE3 #458).
     ///
     /// # Safety
     ///
-    /// Same safety contract as `Part::from_checked_slots`.
+    /// Same safety contract as `Batch::from_checked_slots`.
     #[inline]
-    pub unsafe fn part_from_checked_slots(bytes: &[u8], message_len: usize, slot: usize) -> crate::throughput::Part<'_> {
+    pub unsafe fn batch_from_checked_slots(bytes: &[u8], message_len: usize, slot: usize) -> crate::throughput::Batch<'_> {
         // Sound: caller upholds the slot-alignment and zero-padding contract.
-        unsafe { crate::throughput::Part::from_checked_slots(bytes, message_len, slot) }
+        unsafe { crate::throughput::Batch::from_checked_slots(bytes, message_len, slot) }
     }
 
     /// Borrow a single already-validated zero-padded batch slot as
@@ -1134,17 +1140,18 @@ pub mod __private {
     }
 }
 
-/// A hashed key-derivation context returned by [`throughput::context_key`],
-/// for passing to [`Mode::DeriveKeyWith`].
+/// A hashed key-derivation context constructed via [`ContextKey::new`],
+/// for passing to [`Mode::DeriveKey`].
 ///
 /// Wrapping the 32-byte key in a distinct type prevents accidentally passing a
-/// raw `[u8; 32]` key or digest where a derived context key is required, and
-/// prevents constructing a `ContextKey` except via [`throughput::context_key`]:
+/// raw `[u8; 32]` key or digest where a derived context key is required,
+/// eliminates hidden `O(|context|)` context hashing inside [`Mode`], and
+/// prevents constructing a `ContextKey` except via [`ContextKey::new`]:
 ///
 /// ```compile_fail,E0308
 /// use blake3_servil_core::Mode;
 /// let raw = [0u8; 32];
-/// let _ = Mode::DeriveKeyWith(&raw);
+/// let _ = Mode::DeriveKey(&raw);
 /// ```
 /// ```compile_fail,E0423
 /// use blake3_servil_core::ContextKey;
@@ -1172,6 +1179,27 @@ pub mod __private {
 pub struct ContextKey([u8; KEY_LEN]);
 
 impl ContextKey {
+    /// Hash a key-derivation context string in `O(context.len())` time and
+    /// return a [`ContextKey`].
+    ///
+    /// **The context string should be hardcoded, globally unique, and
+    /// application-specific.** Construct the `ContextKey` once and pass it to
+    /// [`Mode::DeriveKey`], which prepares in `O(1)` time.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # blake3_servil_core::initialize();
+    /// use blake3_servil_core::{ContextKey, Mode, convenience};
+    ///
+    /// let ck = ContextKey::new("example app 2026 key derivation");
+    /// let derived = convenience::hash_with(Mode::DeriveKey(&ck), b"key material");
+    /// assert_eq!(derived.as_bytes().len(), 32);
+    /// ```
+    pub fn new(context: &str) -> Self {
+        Self::from_bytes(crate::hash_serial(context.as_bytes(), IV, DERIVE_KEY_CONTEXT).0)
+    }
+
     /// The 32-byte derived context key.
     #[inline]
     pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
@@ -1194,7 +1222,7 @@ impl fmt::Debug for ContextKey {
 /// nothing outside `domain` can mutate them independently or pair non-IV
 /// words with plain-mode flags.
 pub(crate) mod domain {
-    use super::{CVWords, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, Mode, platform, throughput};
+    use super::{CVWords, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, Mode, platform};
 
     #[derive(Clone, Copy)]
     pub(crate) struct Domain {
@@ -1213,10 +1241,7 @@ pub(crate) mod domain {
             match mode {
                 Mode::Plain => Self::plain(),
                 Mode::Keyed(key) => Self { key: platform::words_from_le_bytes_32(key), flags: KEYED_HASH },
-                Mode::DeriveKey(context) => {
-                    Self { key: platform::words_from_le_bytes_32(throughput::context_key(context).as_bytes()), flags: DERIVE_KEY_MATERIAL }
-                }
-                Mode::DeriveKeyWith(context_key) => Self { key: platform::words_from_le_bytes_32(context_key.as_bytes()), flags: DERIVE_KEY_MATERIAL },
+                Mode::DeriveKey(context_key) => Self { key: platform::words_from_le_bytes_32(context_key.as_bytes()), flags: DERIVE_KEY_MATERIAL },
             }
         }
 
@@ -1240,15 +1265,14 @@ pub(crate) mod domain {
 pub(crate) use domain::Domain;
 
 /// Which of BLAKE3's three functions a call computes: the plain hash
-/// ([`hash`](convenience::hash)), the keyed hash, or key derivation. Every call that takes a mode runs each one at the same
-/// speed, but for `DeriveKey`, which first hashes its context string (once
-/// per call; [`DeriveKeyWith`](Mode::DeriveKeyWith) takes it hashed
-/// once for many calls).
+/// ([`hash`](convenience::hash)), the keyed hash, or key derivation (using a
+/// pre-derived [`ContextKey`] from [`ContextKey::new`]). Constructing a
+/// `ContextKey` takes `O(context.len())` time; preparing a `Mode` from an
+/// existing key or `ContextKey` takes `O(1)` time.
 ///
 /// # Trait implementations
 ///
-/// - `Clone` preserves the function selected and any borrowed key or
-///   context.
+/// - `Clone` preserves the function selected and any borrowed key.
 /// - `Copy` copies the selection without copying the bytes it borrows.
 #[derive(Clone, Copy)]
 pub enum Mode<'a> {
@@ -1256,12 +1280,9 @@ pub enum Mode<'a> {
     Plain,
     /// The keyed hash function with this key.
     Keyed(&'a [u8; KEY_LEN]),
-    /// The key derivation function with this context string; the input
-    /// is the key material.
-    DeriveKey(&'a str),
-    /// The key derivation function with its context string already hashed
-    /// ([`context_key`](throughput::context_key)); the input is the key material.
-    DeriveKeyWith(&'a ContextKey),
+    /// The key derivation function with a derived [`ContextKey`]
+    /// ([`ContextKey::new`]); the input is the key material.
+    DeriveKey(&'a ContextKey),
 }
 
 impl Mode<'_> {
@@ -1495,16 +1516,16 @@ pub(crate) fn hash_serial_on(input: &[u8], key: &CVWords, flags: u8, platform: P
 
 /// [`hash_many`] in the mode of `key` and `flags`, on the calling thread.
 #[inline]
-pub(crate) fn hash_many_serial(part: throughput::Part<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
-    hash_many_serial_from(Platform::detect(), part, key, flags, out);
+pub(crate) fn hash_many_serial(batch: throughput::Batch<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
+    hash_many_serial_from(Platform::detect(), batch, key, flags, out);
 }
 
 /// [`hash_many_serial`] from `platform` (the self-test's way in, as
 /// [`hash_serial_from`]).
 #[inline]
-fn hash_many_serial_from(platform: Platform, part: throughput::Part<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
-    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(part.message_len(), part.slot(), out.len()));
-    many::hash_many_on(part, key, flags, out, turn.platform());
+fn hash_many_serial_from(platform: Platform, batch: throughput::Batch<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
+    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
+    many::hash_many_on(batch, key, flags, out, turn.platform());
 }
 
 mod hasher;

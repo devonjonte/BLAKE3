@@ -1,10 +1,10 @@
 import Contract
 
-/-! Proofs for `platform::words_from_le_bytes_32`, `throughput::context_key`,
+/-! Proofs for `platform::words_from_le_bytes_32`, `ContextKey::new`,
     `Domain::{plain, from_mode, key, flags}`, and `TreeHasher::of_domain` across
-    all four BLAKE3 `Mode` variants (`Plain`, `Keyed`, `DeriveKey`, `DeriveKeyWith`),
-    closing both the raw-context `context_key` cut and the pure-Rust
-    `words_from_le_bytes_32` cut directly against C2SP `Blake3.lean`. -/
+    all three BLAKE3 `Mode` variants (`Plain`, `Keyed`, `DeriveKey`),
+    closing both `ContextKey::new` and pure-Rust `words_from_le_bytes_32`
+    directly against C2SP `Blake3.lean`. -/
 open Aeneas Aeneas.Std Result ControlFlow extra_api
 namespace ExtraVerify
 
@@ -209,18 +209,18 @@ private theorem flag32_eq_c2sp : UInt32.ofBitVec ((32#u8).bv.zeroExtend 32) = Bl
 private theorem flag64_eq_c2sp : UInt32.ofBitVec ((64#u8).bv.zeroExtend 32) = Blake3.DERIVE_KEY_MATERIAL := by
   decide
 
-/-- **Theorem (`ExtraVerify.context_key_c2sp`):** `throughput::context_key`
+/-- **Theorem (`ExtraVerify.context_key_c2sp`):** `ContextKey::new`
     hashes the UTF-8 bytes of `context` with `Blake3.IV` and
     `Blake3.DERIVE_KEY_CONTEXT = 32` — exact C2SP `Blake3.derive_key` stage 1. -/
 theorem context_key_c2sp [rt : ExtraRuntime] (hc : ExtraContract rt) (context : Str) :
     ∃ ck : ContextKey,
-      throughput.context_key context = ok ck ∧
+      ContextKey.new context = ok ck ∧
       bytes ck.val = Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes context.val) 32 := by
   let s : Slice U8 := context
   obtain ⟨out, hout, hbytes⟩ := hc.hash_serial_exact s IV 32#u8
   have hstr : core.str.Str.as_bytes context = ok s := rfl
   refine ⟨out, ?_, ?_⟩
-  · simp only [throughput.context_key, hstr, derive_key_context_flag, hash_serial, hout,
+  · simp only [ContextKey.new, hstr, derive_key_context_flag, hash_serial, hout,
                ContextKey.from_bytes, bind_ok]
   · rw [hbytes, iv_words_eq, flag32_eq_c2sp]
 
@@ -255,27 +255,11 @@ theorem domain_from_mode_keyed [ExtraRuntime] (k : CvBytes) :
   simp only [domain.Domain.from_mode, hout, keyed_hash_flag, bind_ok]
 
 /-- **Theorem (`ExtraVerify.domain_from_mode_derive_key`):**
-    `Domain::from_mode (Mode::DeriveKey ctx)` runs exact two-stage C2SP key
-    derivation: `wordsLE (blake3 IV DERIVE_KEY_CONTEXT ctx 32) 0 8` with
-    `flags = Blake3.DERIVE_KEY_MATERIAL`. -/
-theorem domain_from_mode_derive_key [rt : ExtraRuntime] (hc : ExtraContract rt) (ctx : Str) :
-    ∃ d : domain.Domain,
-      domain.Domain.from_mode (.DeriveKey ctx) = ok d ∧
-      cvWords d.key = Blake3.wordsLE (Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32) 0 8 ∧
-      UInt32.ofBitVec (d.flags.bv.zeroExtend 32) = Blake3.DERIVE_KEY_MATERIAL := by
-  obtain ⟨ck, hck, hck_bytes⟩ := context_key_c2sp hc ctx
-  obtain ⟨out, hout, hwords⟩ := words_from_le_bytes_32_c2sp ck
-  refine ⟨⟨out, 64#u8⟩, ?_, ?_, flag64_eq_c2sp⟩
-  · simp only [domain.Domain.from_mode, hck, ContextKey.as_bytes,
-               hout, derive_key_material_flag, bind_ok]
-  · rw [hwords, hck_bytes]
-
-/-- **Theorem (`ExtraVerify.domain_from_mode_derive_key_with`):**
-    `Domain::from_mode (Mode::DeriveKeyWith ck)` loads `wordsLE ck 0 8` with
+    `Domain::from_mode (Mode::DeriveKey ck)` loads `wordsLE ck 0 8` with
     `flags = Blake3.DERIVE_KEY_MATERIAL` with ZERO runtime assumptions. -/
-theorem domain_from_mode_derive_key_with [ExtraRuntime] (ck : ContextKey) :
+theorem domain_from_mode_derive_key [ExtraRuntime] (ck : ContextKey) :
     ∃ d : domain.Domain,
-      domain.Domain.from_mode (.DeriveKeyWith ck) = ok d ∧
+      domain.Domain.from_mode (.DeriveKey ck) = ok d ∧
       cvWords d.key = Blake3.wordsLE (bytes ck.val) 0 8 ∧
       UInt32.ofBitVec (d.flags.bv.zeroExtend 32) = Blake3.DERIVE_KEY_MATERIAL := by
   obtain ⟨out, hout, hwords⟩ := words_from_le_bytes_32_c2sp ck

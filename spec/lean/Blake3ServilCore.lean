@@ -33,16 +33,16 @@ def MAX_MESSAGE_LEN : Nat := 2 ^ 64 - 1
     offset `64 * t` (`64 * t < 2^64`, i.e., `t < 2^58`). -/
 def XOF_COUNTER_LIMIT : Nat := 2 ^ 58
 
-/-! ## Modes, Prepared Domains, and `context_key` -/
+/-! ## Modes, Prepared Domains, and `ContextKey::new` -/
 
-/-- Exact model of `blake3_servil_core::Mode<'a>`. -/
+/-- Executable byte-array model of `blake3_servil_core::Mode<'a>`, restricted
+    to its fixed-width key inputs by `Mode.valid`. -/
 inductive Mode where
   | plain
   | keyed (key : ByteArray)
-  | deriveKey (context : ByteArray)
-  | deriveKeyWith (contextKey : ByteArray)
+  | deriveKey (contextKey : ByteArray)
 
-/-- `throughput::context_key(context) -> ContextKey`:
+/-- `ContextKey::new(context) -> ContextKey`:
     32-byte key derived from `context` under `IV` with `DERIVE_KEY_CONTEXT`. -/
 def contextKey (context : ByteArray) : ByteArray :=
   Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT context OUT_LEN
@@ -52,15 +52,13 @@ structure Domain where
   key : Vector Blake3.Word 8
   flags : Blake3.Word
 
-/-- Derive the prepared 8-word key and domain flag word for `mode`. -/
+/-- Derive the prepared 8-word key and domain flag word for `mode` in `O(1)`. -/
 def Domain.fromMode : Mode → Domain
   | .plain =>
       { key := Blake3.IV, flags := 0 }
   | .keyed k =>
       { key := Blake3.wordsLE k 0 8, flags := Blake3.KEYED_HASH }
-  | .deriveKey ctx =>
-      { key := Blake3.wordsLE (contextKey ctx) 0 8, flags := Blake3.DERIVE_KEY_MATERIAL }
-  | .deriveKeyWith ck =>
+  | .deriveKey ck =>
       { key := Blake3.wordsLE ck 0 8, flags := Blake3.DERIVE_KEY_MATERIAL }
 
 /-! ## Low-level Single-Block Compression (`Compressor`) -/
@@ -281,13 +279,12 @@ structure CoreApiImpl where
   xofRead : Mode → ByteArray → Nat → Nat → ByteArray
 
 /-- Rust input-domain validity predicate for `Mode`:
-    `Mode.keyed` and `Mode.deriveKeyWith` require a 32-byte (`KEY_LEN`) key/context key;
-    `Mode.plain` and `Mode.deriveKey` accept any byte string. -/
+    `Mode.keyed` and `Mode.deriveKey` require a 32-byte (`KEY_LEN`) key/context key;
+    `Mode.plain` carries no key. -/
 def Mode.valid : Mode → Prop
   | .plain => True
   | .keyed k => k.size = KEY_LEN
-  | .deriveKey _ => True
-  | .deriveKeyWith ck => ck.size = KEY_LEN
+  | .deriveKey ck => ck.size = KEY_LEN
 
 /-- Fixed input widths accepted by `Compressor::compress_many_at<N, OUT>`
     in Rust (matching `tools/verify/api/Tweak.lean`: `16`, `32`, or `64` bytes). -/
@@ -296,8 +293,7 @@ def TweakWidth (n : Nat) : Prop :=
 
 /-- Soundness contract tying any `CoreApiImpl` to the normative C2SP BLAKE3
     specification in `Blake3ServilCore` across Rust's exact input domain:
-    - `m.valid`: `k.size = 32` for `Mode.keyed` / `Mode.deriveKeyWith` (and
-      UTF-8 bytes for `Mode.deriveKey` in Rust's `&str` type),
+    - `m.valid`: `k.size = 32` for `Mode.keyed` / `Mode.deriveKey` (`ContextKey`),
     - `inp.size ≤ 64` for `Compressor` single-block operations,
     - uniform `TweakWidth n` (`16`, `32`, or `64` bytes) for `compress_many_at`,
     - `steps < 2^32` (`u32`) and non-wrapping `u64` counters for iterated chains

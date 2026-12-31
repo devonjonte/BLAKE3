@@ -72,21 +72,17 @@ theorem bytes_digestOf (b : ByteArray) (h : b.size = 32) : bytes (digestOf b h).
 def modeKey : blake3_servil_core.Mode → Vector Blake3.Word 8
   | .Plain => Blake3.IV
   | .Keyed k => Blake3.wordsLE (bytes k.val) 0 8
-  | .DeriveKey ctx =>
-      Blake3.wordsLE (Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT (bytes ctx.val) 32) 0 8
-  | .DeriveKeyWith ck => Blake3.wordsLE (bytes ck.val) 0 8
+  | .DeriveKey ck => Blake3.wordsLE (bytes ck.val) 0 8
 
 def modeFlags : blake3_servil_core.Mode → Blake3.Word
   | .Plain => 0
   | .Keyed _ => Blake3.KEYED_HASH
   | .DeriveKey _ => Blake3.DERIVE_KEY_MATERIAL
-  | .DeriveKeyWith _ => Blake3.DERIVE_KEY_MATERIAL
 
 def modeFlagsU8 : blake3_servil_core.Mode → U8
   | .Plain => 0#u8
   | .Keyed _ => 16#u8
   | .DeriveKey _ => 64#u8
-  | .DeriveKeyWith _ => 64#u8
 
 theorem u8ToWord_modeFlagsU8 (m : blake3_servil_core.Mode) :
     u8ToWord (modeFlagsU8 m) = modeFlags m := by

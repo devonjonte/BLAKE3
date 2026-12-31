@@ -1,9 +1,9 @@
 import Key
 import Walk.Steps
 
-/-! The two native suites use the same Rust mode setup. `DomainOf` records
-    the result of the *extracted* first phase, if needed. `Entry` will
-    discharge this observation against C2SP for arbitrary context lengths. -/
+/-! Pure Rust mode setup (`Plain`, `Keyed`, `DeriveKey(&ContextKey)`).
+    All three modes prepare `(key, flags)` in `O(1)` with zero runtime
+    or hashing dependencies. -/
 open Aeneas Aeneas.Std Result actual_api actual_api.throughput Checked
 
 /-- Both `TreeHasher` and serial entry points evaluate this threshold,
@@ -18,7 +18,7 @@ namespace OneBlock
 theorem iv_words : words IV = Blake3.IV := by
   apply Vector.toList_inj.mp; rw [words_list,IV]; rfl
 
-variable [host : Runtime] [pending : Pending] [hot : RootCalls]
+variable [host : Runtime]
 
 /-- Constructor through byte accessor. The Bool chooses whether to call
     on_this_core. The only observation after as_bytes is a change of byte type. -/
@@ -36,17 +36,16 @@ noncomputable def call_trunc16 (m : Mode) (own : Bool) (x : S U8) (t : U64) : Re
   let y ← s.compress_at_16 x t
   ok (y.val.map byte)
 
-inductive DomainOf (r : Runtime) : Mode → KeyWords → UInt32 → Prop where
-  | plain : DomainOf r .Plain Blake3.IV 0
-  | keyed (k : Key) : DomainOf r (.Keyed k) (Blake3.wordsLE (bytes k.val) 0 8) Blake3.KEYED_HASH
-  | prepared (k : ContextKey) : DomainOf r (.DeriveKeyWith k)
+inductive DomainOf : Mode → KeyWords → UInt32 → Prop where
+  | plain : DomainOf .Plain Blake3.IV 0
+  | keyed (k : Key) : DomainOf (.Keyed k) (Blake3.wordsLE (bytes k.val) 0 8) Blake3.KEYED_HASH
+  | derive (k : ContextKey) : DomainOf (.DeriveKey k)
       (Blake3.wordsLE (bytes k.val) 0 8) Blake3.DERIVE_KEY_MATERIAL
-  | context (s : Str) (k : ContextKey) (got : @context_key r pending hot s = ok k) :
-      DomainOf r (.DeriveKey s) (Blake3.wordsLE (bytes k.val) 0 8) Blake3.DERIVE_KEY_MATERIAL
 
 variable {m : Mode} {k : KeyWords} {f : UInt32}
 
-theorem load (mode : DomainOf host m k f) :
+omit host in
+theorem load (mode : DomainOf m k f) :
     ∃ d, domain.Domain.from_mode m = ok d ∧ words d.key = k ∧ d.flags.val.toUInt32 = f := by
   have keyed : KEYED_HASH = ok 16#u8 := by rw [KEYED_HASH]; rfl
   have derive : DERIVE_KEY_MATERIAL = ok 64#u8 := by rw [DERIVE_KEY_MATERIAL]; rfl
@@ -55,26 +54,24 @@ theorem load (mode : DomainOf host m k f) :
   | keyed p =>
     refine ⟨⟨KeyLoad.cv p,16#u8⟩,?_,KeyLoad.layout p,rfl⟩
     simp only [domain.Domain.from_mode,KeyLoad.load,keyed,bind_ok]
-  | prepared p =>
+  | derive p =>
     refine ⟨⟨KeyLoad.cv p,64#u8⟩,?_,KeyLoad.layout p,rfl⟩
     simp only [domain.Domain.from_mode,ContextKey.as_bytes,KeyLoad.load,derive,bind_ok]
-  | context s p got =>
-    refine ⟨⟨KeyLoad.cv p,64#u8⟩,?_,KeyLoad.layout p,rfl⟩
-    simp only [domain.Domain.from_mode,got,ContextKey.as_bytes,KeyLoad.load,derive,bind_ok]
 
-theorem setup {p : platform.Platform} (det : platform.Platform.detect = ok p) (mode : DomainOf host m k f) :
+theorem setup {p : platform.Platform} (det : platform.Platform.detect = ok p) (mode : DomainOf m k f) :
     ∃ d, TreeHasher.new m = ok ⟨d, p⟩ ∧ words d.key = k ∧ d.flags.val.toUInt32 = f := by
   obtain ⟨d,found,key,flags⟩ := load mode
   exact ⟨d,by rw [TreeHasher.new,det,bind_ok,found,bind_ok],key,flags⟩
 
-theorem setup_compressor {p : platform.Platform} (det : platform.Platform.detect = ok p) (mode : DomainOf host m k f) :
+theorem setup_compressor {p : platform.Platform} (det : platform.Platform.detect = ok p) (mode : DomainOf m k f) :
     ∃ d, Compressor.new m = ok ⟨d, p⟩ ∧ words d.key = k ∧ d.flags.val.toUInt32 = f := by
   obtain ⟨d,found,key,flags⟩ := load mode
   exact ⟨d,by rw [Compressor.new,det,bind_ok,found,bind_ok],key,flags⟩
 
+omit host in
 /-- `Mode::key` borrows the IV and leaves scratch unchanged for `Plain`.
     Every other mode writes the returned key, including a derived key. -/
-theorem scratch (mode : DomainOf host m k f) (room : Option CV) :
+theorem scratch (mode : DomainOf m k f) (room : Option CV) :
     ∃ v t, m.key room = ok ((v,t),match m with | .Plain => room | _ => some v) ∧
       words v = k ∧ t.val.toUInt32 = f := by
   obtain ⟨d,found,key,flags⟩ := load mode

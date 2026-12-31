@@ -1,25 +1,24 @@
 import Contract
 
 /-! Proofs for `threads/src/lanes.rs`:
-    - `lanes::parts` and `lanes::whole` exact 4-mode register-passing bijection
+    - `lanes::parts` and `lanes::whole` exact 3-mode register-passing bijection
     - `lanes::next_piece_len` exact power-of-two piece sizing in `[8 KiB, 128 KiB]` -/
 open Aeneas Aeneas.Std Result threads_api Checked
 namespace ThreadsVerify
 
 /-- **Theorem (`ThreadsVerify.mode_parts_whole_roundtrip`):** Splitting any
     `Mode` with `lanes::parts` and reconstructing with `lanes::whole` is an
-    exact identity across all four BLAKE3 modes (`Plain`, `Keyed`, `DeriveKey`,
-    `DeriveKeyWith`). -/
+    exact identity across all three BLAKE3 modes (`Plain`, `Keyed`, `DeriveKey`). -/
 theorem mode_parts_whole_roundtrip [ThreadsRuntime] (m : blake3_servil_core.Mode) :
-    (do let (k, key, ck, ctx) ← lanes.parts m; lanes.whole k key ck ctx) = ok m := by
+    (do let (k, key, ck) ← lanes.parts m; lanes.whole k key ck) = ok m := by
   cases m <;> simp [lanes.parts, lanes.whole, core.option.Option.expect]
 
 /-- **Theorem (`ThreadsVerify.mode_whole_missing_key_refused`):** Calling
-    `lanes::whole` with `Kind::Keyed` and `None` key, or `Kind::DeriveKeyWith`
+    `lanes::whole` with `Kind::Keyed` and `None` key, or `Kind::DeriveKey`
     and `None` context key, fails closed with `panic`. -/
-theorem mode_whole_missing_key_refused [ThreadsRuntime] (ctx : Str) :
-    lanes.whole .Keyed none none ctx = fail .panic ∧
-    lanes.whole .DeriveKeyWith none none ctx = fail .panic := by
+theorem mode_whole_missing_key_refused [ThreadsRuntime] :
+    lanes.whole .Keyed none none = fail .panic ∧
+    lanes.whole .DeriveKey none none = fail .panic := by
   constructor <;> simp [lanes.whole, core.option.Option.expect]
 
 private theorem min_piece_len_const : lanes.MIN_PIECE_LEN = ok 8192#usize := by

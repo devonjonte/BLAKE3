@@ -19,8 +19,7 @@ use blake3_servil_core::{
     Hash, Mode,
     convenience::{Hasher, hash, hash_with, hash_xof},
     throughput::{
-        Batch, Block, Blocks, Compressor, MerklePaths, TreeHasher, context_key, finalize_each, hash_blocks, hash_each, hash_many, hash_many_keyed_one,
-        update_each,
+        Batch, Block, Blocks, Compressor, MerklePaths, TreeHasher, finalize_each, hash_blocks, hash_each, hash_many, hash_many_keyed_one, update_each,
     },
 };
 
@@ -98,7 +97,7 @@ impl Scratch {
 fn run_all_core_apis_digest(s: &mut Scratch) -> Hash {
     let key = [0xA5u8; 32];
     let ctx = "blake3-servil seccomp strict context";
-    let prepared_ctx = context_key(ctx);
+    let prepared_ctx = blake3_servil_core::ContextKey::new(ctx);
     let mut acc = Hasher::new(Mode::Plain);
 
     // 1. convenience::{hash, hash_with, hash_xof} + OutputReader (incl. >= 2 KiB XOF & 256 KiB flat walk)
@@ -107,8 +106,8 @@ fn run_all_core_apis_digest(s: &mut Scratch) -> Hash {
     }
     acc.update(hash_with(Mode::Plain, &s.buf_256k[..4096]).as_bytes());
     acc.update(hash_with(Mode::Keyed(&key), &s.buf_256k[..4096]).as_bytes());
-    acc.update(hash_with(Mode::DeriveKey(ctx), &s.buf_256k[..4096]).as_bytes());
-    acc.update(hash_with(Mode::DeriveKeyWith(&prepared_ctx), &s.buf_256k[..4096]).as_bytes());
+    acc.update(hash_with(Mode::DeriveKey(&prepared_ctx), &s.buf_256k[..4096]).as_bytes());
+    acc.update(hash_with(Mode::DeriveKey(&prepared_ctx), &s.buf_256k[..4096]).as_bytes());
 
     let mut xof_reader = hash_xof(Mode::Plain, &s.buf_256k[..2050]);
     xof_reader.set_position(37);
@@ -135,7 +134,7 @@ fn run_all_core_apis_digest(s: &mut Scratch) -> Hash {
     acc.update(many_out.as_flattened());
     hash_many(Mode::Keyed(&key), &s.in32[..], &mut many_out);
     acc.update(many_out.as_flattened());
-    hash_many(Mode::DeriveKeyWith(&prepared_ctx), &s.in64[..], &mut many_out);
+    hash_many(Mode::DeriveKey(&prepared_ctx), &s.in64[..], &mut many_out);
     acc.update(many_out.as_flattened());
 
     let batch = Batch::from_blocks_with(&mut s.batch_storage, 2000, |i, dst| {
@@ -206,7 +205,7 @@ fn run_all_core_apis_digest(s: &mut Scratch) -> Hash {
     // 6. throughput::{update_each, finalize_each, hash_each}
     s.hashers[0] = Hasher::new(Mode::Plain);
     s.hashers[1] = Hasher::new(Mode::Keyed(&[0x42; 32]));
-    s.hashers[2] = Hasher::new(Mode::DeriveKey("seccomp-test-ctx"));
+    s.hashers[2] = Hasher::new(Mode::DeriveKey(&blake3_servil_core::ContextKey::new("seccomp-test-ctx")));
     s.hashers[3] = Hasher::new(Mode::Plain).on_this_core();
     update_each(
         &mut *s.hashers,

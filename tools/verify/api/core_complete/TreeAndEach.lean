@@ -775,7 +775,7 @@ def PartZeroPadded (bs : List U8) (len slot : Nat) : Prop :=
 /-- Valid `Part` slot geometry checked before the trailing-zero padding assertion in
     `many::assert_slots`: valid rounded or packed (16/32 B) slot width and exact
     divisibility `bytes.len % slot = 0`. -/
-def PartGeometry (p : block.Part) : Prop :=
+def PartGeometry (p : block.Batch) : Prop :=
   blocksPerNat p.message_len.val * 64 ≤ UScalar.max .Usize ∧
   (p.slot.val = blocksPerNat p.message_len.val * 64 ∨
     ((p.message_len.val = 16 ∨ p.message_len.val = 32) ∧ p.slot.val = p.message_len.val)) ∧
@@ -786,30 +786,30 @@ def PartGeometry (p : block.Part) : Prop :=
     `message_len % 64 ≠ 0 ∧ slot ≠ message_len` (so legal empty-message batches with
     arbitrary nonzero backing storage, exact-block-multiple messages, and packed
     16/32 B slices are all included). -/
-def PartValid (p : block.Part) : Prop :=
+def PartValid (p : block.Batch) : Prop :=
   PartGeometry p ∧
   (p.message_len.val % 64 = 0 ∨ p.slot.val = p.message_len.val ∨
     PartZeroPadded p.bytes.val p.message_len.val p.slot.val)
 
 /-- Message `j` inside `p : Part` (`p.bytes[j * p.slot ..][.. p.message_len]`). -/
-def partMessage (p : block.Part) (j : Nat) : List U8 :=
+def partMessage (p : block.Batch) (j : Nat) : List U8 :=
   (p.bytes.val.drop (j * p.slot.val)).take p.message_len.val
 
-private theorem partGeom_slot_pos (p : block.Part) (hg : PartGeometry p) : 0 < p.slot.val := by
+private theorem partGeom_slot_pos (p : block.Batch) (hg : PartGeometry p) : 0 < p.slot.val := by
   rcases hg.2.1 with h | ⟨h16 | h32, hs⟩
   · rw [h]; unfold blocksPerNat; omega
   · omega
   · omega
 
-private theorem partGeom_len_le_slot (p : block.Part) (hg : PartGeometry p) : p.message_len.val ≤ p.slot.val := by
+private theorem partGeom_len_le_slot (p : block.Batch) (hg : PartGeometry p) : p.message_len.val ≤ p.slot.val := by
   rcases hg.2.1 with h | ⟨_, hs⟩
   · rw [h]; unfold blocksPerNat; omega
   · omega
 
-private theorem partValid_slot_pos (p : block.Part) (hv : PartValid p) : 0 < p.slot.val :=
+private theorem partValid_slot_pos (p : block.Batch) (hv : PartValid p) : 0 < p.slot.val :=
   partGeom_slot_pos p hv.1
 
-private theorem partValid_len_le_slot (p : block.Part) (hv : PartValid p) : p.message_len.val ≤ p.slot.val :=
+private theorem partValid_len_le_slot (p : block.Batch) (hv : PartValid p) : p.message_len.val ≤ p.slot.val :=
   partGeom_len_le_slot p hv.1
 
 private theorem many_slot_len_exact (len : Usize)
@@ -903,7 +903,7 @@ private theorem chunksExact_all_zeros (chunks : List (Slice U8)) (rem : Slice U8
         { chunks := c :: cs, remainder := rem } { chunks := cs, remainder := rem } len len c rfl rfl hcall]
     exact hce'
 
-private theorem many_assert_slots_valid (p : block.Part) (count : Usize)
+private theorem many_assert_slots_valid (p : block.Batch) (count : Usize)
     (hv : PartValid p) (hlen : p.bytes.val.length = p.slot.val * count.val) :
     many.assert_slots p.bytes p.message_len p.slot count = ok () := by
   have hslot_pos := partValid_slot_pos p hv
@@ -979,7 +979,7 @@ private theorem many_assert_slots_valid (p : block.Part) (count : Usize)
   rw [hcheck1, bind_ok]
   simp only [hcm, Std.lift, hboth, ↓reduceIte, Bind.bind, bind_ok]
 
-private theorem many_assert_slots_refuses_mismatch (p : block.Part) (count : Usize)
+private theorem many_assert_slots_refuses_mismatch (p : block.Batch) (count : Usize)
     (hg : PartGeometry p) (hne : count.val ≠ p.bytes.val.length / p.slot.val) :
     many.assert_slots p.bytes p.message_len p.slot count = fail panic := by
   have hslot_pos := partGeom_slot_pos p hg
@@ -1021,12 +1021,12 @@ private theorem many_assert_slots_refuses_mismatch (p : block.Part) (count : Usi
              core.fmt.Arguments.from_str, core.fmt.Arguments, Bind.bind, bind_ok]
 
 private theorem many_hash_many_on_refuses_mismatch [host : CoreHost]
-    (p : block.Part) (key : Array U32 8#usize) (flags : U8)
+    (p : block.Batch) (key : Array U32 8#usize) (flags : U8)
     (out : Slice (Array U8 32#usize)) (plat : platform.Platform)
     (hg : PartGeometry p) (hne : out.val.length ≠ p.bytes.val.length / p.slot.val) :
     many.hash_many_on p key flags out plat = fail panic := by
   have hass := many_assert_slots_refuses_mismatch p out.len hg (by simpa [Slice.len] using hne)
-  unfold many.hash_many_on block.Part.impl.bytes block.Part.impl.message_len block.Part.impl.slot trace.ran
+  unfold many.hash_many_on block.Batch.impl.bytes block.Batch.impl.message_len block.Batch.impl.slot trace.ran
   simp only [Bind.bind, bind_ok]
   by_cases h64 : p.message_len = BLOCK_LEN
   · rw [ite_pos h64]
@@ -1036,7 +1036,7 @@ private theorem many_hash_many_on_refuses_mismatch [host : CoreHost]
   · rw [ite_neg h64, hass, bind_fail]
 
 private theorem many_hash_many_on_exact [host : CoreHost]
-    (p : block.Part) (key : Array U32 8#usize) (flags : U8)
+    (p : block.Batch) (key : Array U32 8#usize) (flags : U8)
     (out : Slice (Array U8 32#usize)) (plat : platform.Platform)
     (digestSpec : List U8 → Array U8 32#usize)
     (hv : PartValid p) (heq : out.val.length = p.bytes.val.length / p.slot.val)
@@ -1114,7 +1114,7 @@ private theorem many_hash_many_on_exact [host : CoreHost]
           rw [hidx, bind_ok, hash_serial_on, hserial, bind_ok, bind_ok]
       · have hj0 : j = 0 := by simp [out'] at hj; omega
         subst hj0; simp [out', msg0, partMessage]
-  unfold many.hash_many_on block.Part.impl.bytes block.Part.impl.message_len block.Part.impl.slot trace.ran
+  unfold many.hash_many_on block.Batch.impl.bytes block.Batch.impl.message_len block.Batch.impl.slot trace.ran
   simp only [Bind.bind, bind_ok]
   by_cases h64 : p.message_len = BLOCK_LEN
   · rw [ite_pos h64]
@@ -1142,15 +1142,15 @@ private theorem many_hash_many_on_exact [host : CoreHost]
     panics via `many::assert_slots` whenever `out.len ≠ part.len`. -/
 theorem tree_hasher_hash_many_refuses_mismatch [host : CoreHost] {P : Type}
     (inst : block.Prepared P) (th : throughput.TreeHasher) (batch : P)
-    (out : Slice (Array U8 32#usize)) (p : block.Part)
+    (out : Slice (Array U8 32#usize)) (p : block.Batch)
     (useSme2 : Bool) (turn : platform.Sme2Turn) (plat : platform.Platform)
-    (has : inst.as_part batch = ok p)
+    (has : inst.as_batch batch = ok p)
     (hg : PartGeometry p) (hne : out.val.length ≠ p.bytes.val.length / p.slot.val)
     (hsme : host.many_sme2_sized p.message_len p.slot out.len = ok useSme2)
     (hturn : host.tree_turn_if th useSme2 = ok turn)
     (hplat : host.sme2_platform turn = ok plat) :
     throughput.TreeHasher.hash_many inst th batch out = fail panic := by
-  unfold throughput.TreeHasher.hash_many block.Part.impl.message_len block.Part.impl.slot
+  unfold throughput.TreeHasher.hash_many block.Batch.impl.message_len block.Batch.impl.slot
     domain.Domain.impl.key domain.Domain.impl.flags
   simp only [many.sme2_sized, throughput.TreeHasher.turn_if, platform.Sme2Turn.impl.platform,
              has, hsme, hturn, hplat, Bind.bind, bind_ok,
@@ -1162,10 +1162,10 @@ theorem tree_hasher_hash_many_refuses_mismatch [host : CoreHost] {P : Type}
     `out'.len = out.len` across empty, singleton, 64B block-run, and general multi-lane paths. -/
 theorem tree_hasher_hash_many_exact [host : CoreHost] {P : Type}
     (inst : block.Prepared P) (th : throughput.TreeHasher) (batch : P)
-    (out : Slice (Array U8 32#usize)) (p : block.Part)
+    (out : Slice (Array U8 32#usize)) (p : block.Batch)
     (useSme2 : Bool) (turn : platform.Sme2Turn) (plat : platform.Platform)
     (digestSpec : List U8 → Array U8 32#usize)
-    (has : inst.as_part batch = ok p)
+    (has : inst.as_batch batch = ok p)
     (hv : PartValid p) (heq : out.val.length = p.bytes.val.length / p.slot.val)
     (hsme : host.many_sme2_sized p.message_len p.slot out.len = ok useSme2)
     (hturn : host.tree_turn_if th useSme2 = ok turn)
@@ -1186,7 +1186,7 @@ theorem tree_hasher_hash_many_exact [host : CoreHost] {P : Type}
   obtain ⟨out', hrun, hlen', hat⟩ :=
     many_hash_many_on_exact p th.domain.key th.domain.flags out plat digestSpec hv heq hserial hblock hmulti
   refine ⟨out', ?_, hlen', hat⟩
-  unfold throughput.TreeHasher.hash_many block.Part.impl.message_len block.Part.impl.slot
+  unfold throughput.TreeHasher.hash_many block.Batch.impl.message_len block.Batch.impl.slot
     domain.Domain.impl.key domain.Domain.impl.flags
   simp only [many.sme2_sized, throughput.TreeHasher.turn_if, platform.Sme2Turn.impl.platform,
              has, hsme, hturn, hplat, hrun, Bind.bind, bind_ok]
@@ -1260,22 +1260,16 @@ private theorem mode_key_exact [host : CoreHost] (mode : Mode)
     unfold Mode.key Mode.key_and_flags domain.Domain.from_mode
       domain.Domain.impl.key domain.Domain.impl.flags core.mem.maybe_uninit.MaybeUninit.write
     simp only [hdom, Bind.bind, bind_ok]; rfl
-  | DeriveKeyWith _ =>
-    obtain ⟨dom, hdom, rfl, rfl⟩ := hmode
-    refine ⟨some dom.key, ?_⟩
-    unfold Mode.key Mode.key_and_flags domain.Domain.from_mode
-      domain.Domain.impl.key domain.Domain.impl.flags core.mem.maybe_uninit.MaybeUninit.write
-    simp only [hdom, Bind.bind, bind_ok]; rfl
 
 /-- **Theorem (`throughput_hash_many_refuses_mismatch`):** `throughput::hash_many`
     panics via `many::assert_slots` whenever `out.len ≠ part.len`. -/
 theorem throughput_hash_many_refuses_mismatch [host : CoreHost] {P : Type}
     (inst : block.Prepared P) (mode : Mode) (batch : P)
-    (out : Slice (Array U8 32#usize)) (p : block.Part)
+    (out : Slice (Array U8 32#usize)) (p : block.Batch)
     (key : Array U32 8#usize) (flags : U8)
     (detPlat turnPlat : platform.Platform) (useSme2 : Bool) (turn : platform.Sme2Turn)
     (hmode : ModeKeySpec mode key flags)
-    (has : inst.as_part batch = ok p)
+    (has : inst.as_batch batch = ok p)
     (hg : PartGeometry p) (hne : out.val.length ≠ p.bytes.val.length / p.slot.val)
     (hdet : host.detect = ok detPlat)
     (hsme : host.many_sme2_sized p.message_len p.slot out.len = ok useSme2)
@@ -1285,9 +1279,9 @@ theorem throughput_hash_many_refuses_mismatch [host : CoreHost] {P : Type}
   obtain ⟨room', hkey⟩ := mode_key_exact mode key flags hmode
   unfold throughput.hash_many core.mem.maybe_uninit.MaybeUninit.uninit
   rw [bind_ok, hkey, bind_ok]
-  change (do let p1 ← inst.as_part batch; hash_many_serial p1 key flags out) = _
+  change (do let p1 ← inst.as_batch batch; hash_many_serial p1 key flags out) = _
   rw [has, m_ok_bind]
-  unfold hash_many_serial hash_many_serial_from block.Part.impl.message_len block.Part.impl.slot
+  unfold hash_many_serial hash_many_serial_from block.Batch.impl.message_len block.Batch.impl.slot
   simp only [platform.Platform.detect, many.sme2_sized, platform.Sme2Turn.take,
              platform.Sme2Turn.impl.platform, hdet, hsme, htake, hplat, Bind.bind, bind_ok,
              many_hash_many_on_refuses_mismatch p key flags out turnPlat hg hne]
@@ -1298,12 +1292,12 @@ theorem throughput_hash_many_refuses_mismatch [host : CoreHost] {P : Type}
     `out'[j] = digestSpec (partMessage p j)` with `out'.len = out.len`. -/
 theorem throughput_hash_many_exact [host : CoreHost] {P : Type}
     (inst : block.Prepared P) (mode : Mode) (batch : P)
-    (out : Slice (Array U8 32#usize)) (p : block.Part)
+    (out : Slice (Array U8 32#usize)) (p : block.Batch)
     (key : Array U32 8#usize) (flags : U8)
     (detPlat turnPlat : platform.Platform) (useSme2 : Bool) (turn : platform.Sme2Turn)
     (digestSpec : List U8 → Array U8 32#usize)
     (hmode : ModeKeySpec mode key flags)
-    (has : inst.as_part batch = ok p)
+    (has : inst.as_batch batch = ok p)
     (hv : PartValid p) (heq : out.val.length = p.bytes.val.length / p.slot.val)
     (hdet : host.detect = ok detPlat)
     (hsme : host.many_sme2_sized p.message_len p.slot out.len = ok useSme2)
@@ -1328,9 +1322,9 @@ theorem throughput_hash_many_exact [host : CoreHost] {P : Type}
   refine ⟨out', ?_, hlen', hat⟩
   unfold throughput.hash_many core.mem.maybe_uninit.MaybeUninit.uninit
   rw [bind_ok, hkey, bind_ok]
-  change (do let p1 ← inst.as_part batch; hash_many_serial p1 key flags out) = _
+  change (do let p1 ← inst.as_batch batch; hash_many_serial p1 key flags out) = _
   rw [has, m_ok_bind]
-  unfold hash_many_serial hash_many_serial_from block.Part.impl.message_len block.Part.impl.slot
+  unfold hash_many_serial hash_many_serial_from block.Batch.impl.message_len block.Batch.impl.slot
   simp only [platform.Platform.detect, many.sme2_sized, platform.Sme2Turn.take,
              platform.Sme2Turn.impl.platform, hdet, hsme, htake, hplat, hrun, Bind.bind, bind_ok]
 
@@ -2679,7 +2673,6 @@ theorem compressor_on_this_core_exact [CoreHost] (c : throughput.Compressor) :
     mismatched 1-element output slice. -/
 theorem hash_many_nonzero_empty_batch_exact [host : CoreHost]
     (th : throughput.TreeHasher) (mode : Mode)
-    (ffBlk : block.Block) (hff : ffBlk.val = List.replicate 64 255#u8)
     (rawBytes : Slice U8) (hraw : rawBytes.val = List.replicate 128 255#u8)
     (key : Array U32 8#usize) (flags : U8)
     (detPlat turnPlat thPlat : platform.Platform)
@@ -2706,8 +2699,7 @@ theorem hash_many_nonzero_empty_batch_exact [host : CoreHost]
       host.many_hash_many_multi_checked rawBytes 0#usize 64#usize key flags out2 turnPlat = ok out' ∧
       out'.val.length = 2 ∧
       ∀ j (hj : j < out'.val.length), out'.val[j]'hj = digestM []) :
-    let batch : block.Batch :=
-      { blocks := Slice.from [ffBlk, ffBlk] (by simp; scalar_tac), message_len := 0#usize }
+    let batch : block.Batch := { bytes := rawBytes, message_len := 0#usize, slot := 64#usize }
     (∃ out',
       throughput.TreeHasher.hash_many block.Batch.Insts.Blake3_servil_coreBlockPrepared th batch out2 = ok out' ∧
       out'.val.length = 2 ∧ ∀ j (hj : j < out'.val.length), out'.val[j]'hj = digestTh []) ∧
@@ -2718,28 +2710,12 @@ theorem hash_many_nonzero_empty_batch_exact [host : CoreHost]
   intro batch
   have hfit64 : blocksPerNat 0 * 64 ≤ UScalar.max .Usize := by
     unfold blocksPerNat; scalar_tac
-  have hflat : flattenBlocks batch.blocks.val = rawBytes.val := by
-    simp only [batch, Slice.from_val, flattenBlocks, List.map_cons, List.map_nil,
-               List.flatten_cons, List.flatten_nil, List.append_nil, hff, hraw]
-    exact (List.replicate_add 64 64 255#u8).symm
-  let p : block.Part := { bytes := rawBytes, message_len := 0#usize, slot := 64#usize }
-  have has : block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_part batch = ok p := by
-    rw [prepared_batch_as_part_exact]
-    have hfit128 : batch.blocks.val.length * 64 ≤ UScalar.max .Usize := by
-      simp only [batch, Slice.from_val, List.length_cons, List.length_nil]; scalar_tac
-    obtain ⟨p0, hp0, hpb, _, hpm, hps⟩ := batch_as_part_exact batch hfit128 hfit64
-    rw [hp0]; congr 1
-    cases p0 with
-    | mk bytes message_len slot =>
-      dsimp only at hpb hpm hps
-      subst hpm
-      refine congrArg₂ (fun b s => ({ bytes := b, message_len := 0#usize, slot := s } : block.Part))
-        (Slice.ext _ _ (hpb.trans hflat))
-        (UScalar.eq_of_val_eq (by rw [hps]; simp only [batch, UScalar.ofNatCore_val_eq, blocksPerNat]; decide))
+  let p : block.Batch := { bytes := rawBytes, message_len := 0#usize, slot := 64#usize }
+  have has : block.Batch.Insts.Blake3_servil_coreBlockPrepared.as_batch batch = ok p := rfl
   have hp_len : p.bytes.val.length = 128 := by simp only [p, hraw, List.length_replicate]
   have hp_slot : p.slot.val = 64 := rfl
   have hg : PartGeometry p :=
-    ⟨hfit64, Or.inl (by simp only [p, blocksPerNat, UScalar.ofNatCore_val_eq]; decide), by rw [hp_len, hp_slot]⟩
+    ⟨hfit64, Or.inl (by change (64#usize : Usize).val = blocksPerNat (0#usize : Usize).val * 64; unfold blocksPerNat; decide), by rw [hp_len, hp_slot]⟩
   have hv : PartValid p := ⟨hg, Or.inl rfl⟩
   have hpm_nil : ∀ j, partMessage p j = [] := fun j => by simp only [partMessage, p, UScalar.ofNatCore_val_eq, List.take_zero]
   refine ⟨?_, ?_, ?_⟩

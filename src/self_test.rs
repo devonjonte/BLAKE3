@@ -206,18 +206,18 @@ fn many(platform: Platform, messages: &[u8], offset: usize, len: usize, out: &mu
     // Sound: `buffer` is zero-initialized, `batch` spans `count` whole
     // `slot`-byte slots (`slot = slot_len(len)`), and only `message[..len]`
     // was written so trailing padding bytes `message[len..slot]` remain zero.
-    let part = unsafe { crate::throughput::Part::from_checked_slots(batch, len, slot) };
+    let batch = unsafe { crate::throughput::Batch::from_checked_slots(batch, len, slot) };
     #[cfg(target_arch = "aarch64")]
     let sme2_verified = if matches!(platform, Platform::SME2) && len == crate::BLOCK_LEN && count >= 2 {
         let turn = crate::platform::Sme2Turn::take(platform, true);
-        crate::many::hash_run(batch, crate::IV, 0, &mut digests[..count], turn.platform())
+        crate::many::hash_run(batch.bytes(), crate::IV, 0, &mut digests[..count], turn.platform())
     } else {
-        crate::hash_many_serial_from(platform, part, crate::IV, 0, &mut digests[..count]);
+        crate::hash_many_serial_from(platform, batch, crate::IV, 0, &mut digests[..count]);
         false
     };
     #[cfg(not(target_arch = "aarch64"))]
     let sme2_verified = {
-        crate::hash_many_serial_from(platform, part, crate::IV, 0, &mut digests[..count]);
+        crate::hash_many_serial_from(platform, batch, crate::IV, 0, &mut digests[..count]);
         false
     };
     for (to, digest) in out.chunks_mut(crate::OUT_LEN).zip(&digests) {

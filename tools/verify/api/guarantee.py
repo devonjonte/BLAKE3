@@ -24,7 +24,7 @@ SPEC = 'Blake3.'
 RUST = 'actual_api.'
 # Callable public items. Type names and their fields are in most statements and say nothing.
 PUBLIC = ('convenience.hash', 'convenience.hash_with', 'convenience.hash_xof', 'throughput.hash_blocks',
-          'throughput.hash_many', 'throughput.context_key', 'throughput.TreeHasher.hash',
+          'throughput.hash_many', 'ContextKey.new', 'throughput.TreeHasher.hash',
           'throughput.TreeHasher.root_hash', 'throughput.Compressor.compress_at',
           'throughput.Compressor.compress_at_16',
           'throughput.Compressor.compress_many_at', 'initialize')
@@ -77,10 +77,6 @@ PREMISES = {
     'Tweak.Groups': (ASSUMED, 'the grouped tweak kernel returns a bounded prefix of its row'),
     'OneBlock.Short': (CHECKED, ARM, 'the AArch64 <= 32 B one-block kernels in the archive (`compress_at16`/`compress_at32`) return the requested 16- or 32-byte C2SP root prefix; `compress_one_at_le32` zero-pads and passes exact arguments for all lengths 0..=32 (probe build)'),
     'Dispatch.Laws': (ASSUMED, 'a premise of the theorem; read it there'),
-    # Both are theorems for every mode and context string (`Entry.mode`, `Entry.context`); see DERIVED.
-    # Only a raw context string (`Mode::DeriveKey`) needs the first phase, an ordinary hash of the string.
-    'DomainOf': (BUNDLE, ('Serial.Lower',)),
-    'context_key': (BUNDLE, ('Serial.Lower',)),
     # Lean-kernel-checked assumption records defined in `Guarantee.lean` (checked directly by
     # `leanchecker` + `leanchecker-paranoid` with zero extra axioms).
     'Guarantee.CallerObligation': (BUNDLE, ('Ready',)),
@@ -94,8 +90,6 @@ FAMILY = {'check.py': 'aarch64'}
 # A bundle that stands for a checked theorem: label -> (theorem, the definition its statement must name).
 # The theorem's declared premises must be exactly the bundle's members.
 DERIVED = {'C1out': ('ChunkKernel.one', 'Hot.C1out'),
-           'DomainOf': ('Entry.mode', 'OneBlock.DomainOf'),
-           'context_key': ('Entry.context', 'actual_api.throughput.context_key'),
            'HashAll.Available': ('HashAll.available', 'HashAll.Available')}
 FLAG = {'aarch64': ARM, 'x86': X86}
 # The parameters through which the extracted Rust reaches anything outside it.
@@ -117,7 +111,6 @@ NAMED = {
     'HashAll.Available': ('HashAll.Available',), 'HashAll.Flag': ('HashAll.Flag',),
     'Walk.Batches': (KERNELS,), 'Serial.Prefetch': ('Serial.Prefetch',), 'Tweak.Groups': ('Tweak.Groups',),
     'OneBlock.Short': ('OneBlock.Short',),
-    'DomainOf': ('OneBlock.DomainOf',), 'context_key': ('actual_api.throughput.context_key',),
     'Guarantee.CallerObligation': ('Guarantee.CallerObligation',),
     'Guarantee.StdAxioms': ('Guarantee.StdAxioms',),
     'Guarantee.MachineChecked': ('Guarantee.MachineChecked',),

@@ -48,11 +48,12 @@ impl SplitMix64 {
 const EDGES: [usize; 8] = [0, 1, 64, 1024, 1025, 16383, 16384, 16385];
 const CONTEXT: &str = "BLAKE3-Servil lifecycle test";
 fn mode(i: usize) -> Mode<'static> {
+    static CTX: std::sync::OnceLock<blake3_servil_core::ContextKey> = std::sync::OnceLock::new();
     match i % 5 {
         0 | 1 => Mode::Plain,
         2 => Mode::Keyed(&[99; 32]),
         3 => Mode::Keyed(&[42; 32]),
-        _ => Mode::DeriveKey(CONTEXT),
+        _ => Mode::DeriveKey(CTX.get_or_init(|| blake3_servil_core::ContextKey::new(CONTEXT))),
     }
 }
 #[derive(Clone)]
@@ -62,12 +63,8 @@ struct Model {
     on_this_core: bool,
 }
 impl Model {
-    fn fresh(&self, prepared: bool) -> Hasher {
-        let h = if let (Mode::DeriveKey(context), true) = (self.mode, prepared) {
-            Hasher::new(Mode::DeriveKeyWith(&context_key(context)))
-        } else {
-            Hasher::new(self.mode)
-        };
+    fn fresh(&self, _prepared: bool) -> Hasher {
+        let h = Hasher::new(self.mode);
         if self.on_this_core { h.on_this_core() } else { h }
     }
 }

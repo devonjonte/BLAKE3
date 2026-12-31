@@ -190,7 +190,7 @@ fn rooms_owned_lent_and_modes_match_reference_across_boundaries() {
     let mut input = vec![0u8; max_len];
     crate::test::paint_test_input(&mut input);
     let key = [0x5Au8; 32];
-    let ctx_key = crate::throughput::context_key("pipeline modes");
+    let ctx_key = crate::ContextKey::new("pipeline modes");
     let lens = [
         0,
         1,
@@ -214,7 +214,7 @@ fn rooms_owned_lent_and_modes_match_reference_across_boundaries() {
 
     // The same limits across modes exercise the reuse of PipeSlot.
     let mut g = crate::test::Golden::new("pipeline_rooms_owned_lent_modes");
-    for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey("pipeline derive"), Mode::DeriveKeyWith(&ctx_key)] {
+    for mode in [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&crate::ContextKey::new("pipeline derive")), Mode::DeriveKey(&ctx_key)] {
         let expected = lens.map(|len| {
             let bytes = &input[..len];
             let got = *convenience::hash_with(mode, bytes).as_bytes();
@@ -2035,8 +2035,8 @@ fn per_message_modes_match_reference_across_all_paths() {
     let key_b = [0x22u8; 32];
     let ctx_a = "pipeline per-message mode test A";
     let ctx_b = "pipeline per-message mode test B";
-    let dk_a = crate::throughput::context_key(ctx_a);
-    let dk_b = crate::throughput::context_key(ctx_b);
+    let dk_a = crate::ContextKey::new(ctx_a);
+    let dk_b = crate::ContextKey::new(ctx_b);
 
     let ref_hash = |mode: Mode, data: &[u8]| -> [u8; 32] {
         let mut h = blake3_servil_core::convenience::Hasher::new(mode);
@@ -2058,8 +2058,8 @@ fn per_message_modes_match_reference_across_all_paths() {
     let mut expected: Vec<(usize, [u8; 32])> = Vec::new();
     let mut tag = 0usize;
 
-    // 1. Empty messages across all four Mode variants (including default `message()`).
-    let modes = [None, Some(Mode::Plain), Some(Mode::Keyed(&key_a)), Some(Mode::Keyed(&key_b)), Some(Mode::DeriveKey(ctx_a)), Some(Mode::DeriveKeyWith(&dk_b))];
+    // 1. Empty messages across all three Mode variants plus the default `message()` path.
+    let modes = [None, Some(Mode::Plain), Some(Mode::Keyed(&key_a)), Some(Mode::Keyed(&key_b)), Some(Mode::DeriveKey(&dk_a)), Some(Mode::DeriveKey(&dk_b))];
     for om in modes {
         let m = match om {
             None => block_on(pipe.message(tag, None)),
@@ -2082,10 +2082,10 @@ fn per_message_modes_match_reference_across_all_paths() {
         (Some(Mode::Keyed(&key_a)), 48),
         (Some(Mode::Keyed(&key_a)), 80),
         (Some(Mode::Keyed(&key_b)), 48),
-        (Some(Mode::DeriveKeyWith(&dk_a)), 96),
-        (Some(Mode::DeriveKeyWith(&dk_a)), 128),
-        (Some(Mode::DeriveKey(ctx_b)), 64),
-        (Some(Mode::DeriveKey(ctx_b)), 64),
+        (Some(Mode::DeriveKey(&dk_a)), 96),
+        (Some(Mode::DeriveKey(&dk_a)), 128),
+        (Some(Mode::DeriveKey(&dk_b)), 64),
+        (Some(Mode::DeriveKey(&dk_b)), 64),
         (None, 1024),
     ];
     let mut plain_group_epoch = None;
@@ -2145,13 +2145,13 @@ fn per_message_modes_match_reference_across_all_paths() {
     pipe.owned(m_owned, owned_long);
     tag += 1;
 
-    let m_lent = block_on(pipe.message_with(Mode::DeriveKeyWith(&dk_b), tag, Some(long_len as u64)));
-    expected.push((tag, ref_hash(Mode::DeriveKeyWith(&dk_b), &lent_long)));
+    let m_lent = block_on(pipe.message_with(Mode::DeriveKey(&dk_b), tag, Some(long_len as u64)));
+    expected.push((tag, ref_hash(Mode::DeriveKey(&dk_b), &lent_long)));
     let guard = unsafe { pipe.lent(m_lent, &lent_long) };
     tag += 1;
 
-    let mut m_stream = block_on(pipe.message_with(Mode::DeriveKey(ctx_a), tag, Some(long_len as u64)));
-    expected.push((tag, ref_hash(Mode::DeriveKey(ctx_a), &stream_long)));
+    let mut m_stream = block_on(pipe.message_with(Mode::DeriveKey(&dk_a), tag, Some(long_len as u64)));
+    expected.push((tag, ref_hash(Mode::DeriveKey(&dk_a), &stream_long)));
     for chunk in stream_long.chunks(ROOM_LEN) {
         let mut r = block_on(pipe.room());
         r.bytes_mut()[..chunk.len()].copy_from_slice(chunk);
@@ -2184,7 +2184,7 @@ fn per_message_modes_match_reference_across_all_paths() {
     assert_eq!(got, expected);
 
     // 4. Short and multi-piece batches with per-message modes.
-    for &(mode, count, msg_len) in &[(Mode::Keyed(&key_a), 8usize, 64usize), (Mode::DeriveKeyWith(&dk_b), 2048usize, 64usize)] {
+    for &(mode, count, msg_len) in &[(Mode::Keyed(&key_a), 8usize, 64usize), (Mode::DeriveKey(&dk_b), 2048usize, 64usize)] {
         let mut b = OwnedBatch::new(msg_len, count);
         for i in 0..count {
             b.message_mut(i).fill(((i * 5 + 1) & 0xff) as u8);
@@ -2255,7 +2255,7 @@ fn per_message_modes_match_reference_across_all_paths() {
             for (k, b) in key.iter_mut().enumerate() {
                 *b = ((i * 19 + k * 7 + 3) & 0xff) as u8;
             }
-            let ctx = format!("derive-ctx-{i}");
+            let ctx = crate::ContextKey::new(&format!("derive-ctx-{i}"));
             let mode = if i % 3 == 0 { Mode::DeriveKey(&ctx) } else { Mode::Keyed(&key) };
             expected.push((i, ref_hash(mode, &data)));
             let m = block_on(p_mix.message_with(mode, i, Some(len as u64)));
@@ -2275,7 +2275,7 @@ fn per_message_modes_match_reference_across_all_paths() {
                 for (k, b) in key.iter_mut().enumerate() {
                     *b = ((count * 7 + i * 23 + k * 11) & 0xff) as u8;
                 }
-                let ctx = format!("tile-ctx-{count}-{i}");
+                let ctx = crate::ContextKey::new(&format!("tile-ctx-{count}-{i}"));
                 let mode = if i % 4 == 0 { Mode::DeriveKey(&ctx) } else { Mode::Keyed(&key) };
                 exp_sz.push((i, ref_hash(mode, &data)));
                 let m = block_on(p_sz.message_with(mode, i, Some(len as u64)));
@@ -2288,7 +2288,7 @@ fn per_message_modes_match_reference_across_all_paths() {
     // 6. RPIT lifetime independence (`+ use<'p, T, B>`) and unpolled drop.
     fn open_with_local_ctx<'p>(p: &'p mut Pipeline<usize, Vec<u8>>, tag: usize) -> impl Future<Output = Message> + use<'p> {
         let local_ctx = String::from("ephemeral local derive context");
-        p.message_with(Mode::DeriveKey(&local_ctx), tag, None)
+        p.message_with(Mode::DeriveKey(&crate::ContextKey::new(&local_ctx)), tag, None)
     }
     // Drop an unpolled message_with future without affecting pipeline state.
     let _unpolled = pipe.message_with(Mode::Keyed(&key_a), 9999, None);
@@ -2296,7 +2296,7 @@ fn per_message_modes_match_reference_across_all_paths() {
     let m_local = block_on(open_with_local_ctx(&mut pipe, tag));
     pipe.owned(m_local, vec![0xAB; 64]);
     let got_local = collect_hashes(&mut pipe, 1);
-    assert_eq!(got_local, vec![(tag, ref_hash(Mode::DeriveKey("ephemeral local derive context"), &[0xAB; 64]))]);
+    assert_eq!(got_local, vec![(tag, ref_hash(Mode::DeriveKey(&crate::ContextKey::new("ephemeral local derive context")), &[0xAB; 64]))]);
 
     // 7. Keyed-default Pipeline: adjacent same-length Default -> Plain and
     //    Default -> Custom transitions must flush open groups (killing both
@@ -2525,7 +2525,7 @@ fn packed_batches_in_pipeline_match_reference() {
 }
 
 /// Under the crate's crash-only contract, any post-write panic inside
-/// `Pipeline::owned` (`AsRef::as_ref`) or `Pipeline::batch` (`Prepared::as_part`
+/// `Pipeline::owned` (`AsRef::as_ref`) or `Pipeline::batch` (`Prepared::as_batch`
 /// or `assert_slots`) immediately terminates the process via `fail_stop()` even
 /// when wrapped in `catch_unwind`.
 #[cfg(any(unix, target_os = "windows"))]
@@ -2546,14 +2546,14 @@ fn post_write_panics_in_owned_and_batch_abort_fail_stop() {
                 let m = block_on(p.message(1, None));
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.owned(m, PanicOwner)));
             }
-            "batch_as_part" => {
+            "batch_as_batch" => {
                 struct PanicBatch;
                 impl crate::throughput::Prepared for PanicBatch {
-                    fn as_part(&self) -> crate::throughput::Part<'_> {
-                        panic!("deliberate as_part panic")
+                    fn as_batch(&self) -> crate::throughput::Batch<'_> {
+                        panic!("deliberate as_batch panic")
                     }
                 }
-                // Sound: test-only ZST that never yields a Part (always panics).
+                // Sound: test-only ZST that never yields a Batch (always panics).
                 unsafe impl crate::block::sealed::PipelineBatch for PanicBatch {}
                 impl crate::block::PipelineBatch for PanicBatch {}
                 let mut p = Pipeline::<u32, Vec<u8>, PanicBatch>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
@@ -2575,7 +2575,7 @@ fn post_write_panics_in_owned_and_batch_abort_fail_stop() {
         std::process::exit(0);
     }
 
-    for case in ["owned_as_ref", "batch_as_part", "batch_assert_slots"] {
+    for case in ["owned_as_ref", "batch_as_batch", "batch_assert_slots"] {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "pipeline::test::post_write_panics_in_owned_and_batch_abort_fail_stop", "--nocapture"])
             .env(ENV, case)
@@ -2880,7 +2880,7 @@ fn batch_plans_and_non_batch_dispatch_locality_contract() {
         assert_eq!(batch.len(), expected_count, "returned batch count for tag {tag}");
         assert_eq!(digests.len(), expected_count, "returned digest count for tag {tag}");
         let want_batch = make_batch(expected_count, seed);
-        assert_eq!(batch.as_part().bytes(), want_batch.as_part().bytes(), "returned batch input bytes must match seed for tag {tag}");
+        assert_eq!(batch.as_batch().bytes(), want_batch.as_batch().bytes(), "returned batch input bytes must match seed for tag {tag}");
         for digest in digests.iter() {
             g.add(digest);
         }
@@ -3550,7 +3550,7 @@ fn finish_multi_slot_dispatches_batch_and_slice_from_desc_kind() {
     g_ms.check(0xf0a99bcbacbe259d);
 }
 
-/// `Pipeline::batch` must call `Prepared::as_part()` exactly once on the
+/// `Pipeline::batch` must call `Prepared::as_batch()` exactly once on the
 /// post-move value in `batches.slot(s)` (no TOCTOU double-call).
 #[cfg(not(shuttle))]
 #[test]
@@ -3571,10 +3571,10 @@ fn prepared_is_queried_once_post_move_in_pipeline_batch() {
         }
     }
     impl crate::throughput::Prepared for CountingBatch {
-        fn as_part(&self) -> crate::throughput::Part<'_> {
+        fn as_batch(&self) -> crate::throughput::Batch<'_> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.seen_self_addr.store(self as *const Self as usize, Ordering::SeqCst);
-            self.inner.as_part()
+            self.inner.as_batch()
         }
     }
     // Sound: test wrapper forwards directly to `OwnedBatch` whose heap buffer is
@@ -3598,8 +3598,8 @@ fn prepared_is_queried_once_post_move_in_pipeline_batch() {
     let msg = block_on(pipe.message(1, None));
     let stack_batch = CountingBatch { calls: Arc::clone(&calls), drops: Arc::clone(&drops), seen_self_addr: Arc::clone(&seen_addr), inner: big };
     pipe.batch(msg, stack_batch, std::vec![[0u8; 32]; 16].into_boxed_slice());
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "Pipeline::batch must call Prepared::as_part() exactly once");
-    assert_eq!(seen_addr.load(Ordering::SeqCst), expected_slot0_addr, "as_part() must be invoked on the post-move destination slot 0");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "Pipeline::batch must call Prepared::as_batch() exactly once");
+    assert_eq!(seen_addr.load(Ordering::SeqCst), expected_slot0_addr, "as_batch() must be invoked on the post-move destination slot 0");
 
     let ev = loop {
         if let Some(ev) = pipe.next_event() {

@@ -576,10 +576,10 @@ pub mod __private {
 
 /// The throughput API: the core's, the owning batch helpers, and the calls that use other cores.
 pub mod throughput {
-    pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, Part, PipelineBatch, Prepared};
+    pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, PipelineBatch, Prepared};
     pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
     pub use blake3_servil_core::throughput::{
-        Compressor, Cv, LastCv, MerklePaths, TreeHasher, context_key, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
+        Compressor, Cv, LastCv, MerklePaths, TreeHasher, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
     };
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
@@ -666,7 +666,7 @@ pub mod throughput {
     #[inline(always)]
     pub fn hash_many_multithreaded<P: Prepared + ?Sized>(mode: Mode, batch: &P, out: &mut [[u8; OUT_LEN]]) {
         crate::lanes::require();
-        let batch = batch.as_part();
+        let batch = batch.as_batch();
         // The short path first and inline, so a small batch costs what
         // hash_many costs (which checks its length against the digests);
         // everything the pool needs is behind the call after. The admission
@@ -680,8 +680,8 @@ pub mod throughput {
         // `batch.part(0..out.len())`, which would otherwise silently hash a
         // prefix when `out` is too short.
         assert_eq!(Some(batch.bytes().len()), batch.slot().checked_mul(out.len()), "input holds one slot per output");
-        let (kind, key, ctx_key, context) = crate::lanes::parts(mode);
-        crate::lanes::hash_many_in(kind, key, ctx_key, context, batch.part(0..out.len()), out);
+        let (kind, key, ctx_key) = crate::lanes::parts(mode);
+        crate::lanes::hash_many_in(kind, key, ctx_key, batch.part(0..out.len()), out);
     }
 
     /// [`convenience::hash_with`](crate::convenience::hash_with), eligible to
@@ -748,8 +748,8 @@ pub mod throughput {
                 _ => blake3_servil_core::convenience::hash_with(mode, input),
             };
         }
-        let (kind, key, ctx_key, context) = crate::lanes::parts(mode);
-        crate::lanes::hash_in(kind, key, ctx_key, context, input)
+        let (kind, key, ctx_key) = crate::lanes::parts(mode);
+        crate::lanes::hash_in(kind, key, ctx_key, input)
     }
 
     /// [`hash_each`], using other CPU cores for collections whose small items

@@ -48,7 +48,6 @@ START_FROM = (
     'crate::block::Batch::message_len',
     'crate::block::Batch::len',
     'crate::block::Batch::is_empty',
-    'crate::block::Batch::message_blocks',
 )
 
 OPAQUE: tuple[str, ...] = ()
@@ -70,8 +69,6 @@ CLAIMS = (
     'HexVerify.batch_message_len_exact',
     'HexVerify.batch_is_empty_exact',
     'HexVerify.batch_len_exact',
-    'HexVerify.batch_message_blocks_refuses_oob',
-    'HexVerify.batch_message_blocks_exact',
 )
 
 DEFINITIONS = (
@@ -82,15 +79,12 @@ DEFINITIONS = (
     'hex_api.ContextKey.as_bytes',
     'hex_api.hasher.ChunkState.start_flag',
     'hex_api.hasher.subtree_len',
-    'hex_api.block.blocks_per',
     'hex_api.block.Blocks.from_parts',
     'hex_api.block.Blocks.from_mut',
     'hex_api.block.Blocks.from_zero_padded',
-    'hex_api.block.Blocks.from_trusted_slot',
     'hex_api.block.Batch.impl.message_len',
     'hex_api.block.Batch.len',
     'hex_api.block.Batch.is_empty',
-    'hex_api.block.Batch.message_blocks',
 )
 
 SIGNATURES = """import Claims
@@ -169,32 +163,12 @@ open Aeneas Aeneas.Std Result hex_api HexVerify
 
 #check (@batch_is_empty_exact :
     ∀ (self : block.Batch),
-      block.Batch.is_empty self = ok (decide (self.blocks.val.length = 0)))
+      block.Batch.is_empty self = ok (decide (self.bytes.val.length = 0)))
 
 #check (@batch_len_exact :
-    ∀ (self : block.Batch),
+    ∀ (self : block.Batch), self.slot.val ≠ 0 →
       ∃ n : Usize, block.Batch.len self = ok n ∧
-        n.val = self.blocks.val.length / blocksPerSpec self.message_len.val)
-
-#check (@batch_message_blocks_refuses_oob :
-    ∀ (self : block.Batch) (i : Usize),
-      self.blocks.val.length < (i.val + 1) * blocksPerSpec self.message_len.val →
-      block.Batch.message_blocks self i = fail .panic)
-
-#check (@batch_message_blocks_exact :
-    ∀ (self : block.Batch) (i : Usize),
-      (i.val + 1) * blocksPerSpec self.message_len.val ≤ self.blocks.val.length →
-      TrailingZeroPadded
-        (Slice.from ((self.blocks.val.drop (i.val * blocksPerSpec self.message_len.val)).take (blocksPerSpec self.message_len.val)) (by
-          have := self.blocks.property; simp; omega))
-        self.message_len.val →
-      block.Batch.message_blocks self i =
-        ok { ptr := expectedBlocksPtr
-               (Slice.from (self.blocks.val.drop (i.val * blocksPerSpec self.message_len.val)) (by
-                 have := self.blocks.property; simp; omega))
-               self.message_len,
-             len := self.message_len,
-             _borrow := () })
+        n.val = self.bytes.val.length / self.slot.val)
 """
 
 
@@ -239,8 +213,6 @@ SUPPORTED_TARGETS = (
 EXPECTED_PROFILE_DELTA_DEFS = frozenset({
     'block.Blocks.from_mut',
     'block.Blocks.from_zero_padded',
-    'block.Blocks.from_trusted_slot',
-    'block.Batch.message_blocks',
     'hasher.subtree_len',
 })
 
