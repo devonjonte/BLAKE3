@@ -9,15 +9,14 @@
 //! atomics and `UnsafeCell` (`waker_sync`), checking both causal race-freedom
 //! on the stored `Waker` and freedom from lost wakes.
 
-use super::waker_sync::{SeqAtomicUsize, UnsafeCell, seq_fence, spin, with_mut};
+use super::waker_sync::{SeqAtomicUsize, UnsafeCell, fail_stop, seq_fence, spin, with_mut};
 use core::task::{Context, Waker};
 
-const IDLE: usize = 0;
 use super::aligned::Aligned128 as Line;
 
-const WRITING: usize = 1;
+const IDLE: usize = 0;
+const LOCKED: usize = 1;
 const REGISTERED: usize = 2;
-const WAKING: usize = 3;
 
 /// Ends the process if it is dropped: held across a call that must not
 /// unwind, and forgotten when the call returns.
@@ -25,7 +24,7 @@ struct EndOnUnwind;
 
 impl Drop for EndOnUnwind {
     fn drop(&mut self) {
-        std::process::abort()
+        fail_stop()
     }
 }
 
@@ -36,9 +35,9 @@ pub(crate) struct WakerSlot {
 
 // Sound: the cell is the one part that is not an atomic, and it is
 // reached only by the thread whose compare-and-swap moved `state` to
-// WRITING (`register`, `clear`) or to WAKING (`wake_slow`). That is one
-// thread at a time, and it leaves the state by its own store when it has
-// done with the cell. The `Waker` in it is `Send` and `Sync` itself.
+// `LOCKED` (`register`, `clear`, `wake_slow`). That is one thread at a
+// time, and it leaves `LOCKED` by its own store once done with the cell.
+// The `Waker` in it is `Send` and `Sync` itself.
 // (`Send` is derived automatically by the compiler because `UnsafeCell<Option<Waker>>: Send`.)
 unsafe impl Sync for WakerSlot {}
 
@@ -68,9 +67,9 @@ impl WakerSlot {
     #[inline(always)]
     fn install_waker(&self, cx: &Context<'_>) -> Option<Waker> {
         // Fast path: if already REGISTERED with a waker that `will_wake` the
-        // caller's, keep it without cloning or running user code under WRITING.
-        if self.state.0.compare_exchange(REGISTERED, WRITING).is_ok() {
-            // Sound: WRITING is held exclusively; `Waker::will_wake` compares
+        // caller's, keep it without cloning or running user code under LOCKED.
+        if self.state.0.compare_exchange(REGISTERED, LOCKED).is_ok() {
+            // Sound: LOCKED is held exclusively; `Waker::will_wake` compares
             // raw data/vtable pointers and invokes no user code.
             let same = unsafe { with_mut(&self.waker, |slot| slot.as_ref().is_some_and(|w| w.will_wake(cx.waker()))) };
             self.state.0.store(REGISTERED);
@@ -81,9 +80,9 @@ impl WakerSlot {
         let next = cx.waker().clone();
         loop {
             let s = self.state.0.load();
-            if (s == IDLE || s == REGISTERED) && self.state.0.compare_exchange(s, WRITING).is_ok() {
+            if (s == IDLE || s == REGISTERED) && self.state.0.compare_exchange(s, LOCKED).is_ok() {
                 // Sound: this thread's compare-and-swap made the state
-                // WRITING, and no other touches the cell until the store
+                // LOCKED, and no other touches the cell until the store
                 // below ends that.
                 let old = unsafe { with_mut(&self.waker, |slot| slot.replace(next)) };
                 self.state.0.store(REGISTERED);
@@ -99,8 +98,8 @@ impl WakerSlot {
             if s == IDLE {
                 return;
             }
-            if s == REGISTERED && self.state.0.compare_exchange(REGISTERED, WRITING).is_ok() {
-                // Sound: as in `register`: WRITING is this thread's, until
+            if s == REGISTERED && self.state.0.compare_exchange(REGISTERED, LOCKED).is_ok() {
+                // Sound: as in `register`: LOCKED is this thread's, until
                 // the store below.
                 let old = unsafe { with_mut(&self.waker, Option::take) };
                 self.state.0.store(IDLE);
@@ -121,9 +120,9 @@ impl WakerSlot {
     #[cold]
     #[inline(never)]
     fn wake_slow(&self) {
-        if self.state.0.compare_exchange(REGISTERED, WAKING).is_ok() {
+        if self.state.0.compare_exchange(REGISTERED, LOCKED).is_ok() {
             // Sound: this thread's compare-and-swap made the state
-            // WAKING, which keeps `register` and `clear` out of the cell
+            // LOCKED, which keeps `register` and `clear` out of the cell
             // (they spin) until the store below.
             let waker = unsafe { with_mut(&self.waker, Option::take) };
             self.state.0.store(IDLE);

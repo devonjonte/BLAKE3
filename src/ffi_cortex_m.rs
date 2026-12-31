@@ -141,10 +141,9 @@ unsafe fn write_le_u32_unalign(ptr: *mut u8, word: u32) {
 }
 
 /// Run the narrowest Z3-proved 4-lane Helium MVE kernel (`w4`/`w8`/`w12`/`w16`)
-/// on four pre-transposed single-block messages (`msg4[word][lane]`, trailing
-/// Compress 4 single-block messages in `msg4[word][lane]` (unused high message
-/// words zero) with shared `key`, `block_len`, per-lane 64-bit `counters`, and
-/// `root_flags`, returning `cv4[word][lane]`.
+/// on four pre-transposed single-block messages (`msg4[word][lane]`, unused
+/// high message words zero) with shared `key`, `block_len`, per-lane 64-bit
+/// `counters`, and `root_flags`, returning `cv4[word][lane]`.
 #[cfg(blake3_cortex_m_mve)]
 #[inline]
 fn compress4_short_mve_at(msg4: &[[u32; 4]; 16], block_len: u32, counters: [u64; 4], key: &CVWords, root_flags: u8) -> [[u32; 4]; 8] {
@@ -327,8 +326,7 @@ pub(crate) fn compress_merkle_paths_mve(
         crate::ran_kernel(compress_merkle_paths_mve as *const ());
     }
     while out.len() - done >= 3 {
-        let take = (out.len() - done).min(4);
-        let idxs = [done, done + 1, done + 2, if take == 4 { done + 3 } else { done + 2 }];
+        let (take, idxs) = mve_quad_indices(done, out.len());
         for lane in 0..4 {
             let base = records[idxs[lane] * record_stride].as_ptr();
             for w in 0..4 {
@@ -370,13 +368,7 @@ pub(crate) fn compress_merkle_paths_mve(
             let cv4 = compress4_short_mve_at(&msg4, 32, c4, key, root_flags);
             cur4.copy_from_slice(&cv4[..4]);
         }
-        for lane in 0..take {
-            let dst = out[done + lane].as_mut_ptr();
-            for w in 0..4 {
-                // Sound: `out[done + lane]` is `[u8; 16]` and `w * 4 + 4 <= 16`.
-                unsafe { write_le_u32_unalign(dst.add(w * 4), cur4[w][lane]) };
-            }
-        }
+        store_mve_lanes(&cur4, done, take, out);
         done += take;
     }
     done
@@ -401,8 +393,7 @@ pub(crate) fn hash_one_block_mve(messages: &[u8], outputs: &mut [[u8; OUT_LEN]],
         crate::ran_kernel(hash_one_block_mve as *const ());
     }
     while outputs.len() - done >= 3 {
-        let take = (outputs.len() - done).min(4);
-        let idxs = [done, done + 1, done + 2, if take == 4 { done + 3 } else { done + 2 }];
+        let (take, idxs) = mve_quad_indices(done, outputs.len());
         for lane in 0..4 {
             let slot = &messages[idxs[lane] * BLOCK_LEN..][..BLOCK_LEN];
             let base = slot.as_ptr();
@@ -413,13 +404,7 @@ pub(crate) fn hash_one_block_mve(messages: &[u8], outputs: &mut [[u8; OUT_LEN]],
             msg4[words - 1][lane] &= tail_mask;
         }
         let cv4 = compress4_short_mve(&msg4, last_len_u32, key, root_flags);
-        for lane in 0..take {
-            let dst = outputs[done + lane].as_mut_ptr();
-            for w in 0..8 {
-                // Sound: `w * 4 + 4 <= OUT_LEN`, so `dst.add(w * 4)` is in-bounds of `[u8; OUT_LEN]`.
-                unsafe { write_le_u32_unalign(dst.add(w * 4), cv4[w][lane]) };
-            }
-        }
+        store_mve_lanes(&cv4, done, take, outputs);
         done += take;
     }
     done

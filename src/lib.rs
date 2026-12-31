@@ -556,15 +556,16 @@ impl IncrementCounter {
 mod x86_round {
     use super::*;
 
-    pub(crate) fn lane_widths(platform: Platform) -> &'static [usize] {
+    #[inline(always)]
+    fn widest_lanes(platform: Platform) -> usize {
         match platform {
-            Platform::SSE41 => &[4],
-            Platform::AVX2 => &[4, 8],
+            Platform::SSE41 => 4,
+            Platform::AVX2 => 8,
             Platform::AVX512 => {
                 if platform::wide_avx512() {
-                    &[4, 8, 16, 32]
+                    32
                 } else {
-                    &[4, 8, 16]
+                    16
                 }
             }
         }
@@ -572,13 +573,11 @@ mod x86_round {
 
     /// The lanes `count` whole inputs run on when the x86 kernels' cascade would
     /// take two or more passes for them (3 -> 4, 5..=7 -> 8, 9..=15 -> 16,
-    /// 17..=31 -> 32 on wide AVX-512). Every power of two from 4 through the
-    /// platform's widest kernel is present in `lane_widths`.
+    /// 17..=31 -> 32 on wide AVX-512). Every power of two from 4 through
+    /// `widest_lanes(platform)` is a native lane width.
     pub(crate) fn rounded_lanes(platform: Platform, count: usize) -> Option<usize> {
-        if count <= 2 {
-            return None;
-        }
-        lane_widths(platform).iter().copied().find(|&w| w >= count).filter(|&w| w != count)
+        let widest = widest_lanes(platform);
+        if count > 2 && count < widest && !count.is_power_of_two() { Some(count.next_power_of_two()) } else { None }
     }
 
     #[cold]
@@ -594,7 +593,7 @@ mod x86_round {
         flags_end: u8,
         out: &mut [u8],
     ) {
-        let widest = *lane_widths(platform).last().expect("every x86-64 platform has non-empty lane widths");
+        let widest = widest_lanes(platform);
         let mut inputs = inputs;
         let mut out = out;
         let mut counter = counter;

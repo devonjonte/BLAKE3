@@ -78,19 +78,7 @@ pub unsafe fn hash_many<const N: usize>(
             };
             (&inputs[done..], counter.wrapping_add(if increment_counter.yes() { done as u64 } else { 0 }), &mut out[done * OUT_LEN..])
         };
-        crate::ran_kernel_width(ffi::blake3_servil_hash_many_avx512 as *const (), inputs.len());
-        ffi::blake3_servil_hash_many_avx512(
-            inputs.as_ptr() as *const *const u8,
-            inputs.len(),
-            N / BLOCK_LEN,
-            key.as_ptr(),
-            counter,
-            increment_counter.yes(),
-            flags,
-            flags_start,
-            flags_end,
-            out.as_mut_ptr(),
-        )
+        hash_many_16(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out)
     }
 }
 
@@ -111,7 +99,7 @@ pub unsafe fn hash_many_16<const N: usize>(
     flags_end: u8,
     out: &mut [u8],
 ) {
-    assert_eq!(0, N % BLOCK_LEN, "N must be a multiple of BLOCK_LEN");
+    const { assert!(N > 0 && N % BLOCK_LEN == 0, "hash_many_16 inputs are whole blocks") };
     assert!(inputs.len() <= out.len() / OUT_LEN);
     // Sound: caller verified AVX-512F+VL; `inputs`, `key`, and `out` satisfy the assembly ABI.
     unsafe {

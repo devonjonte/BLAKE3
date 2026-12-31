@@ -2898,7 +2898,6 @@ fn forked_child_stops_in_acquire_free_group_and_alloc_piece_node() {
 #[cfg(not(shuttle))]
 #[test]
 fn batch_plans_and_non_batch_dispatch_locality_contract() {
-    crate::initialize_multithreaded(None);
     let pinned_two_places = crate::lanes::places::test::init_two_places_and_pin();
     let mut pipe = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
     let drain_one = |pipe: &mut Pipeline<u32, Vec<u8>>| loop {

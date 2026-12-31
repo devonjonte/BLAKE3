@@ -655,8 +655,8 @@ fn test_the_paths_chosen_exactly() {
     }
     // Counts past the widest kernel split: the whole groups of its width
     // first, then the rest by the same rule (AVX2: 11 = 8 + 3 on 4).
-    assert_eq!(crate::lane_widths(Platform::AVX2), &[4, 8]);
-    assert_eq!(crate::lane_widths(Platform::SSE41), &[4]);
+    assert_eq!(Platform::AVX2.simd_degree(), 8);
+    assert_eq!(Platform::SSE41.simd_degree(), 4);
     // pair::takes(platform, len): a whole chunk and a partial one of two
     // blocks or more, on AVX2 or AVX-512.
     for (len, takes) in

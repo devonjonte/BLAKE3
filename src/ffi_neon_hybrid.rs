@@ -259,13 +259,17 @@ type Kernel = unsafe extern "C" fn(*const *const u8, u64, *const u32, u64, u64, 
 /// A kernel function paired with the end label of its `.text` code, so
 /// execution and instruction-cache prefetching share one single source of truth.
 #[derive(Clone, Copy)]
-struct KernelEntry {
-    run: Kernel,
+struct CodeEntry<F: Copy> {
+    run: F,
     end: *const u8,
 }
 
-// Sound: `end` points to an immutable `.text` assembly end label.
-unsafe impl Sync for KernelEntry {}
+// Sound: `end` points to an immutable `.text` assembly end label and `F: Sync`
+// can itself be shared safely across threads.
+unsafe impl<F: Copy + Sync> Sync for CodeEntry<F> {}
+
+type KernelEntry = CodeEntry<Kernel>;
+type PartialKernelEntry = CodeEntry<PartialKernel>;
 
 impl KernelEntry {
     #[inline(always)]
@@ -274,21 +278,17 @@ impl KernelEntry {
     }
 }
 
-/// A `q<n>` partial-chunk kernel paired with its `.text` end label.
-#[derive(Clone, Copy)]
-struct PartialKernelEntry {
-    run: PartialKernel,
-    end: *const u8,
-}
-
-// Sound: `end` points to an immutable `.text` assembly end label.
-unsafe impl Sync for PartialKernelEntry {}
-
 impl PartialKernelEntry {
     #[inline(always)]
     fn code_range(self) -> (usize, usize) {
         (self.run as *const () as usize, self.end as usize)
     }
+}
+
+/// Pack `(flags, start, end, last_len)` into the AArch64 hybrid kernel ABI word.
+#[inline(always)]
+const fn pack_flags(flags: u8, start: u8, end: u8, last_len: u8) -> u64 {
+    flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (last_len as u64) << 24
 }
 
 /// Where each kernel's code ends (labels the generator puts after each).
@@ -1095,14 +1095,16 @@ pub unsafe fn hash_chunks_with_partial(
     assert!(chunks.len() != 1 || partial.len() > BLOCK_LEN, "n == 1 requires a partial chunk of more than one block (> 64 B)");
     assert!(out.len() >= (chunks.len() + 1) * OUT_LEN);
     assert!(sha3_detected(), "hash_chunks_with_partial requires AArch64 SHA-3");
-    // Ten whole chunks and more: the first ones through the usual plans,
-    // so the q kernel takes the last nine or fewer.
+    // Ten whole chunks and more: the first ones through the active family's
+    // plans (matching `Prefetch::chunks`), so the q kernel takes the last nine
+    // or fewer.
     let lead = chunks.len().saturating_sub(9);
     if lead > 0 {
-        let packed = flags as u64 | (flags_start as u64) << 8 | (flags_end as u64) << 16 | (BLOCK_LEN as u64) << 24;
+        let fam = family();
+        let packed = pack_flags(flags, flags_start, flags_end, BLOCK_LEN as u8);
         // Sound: `lead <= chunks.len()`, each chunk is 1024 readable bytes, and `out` was asserted large enough for `chunks.len() + 1` digests.
         unsafe {
-            run_plan(CHUNK_PLANS[lead], &CHUNK_KERNELS, chunks.as_ptr() as *const *const u8, CHUNK_LEN / BLOCK_LEN, key, counter, 1, packed, out);
+            run_plan(fam.chunk_plans[lead], fam.chunk_kernels, chunks.as_ptr() as *const *const u8, CHUNK_LEN / BLOCK_LEN, key, counter, 1, packed, out);
         }
     }
     let (chunks, counter, out) = (&chunks[lead..], counter + lead as u64, &mut out[lead * OUT_LEN..]);
@@ -1143,7 +1145,7 @@ pub unsafe fn hash_chunks_with_partial(
         *slot = chunk.as_ptr();
     }
     table[n] = part_ptr;
-    let packed = flags as u64 | (flags_start as u64) << 8 | (flags_end as u64) << 16 | (BLOCK_LEN as u64) << 24;
+    let packed = pack_flags(flags, flags_start, flags_end, BLOCK_LEN as u8);
     // Sound: `table[..n]` holds 1024-byte buffers, `table[n]` holds `blocks * BLOCK_LEN`
     // initialized bytes (proved exact bound for `q2..q9` in `prove_hybrid.py`), `out` holds
     // `n + 1` digests, and caller verified SHA-3.
@@ -1251,7 +1253,7 @@ unsafe fn hash_many_in_raw(
     } else {
         (family.parent_plans, family.parent_kernels, 0)
     };
-    let packed = flags as u64 | (flags_start as u64) << 8 | (flags_end as u64) << 16 | (last_len as u64) << 24;
+    let packed = pack_flags(flags, flags_start, flags_end, last_len as u8);
 
     let mut done = 0;
     while done < total {

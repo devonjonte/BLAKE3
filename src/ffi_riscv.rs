@@ -172,28 +172,28 @@ unsafe fn compress_short_rvv(
     cv_soa
 }
 
-/// Hash contiguous 16-, 32-, or 64-byte messages in `lanes`-wide RVV
-/// batches (+ `2..lanes` VLA tail), writing full digests.
+/// Shared RVV VLA loop for single-block messages spaced by `stride` bytes
+/// (either tightly packed `stride == msg_len` or 64-byte `Batch` slots).
 ///
 /// # Safety
 /// Caller verified `Zve32x`(+`Zvkb`) and `VLEN >= 128`.
-pub(crate) unsafe fn hash_packed_rvv(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT_LEN]], zvkb: bool) -> usize {
-    if len == 0 || len % 4 != 0 || len > BLOCK_LEN {
-        return 0;
-    }
-    let in_words = len / 4;
-    let len_u32 = u32::try_from(len).expect("packed len <= 64");
+unsafe fn hash_short_rvv(input: &[u8], stride: usize, msg_len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT_LEN]], zvkb: bool) -> usize {
+    let words = msg_len.div_ceil(4);
+    let tail_rem = msg_len % 4;
+    let tail_mask = if tail_rem == 0 { u32::MAX } else { (1u32 << (tail_rem * 8)) - 1 };
+    let len_u32 = u32::try_from(msg_len).expect("one-block len <= 64");
     let lanes = rvv_lanes();
     let mut msg_soa = [[0u32; MAX_RVV_LANES]; 16];
     let mut done = 0usize;
     while outputs.len() - done >= 2 {
         let vl = (outputs.len() - done).min(lanes);
         for l in 0..vl {
-            let msg = &input[(done + l) * len..][..len];
-            for w in 0..in_words {
+            let slot = &input[(done + l) * stride..][..stride];
+            for w in 0..words {
                 let b = w * 4;
-                msg_soa[w][l] = u32::from_le_bytes([msg[b], msg[b + 1], msg[b + 2], msg[b + 3]]);
+                msg_soa[w][l] = u32::from_le_bytes([slot[b], slot[b + 1], slot[b + 2], slot[b + 3]]);
             }
+            msg_soa[words - 1][l] &= tail_mask;
         }
         // Sound: caller verified RVV capability and `2 <= vl <= lanes <= VLEN/32`.
         let cv_soa = unsafe { compress_short_rvv(&msg_soa, len_u32, key, root_flags, vl, zvkb) };
@@ -208,6 +208,19 @@ pub(crate) unsafe fn hash_packed_rvv(input: &[u8], len: usize, key: &CVWords, ro
     done
 }
 
+/// Hash contiguous 16-, 32-, or 64-byte messages in `lanes`-wide RVV
+/// batches (+ `2..lanes` VLA tail), writing full digests.
+///
+/// # Safety
+/// Caller verified `Zve32x`(+`Zvkb`) and `VLEN >= 128`.
+pub(crate) unsafe fn hash_packed_rvv(input: &[u8], len: usize, key: &CVWords, root_flags: u8, outputs: &mut [[u8; OUT_LEN]], zvkb: bool) -> usize {
+    if len == 0 || len % 4 != 0 || len > BLOCK_LEN {
+        return 0;
+    }
+    // Sound: caller verified RVV capability and `len` is a valid word-aligned stride <= BLOCK_LEN.
+    unsafe { hash_short_rvv(input, len, len, key, root_flags, outputs, zvkb) }
+}
+
 /// Hash single-block (`1..=64 B`) 64-byte slots (`Batch`) in `lanes`-wide RVV
 /// batches (+ `2..lanes` VLA tail), accelerating `FORS_LEAF` and short
 /// `hash_many` batches.
@@ -218,35 +231,9 @@ pub(crate) unsafe fn hash_one_block_rvv(messages: &[u8], outputs: &mut [[u8; OUT
     if last_len == 0 || last_len > BLOCK_LEN {
         return 0;
     }
-    let words = last_len.div_ceil(4);
-    let tail_rem = last_len % 4;
-    let tail_mask = if tail_rem == 0 { u32::MAX } else { (1u32 << (tail_rem * 8)) - 1 };
-    let last_len_u32 = u32::try_from(last_len).expect("one-block len <= 64");
     let root_flags = flags | crate::CHUNK_START | crate::CHUNK_END | crate::ROOT;
-    let lanes = rvv_lanes();
-    let mut msg_soa = [[0u32; MAX_RVV_LANES]; 16];
-    let mut done = 0usize;
-    while outputs.len() - done >= 2 {
-        let vl = (outputs.len() - done).min(lanes);
-        for l in 0..vl {
-            let slot = &messages[(done + l) * BLOCK_LEN..][..BLOCK_LEN];
-            for w in 0..words {
-                let b = w * 4;
-                msg_soa[w][l] = u32::from_le_bytes([slot[b], slot[b + 1], slot[b + 2], slot[b + 3]]);
-            }
-            msg_soa[words - 1][l] &= tail_mask;
-        }
-        // Sound: caller verified RVV capability and `2 <= vl <= lanes <= VLEN/32`.
-        let cv_soa = unsafe { compress_short_rvv(&msg_soa, last_len_u32, key, root_flags, vl, zvkb) };
-        for l in 0..vl {
-            let dst = &mut outputs[done + l];
-            for w in 0..8 {
-                dst[w * 4..w * 4 + 4].copy_from_slice(&cv_soa[w][l].to_le_bytes());
-            }
-        }
-        done += vl;
-    }
-    done
+    // Sound: caller verified RVV capability and `messages` holds 64-byte `Batch` slots.
+    unsafe { hash_short_rvv(messages, BLOCK_LEN, last_len, key, root_flags, outputs, zvkb) }
 }
 
 /// Compression via the hand-written RISC-V assembly kernel

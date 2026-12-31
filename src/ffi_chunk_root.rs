@@ -207,15 +207,19 @@ fn call(platform: Platform, prefix: &[[u8; BLOCK_LEN]], key: &CVWords, last: &[u
         // Sound: `platform` verified SSE4.1 / AVX2 / AVX-512F+VL; `last` holds 64
         // readable bytes (hence 32), `key` holds 8 u32s, `out` has 32 writable bytes.
         unsafe {
-            if matches!(platform, Platform::AVX512) {
-                crate::ran_kernel(ffi::blake3_servil_avx512_root32 as *const ());
-                ffi::blake3_servil_avx512_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
-            } else if matches!(platform, Platform::AVX2) {
-                crate::ran_kernel(ffi::blake3_servil_avx2_root32 as *const ());
-                ffi::blake3_servil_avx2_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
-            } else {
-                crate::ran_kernel(ffi::blake3_servil_sse41_root32 as *const ());
-                ffi::blake3_servil_sse41_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
+            match platform {
+                Platform::AVX512 => {
+                    crate::ran_kernel(ffi::blake3_servil_avx512_root32 as *const ());
+                    ffi::blake3_servil_avx512_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
+                }
+                Platform::AVX2 => {
+                    crate::ran_kernel(ffi::blake3_servil_avx2_root32 as *const ());
+                    ffi::blake3_servil_avx2_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
+                }
+                Platform::SSE41 => {
+                    crate::ran_kernel(ffi::blake3_servil_sse41_root32 as *const ());
+                    ffi::blake3_servil_sse41_root32(last.as_ptr(), key.as_ptr(), core::ptr::null(), u64::from(flags), out.as_mut_ptr().cast());
+                }
             }
             return out.assume_init();
         }
@@ -225,19 +229,23 @@ fn call(platform: Platform, prefix: &[[u8; BLOCK_LEN]], key: &CVWords, last: &[u
     // `prefix` holds `prefix.len() * BLOCK_LEN` readable bytes,
     // `last` holds 64 readable bytes, and `out` has 32 writable bytes.
     unsafe {
-        if matches!(platform, Platform::AVX512) {
-            if prefix.is_empty() {
-                crate::ran_kernel(ffi::blake3_servil_avx512_chunk_root as *const ());
-                ffi::blake3_servil_avx512_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
-            } else {
-                chunk_root_avx512_multi(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+        match platform {
+            Platform::AVX512 => {
+                if prefix.is_empty() {
+                    crate::ran_kernel(ffi::blake3_servil_avx512_chunk_root as *const ());
+                    ffi::blake3_servil_avx512_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+                } else {
+                    chunk_root_avx512_multi(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+                }
             }
-        } else if matches!(platform, Platform::AVX2) {
-            crate::ran_kernel(ffi::blake3_servil_avx2_chunk_root as *const ());
-            ffi::blake3_servil_avx2_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
-        } else {
-            crate::ran_kernel(ffi::blake3_servil_sse41_chunk_root as *const ());
-            ffi::blake3_servil_sse41_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+            Platform::AVX2 => {
+                crate::ran_kernel(ffi::blake3_servil_avx2_chunk_root as *const ());
+                ffi::blake3_servil_avx2_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+            }
+            Platform::SSE41 => {
+                crate::ran_kernel(ffi::blake3_servil_sse41_chunk_root as *const ());
+                ffi::blake3_servil_sse41_chunk_root(prefix.as_ptr().cast(), key.as_ptr(), last.as_ptr(), packed, out.as_mut_ptr().cast());
+            }
         }
         out.assume_init()
     }

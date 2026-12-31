@@ -126,6 +126,10 @@ pub(crate) mod waker_sync {
     pub fn spin() {
         core::hint::spin_loop();
     }
+    #[cold]
+    pub fn fail_stop() -> ! {
+        blake3_servil_core::__private::fail_stop()
+    }
     #[inline(always)]
     pub unsafe fn with_mut<T, R>(cell: &UnsafeCell<T>, f: impl FnOnce(&mut T) -> R) -> R {
         // Sound: caller's safety contract guarantees exclusive access to `cell`.

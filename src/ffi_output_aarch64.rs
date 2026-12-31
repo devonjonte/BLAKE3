@@ -178,16 +178,28 @@ pub(crate) fn finalize_each_window(h_chunk: &mut [&mut Hasher], o_chunk: &mut [[
         crate::each::finalize_slots_serial(h_chunk, plain.as_slice(), o_chunk);
     }
     let done = if keyed.len() >= 8 {
-        let mut inputs = crate::stack_vec::StackVec::<Input<'_>, FINALIZE_BATCH>::new();
-        for &k in keyed.as_slice() {
-            inputs.push(input(&h_chunk[usize::from(k)]).unwrap());
+        // Process 32-lane (4 x 8-lane NEON) chunks to keep the stack frame
+        // ~1.8 KiB instead of 7.2 KiB while amortizing kernel entry overhead.
+        const NEON_CHUNK: usize = 32;
+        let full = (keyed.len() / 8) * 8;
+        let mut off = 0;
+        while off < full {
+            let take = (full - off).min(NEON_CHUNK);
+            let mut inputs = crate::stack_vec::StackVec::<Input<'_>, NEON_CHUNK>::new();
+            for &k in &keyed.as_slice()[off..off + take] {
+                inputs.push(input(&h_chunk[usize::from(k)]).unwrap());
+            }
+            let mut digests = [[0u8; OUT_LEN]; NEON_CHUNK];
+            let ran = hash_groups_arm(inputs.as_slice(), &mut digests[..take]);
+            for (&k, digest) in keyed.as_slice()[off..off + ran].iter().zip(&digests[..ran]) {
+                o_chunk[usize::from(k)] = *digest;
+            }
+            off += ran;
+            if ran < take {
+                break;
+            }
         }
-        let mut digests = [[0u8; OUT_LEN]; FINALIZE_BATCH];
-        let done = hash_groups_arm(inputs.as_slice(), &mut digests[..keyed.len()]);
-        for (&k, digest) in keyed.as_slice()[..done].iter().zip(&digests[..done]) {
-            o_chunk[usize::from(k)] = *digest;
-        }
-        done
+        off
     } else {
         0
     };

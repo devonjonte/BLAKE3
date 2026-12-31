@@ -39,6 +39,8 @@ mod waker_sync {
     #[inline(always)]
     pub fn spin() { core::hint::spin_loop(); }
     #[inline(always)]
+    pub fn fail_stop() -> ! { std::process::abort() }
+    #[inline(always)]
     pub unsafe fn with_mut<T, R>(cell: &UnsafeCell<T>, f: impl FnOnce(&mut T) -> R) -> R {
         f(unsafe { &mut *cell.get() })
     }

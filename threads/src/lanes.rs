@@ -785,11 +785,21 @@ fn prefix_for(turn: &Sme2Turn, len: usize, threads: usize) -> usize {
 /// subtree, which it hashes on SME2 alone.
 const MAX_PREFIX_PIECE_LEN: usize = 1 << 20;
 
-/// Cached macOS heterogeneous core-tier counts `(p0, p1)` queried once via
-/// `sysctlbyname` (`hw.perflevel0.physicalcpu`, `hw.perflevel1.physicalcpu`).
-/// Used by `sme2_prefix` to weight the SME2 thread's share against the pool's
-/// remaining NEON cores on multi-tier Apple Silicon (e.g., Apple M6's 2 Super +
-/// 4 Mid + 6 E cores vs M4 Max's 12 P + 4 E cores).
+/// Map raw `hw.nperflevels`, `hw.perflevel0.physicalcpu`, and
+/// `hw.perflevel1.physicalcpu` counts into `(p0, mid)`.
+///
+/// On 3-tier Apple Silicon (`nlevels >= 3`, e.g., Apple M6: 2 Super + 4 Mid +
+/// 6 E), `perflevel1` is the Mid tier. On 2-tier Apple Silicon (`nlevels == 2`,
+/// e.g., base Apple M4: 4 P + 6 E; M4 Max: 12 P + 4 E), there is no Mid tier
+/// so `perflevel1` holds E-cores and `mid` is `0`.
+#[cfg_attr(not(any(all(target_arch = "aarch64", target_os = "macos"), test)), allow(dead_code))]
+fn classify_macos_perflevels(nlevels: usize, p0: usize, p1: usize) -> (usize, usize) {
+    (p0, if nlevels >= 3 { p1 } else { 0 })
+}
+
+/// Cached macOS heterogeneous core-tier counts `(p0, mid)` queried once via
+/// `sysctlbyname` (`hw.nperflevels`, `hw.perflevel0.physicalcpu`,
+/// `hw.perflevel1.physicalcpu`).
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn macos_perflevels() -> (usize, usize) {
     static LEVELS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
@@ -810,23 +820,28 @@ fn macos_perflevels() -> (usize, usize) {
             let rc = unsafe { sysctlbyname(name.as_ptr(), (&raw mut val).cast(), &raw mut len, core::ptr::null(), 0) };
             if rc == 0 && len == core::mem::size_of::<u32>() { val as usize } else { 0 }
         };
-        (read_u32(c"hw.perflevel0.physicalcpu"), read_u32(c"hw.perflevel1.physicalcpu"))
+        let nlevels = read_u32(c"hw.nperflevels");
+        let p0 = read_u32(c"hw.perflevel0.physicalcpu");
+        let p1 = if nlevels >= 3 { read_u32(c"hw.perflevel1.physicalcpu") } else { 0 };
+        classify_macos_perflevels(nlevels, p0, p1)
     })
 }
 
 /// Pure share computation for `sme2_prefix`, parameterized by detected macOS
-/// core-tier counts `(p0, p1)` (`(0, 0)` on non-macOS targets).
-/// On heterogeneous 3-tier Apple Silicon (e.g., Apple M6: 2 Super + 4 Mid +
-/// 6 E = 12 cores, where `p0 * 2 < threads`), the non-SME2 workers average
-/// below a Super core, so weighting each remaining tier (`100` Super / `85`
-/// Mid / `60` E against `185` for SME2, ~18.8% share on M6) balances SME2
-/// against the 11 NEON workers while leaving P-core-majority machines
-/// (M4 Max: 12 P + 4 E = 16 cores) unchanged.
+/// core-tier counts `(p0, mid)` (`(0, 0)` on non-macOS targets; `mid == 0` on
+/// 2-tier Apple Silicon such as base M4 / M4 Max).
+/// On heterogeneous Apple Silicon where P/Super cores are a minority
+/// (`p0 * 2 < threads` — e.g., Apple M6's 2 Super + 4 Mid + 6 E = 12 cores,
+/// or base Apple M4's 4 P + 0 Mid + 6 E = 10 cores), the non-SME2 workers
+/// average below a P/Super core, so weighting each remaining tier (`100`
+/// P/Super / `85` Mid / `60` E against `185` for SME2, ~18.8% share on M6)
+/// balances SME2 against the NEON workers while leaving P-core-majority
+/// machines (M4 Max: 12 P + 4 E = 16 cores) unchanged.
 #[cfg_attr(not(any(target_arch = "aarch64", test)), allow(dead_code))]
-fn sme2_prefix_for_levels(len: usize, threads: usize, p0: usize, p1: usize) -> usize {
+fn sme2_prefix_for_levels(len: usize, threads: usize, p0: usize, mid_cores: usize) -> usize {
     let share = if p0 > 0 && p0 * 2 < threads {
         let p0_rest = p0.saturating_sub(1).min(threads - 1);
-        let mid = p1.min(threads - 1 - p0_rest);
+        let mid = mid_cores.min(threads - 1 - p0_rest);
         let eff = threads - 1 - p0_rest - mid;
         let other_x100 = p0_rest * 100 + mid * 85 + eff * 60;
         let sme2_x100 = 185usize;
@@ -2035,7 +2050,7 @@ pub(crate) mod places {
                     Err(_) => false,
                 }
             };
-            crate::initialize();
+            crate::initialize_multithreaded(None);
             let has_workers = crate::lanes::pool_has_workers();
             if has_workers {
                 while !settled() {
@@ -5949,13 +5964,30 @@ mod test {
 
     #[test]
     fn sme2_prefix_for_levels_weights_heterogeneous_m6_and_preserves_m4_max() {
-        let m4_32m = sme2_prefix_for_levels(32 << 20, 16, 12, 4);
+        // Verify raw sysctl classification across 3-tier, 2-tier, and failed/0 reads.
+        assert_eq!(classify_macos_perflevels(3, 2, 4), (2, 4), "3-tier Apple M6 keeps perflevel1 as Mid");
+        assert_eq!(classify_macos_perflevels(2, 4, 6), (4, 0), "2-tier base M4 drops perflevel1 (E-cores, not Mid)");
+        assert_eq!(classify_macos_perflevels(2, 12, 4), (12, 0), "2-tier M4 Max drops perflevel1");
+        assert_eq!(classify_macos_perflevels(0, 0, 0), (0, 0), "failed sysctl falls back to uniform");
+        assert_eq!(classify_macos_perflevels(1, 8, 4), (8, 0), "single-tier host reports zero Mid cores");
+
+        let (m4_p0, m4_mid) = classify_macos_perflevels(2, 12, 4);
+        let m4_32m = sme2_prefix_for_levels(32 << 20, 16, m4_p0, m4_mid);
         assert_eq!(m4_32m, sme2_prefix_for_levels(32 << 20, 16, 0, 0), "M4 Max (12 P + 4 E) unchanged");
-        let m6_32m = sme2_prefix_for_levels(32 << 20, 12, 2, 4);
+        let (m6_p0, m6_mid) = classify_macos_perflevels(3, 2, 4);
+        let m6_32m = sme2_prefix_for_levels(32 << 20, 12, m6_p0, m6_mid);
         let pct = (m6_32m as u64) * 1000 / (32 << 20);
         assert!((185..=190).contains(&pct), "M6 (2 Super + 4 Mid + 6 E) share should be ~18.8%, got {pct}/1000");
-        assert_eq!(sme2_prefix_for_levels(512 << 10, 12, 2, 4), 0, "512 KiB stays below MAX_PIECE_LEN");
-        assert!(sme2_prefix_for_levels(2 << 20, 12, 2, 4) >= 384 << 10, "2 MiB scales SME2 prefix on M6");
+        assert_eq!(sme2_prefix_for_levels(512 << 10, 12, m6_p0, m6_mid), 0, "512 KiB stays below MAX_PIECE_LEN");
+        assert!(sme2_prefix_for_levels(2 << 20, 12, m6_p0, m6_mid) >= 384 << 10, "2 MiB scales SME2 prefix on M6");
+        // 2-tier base Apple M4 (4 P + 6 E): `classify_macos_perflevels(2, 4, 6)`
+        // yields `(4, 0)` so the 6 E-cores are weighted at 60
+        // (185 / (185 + 3*100 + 6*60) = 185/845 ~= 21.9%), NOT misclassified
+        // as Mid-cores at 85 (185/995 ~= 18.6%).
+        let (base_p0, base_mid) = classify_macos_perflevels(2, 4, 6);
+        let base_m4_32m = sme2_prefix_for_levels(32 << 20, 10, base_p0, base_mid);
+        let base_m4_pct = (base_m4_32m as u64) * 1000 / (32 << 20);
+        assert!((217..=221).contains(&base_m4_pct), "base M4 (4 P + 6 E, 2-tier) share should be ~21.9%, got {base_m4_pct}/1000");
     }
 
     /// The first share rounds down to leave a larger piece. Rounding to

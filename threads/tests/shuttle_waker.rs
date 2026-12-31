@@ -40,6 +40,9 @@ mod waker_sync {
     pub fn spin() {
         shuttle::thread::yield_now();
     }
+    pub fn fail_stop() -> ! {
+        blake3_servil_core::__private::fail_stop()
+    }
     pub unsafe fn with_mut<T, R>(cell: &UnsafeCell<T>, f: impl FnOnce(&mut T) -> R) -> R {
         assert!(!cell.busy.swap(true, Ordering::SeqCst), "concurrent mutable access to WakerSlot::waker");
         shuttle::thread::yield_now();

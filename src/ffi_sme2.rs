@@ -207,13 +207,22 @@ pub unsafe fn hash_many<const N: usize>(
     // runs slow (the slow state, in this module's documentation).
     let rest = inputs.len() - done;
     if N == BLOCK_LEN && !increment_counter.yes() && done > 0 && rest >= OVERLAP_MIN && rest < GROUP {
-        let mut last = [0u8; GROUP * OUT_LEN];
-        // Sound: caller verified SME2 support; `inputs.len() >= done >= GROUP` and `last` holds `GROUP * OUT_LEN` writable bytes.
-        unsafe {
-            hash_many(&inputs[inputs.len() - GROUP..], key, counter, increment_counter, flags, flags_start, flags_end, &mut last);
+        // Gather only the final overlapping 16-block group directly into a 1 KiB
+        // buffer rather than recursing into `hash_many` (which would allocate an
+        // 8 KiB GATHER buffer and run all 16 lanes on NEON if SME2 declined).
+        crate::ran(crate::Ran::Gathered);
+        let packed_flags = (flags | flags_start | flags_end) as u32;
+        let mut buf = [0u8; GROUP * BLOCK_LEN];
+        for (i, input) in inputs[inputs.len() - GROUP..].iter().enumerate() {
+            buf[i * BLOCK_LEN..][..BLOCK_LEN].copy_from_slice(&input[..]);
         }
-        out[done * OUT_LEN..inputs.len() * OUT_LEN].copy_from_slice(&last[(GROUP - rest) * OUT_LEN..]);
-        return;
+        let mut last = [0u8; GROUP * OUT_LEN];
+        // Sound: caller verified SME2 support; `buf` holds `GROUP` contiguous 64-byte blocks and `last` holds `GROUP * OUT_LEN` writable bytes.
+        let lanes = unsafe { ffi::blake3_servil_sme2_hash16_parents_512(buf.as_ptr(), key.as_ptr(), counter, packed_flags, last.as_mut_ptr(), 1) };
+        if accept(ffi::blake3_servil_sme2_hash16_parents_512 as *const (), lanes) {
+            out[done * OUT_LEN..inputs.len() * OUT_LEN].copy_from_slice(&last[(GROUP - rest) * OUT_LEN..]);
+            return;
+        }
     }
 
     if done < inputs.len() {
@@ -739,7 +748,7 @@ fn walk_neon_contended(
 /// the same in the caches +0.6% (1 MiB 0.153 -> 0.154). Bytes past the
 /// caller's input are never prefetched (a lone 1 MiB from DRAM ran 10%
 /// slower so).
-#[inline(always)]
+#[inline(never)]
 unsafe fn flat_walk(
     first: Option<&[u8; CHUNK_LEN]>,
     input: &[u8],

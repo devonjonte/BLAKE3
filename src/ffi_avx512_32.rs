@@ -9,6 +9,11 @@ unsafe extern "sysv64" {
     fn blake3_servil_avx512_p16(inputs: *const *const u8, blocks: u64, key: *const u32, counter: u64, packed_flags: u64, out: *mut u8);
 }
 
+#[inline(always)]
+const fn pack_wide_flags(flags: u8, start: u8, end: u8, extra: u64) -> u64 {
+    flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | extra
+}
+
 /// Raw-pointer 32-input entry supporting `.Lindices32` table `0..=3`
 /// (`0` = `0..31`, `1` = `i % 2`, `2` = `i % 4`, `3` = `i % 8`).
 ///
@@ -32,7 +37,7 @@ pub(crate) unsafe fn hash32_raw(
     assert!((1..=16).contains(&blocks) && table <= 3, "hash32_raw: blocks must be 1..=16 and table <= 3");
     type Kernel = unsafe extern "sysv64" fn(*const *const u8, u64, *const u32, u64, u64, *mut u8);
     let kernel: Kernel = if increment.yes() { blake3_servil_avx512_k32 } else { blake3_servil_avx512_p32 };
-    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | (table as u64) << 32;
+    let packed = pack_wide_flags(flags, start, end, (table as u64) << 32);
     crate::ran_kernel_width(kernel as *const (), 32);
     // Sound: invariants documented on `hash32_raw`.
     unsafe { kernel(inputs, blocks, key.as_ptr(), counter, packed, out) };
@@ -51,7 +56,7 @@ pub(crate) unsafe fn hash32_raw(
 pub(crate) unsafe fn hash16_raw(inputs: *const *const u8, blocks: u64, key: &CVWords, counter: u64, table: u8, flags: u8, start: u8, end: u8, out: *mut u8) {
     // Enforce `counter == 0` for `table > 0` in release builds too (p16's 32-bit lane-offset add omits high-word carry; compile-time folded at constant `counter = 0` call sites).
     assert!((1..=16).contains(&blocks) && table <= 3 && (table == 0 || counter == 0), "hash16_raw: invalid blocks/table/counter");
-    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | (table as u64) << 32;
+    let packed = pack_wide_flags(flags, start, end, (table as u64) << 32);
     crate::ran_kernel_width(blake3_servil_avx512_p16 as *const (), 16);
     // Sound: invariants documented on `hash16_raw`.
     unsafe { blake3_servil_avx512_p16(inputs, blocks, key.as_ptr(), counter, packed, out) };
@@ -79,7 +84,7 @@ pub(crate) unsafe fn hash32<const N: usize>(
     // Non-faulting stream-position heuristic (not a next-tile readability
     // precondition): enable cross-tile `prefetcht0` once past the first 64 KiB.
     let cross_tile_pf = u64::from(N == crate::CHUNK_LEN && increment.yes() && counter >= 64) << 34;
-    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24 | cross_tile_pf;
+    let packed = pack_wide_flags(flags, start, end, cross_tile_pf);
     crate::ran_kernel_width(kernel as *const (), 32);
     // Sound: every input points at N readable bytes, the key has 8 words,
     // and the bounds above provide 32 outputs. The caller detected AVX-512.
@@ -95,11 +100,9 @@ pub(crate) unsafe fn hash16<const N: usize>(inputs: &[&[u8; N]], key: &CVWords, 
     }
     assert_eq!(inputs.len(), 16);
     assert!(out.len() >= 16 * OUT_LEN);
-    let packed = flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (BLOCK_LEN as u64) << 24;
-    crate::ran_kernel_width(blake3_servil_avx512_p16 as *const (), 16);
     // Sound: exactly sixteen readable inputs and room for sixteen CVs;
-    // the caller supplies the ISA and the key's eight words.
-    unsafe { blake3_servil_avx512_p16(inputs.as_ptr().cast(), (N / BLOCK_LEN) as u64, key.as_ptr(), counter, packed, out.as_mut_ptr()) };
+    // `table == 0` requires no counter restriction and caller verified AVX-512F.
+    unsafe { hash16_raw(inputs.as_ptr().cast(), (N / BLOCK_LEN) as u64, key, counter, 0, flags, start, end, out.as_mut_ptr()) };
 }
 
 #[cfg(test)]
