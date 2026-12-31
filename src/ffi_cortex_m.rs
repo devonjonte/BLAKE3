@@ -60,10 +60,7 @@ fn aligned_block_words<'a>(block: &'a [u8; BLOCK_LEN], scratch: &'a mut MaybeUni
 /// both soft-float (`thumbv8m.main-none-eabi`) and hard-float
 /// (`thumbv8m.main-none-eabihf`) targets.
 fn compress_asm(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) -> [u32; 16] {
-    let cbytes = counter.to_le_bytes();
-    let counter_lo = u32::from_le_bytes([cbytes[0], cbytes[1], cbytes[2], cbytes[3]]);
-    let counter_hi = u32::from_le_bytes([cbytes[4], cbytes[5], cbytes[6], cbytes[7]]);
-    let meta = [counter_lo, counter_hi, u32::from(block_len), u32::from(flags)];
+    let meta = [counter as u32, (counter >> 32) as u32, u32::from(block_len), u32::from(flags)];
     let mut out = [0u32; 16];
     let mut scratch = MaybeUninit::<[u32; 16]>::uninit();
     let block_words = aligned_block_words(block, &mut scratch);
@@ -82,10 +79,7 @@ fn compress_asm(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u
 /// verified zero (`w16a`: 652 insns, `w36a`: 732 insns, `w48a`: 780 insns),
 /// or falls back to unified `compress16a(..., NULL)` for full 64-byte blocks.
 fn compress_in_place_asm(cv: &mut CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) {
-    let cbytes = counter.to_le_bytes();
-    let counter_lo = u32::from_le_bytes([cbytes[0], cbytes[1], cbytes[2], cbytes[3]]);
-    let counter_hi = u32::from_le_bytes([cbytes[4], cbytes[5], cbytes[6], cbytes[7]]);
-    let meta = [counter_lo, counter_hi, u32::from(block_len), u32::from(flags)];
+    let meta = [counter as u32, (counter >> 32) as u32, u32::from(block_len), u32::from(flags)];
     let mut scratch = MaybeUninit::<[u32; 16]>::uninit();
     let block_words = aligned_block_words(block, &mut scratch);
     // For spec-conforming zero-padded callers (`block[block_len..64] == 0`),
@@ -158,11 +152,9 @@ fn compress4_short_mve_at(msg4: &[[u32; 4]; 16], block_len: u32, counters: [u64;
     for w in 0..8 {
         cv4[w] = [key[w]; 4];
     }
-    let lo = |c: u64| u32::try_from(c & u64::from(u32::MAX)).expect("masked to u32");
-    let hi = |c: u64| u32::try_from(c >> 32).expect("shifted to u32");
     let meta4 = [
-        [lo(counters[0]), lo(counters[1]), lo(counters[2]), lo(counters[3])],
-        [hi(counters[0]), hi(counters[1]), hi(counters[2]), hi(counters[3])],
+        [counters[0] as u32, counters[1] as u32, counters[2] as u32, counters[3] as u32],
+        [(counters[0] >> 32) as u32, (counters[1] >> 32) as u32, (counters[2] >> 32) as u32, (counters[3] >> 32) as u32],
         [block_len; 4],
         [u32::from(root_flags); 4],
     ];
@@ -454,9 +446,8 @@ fn hash4_mve<const N: usize>(
     let mut c_hi = [0u32; 4];
     for lane in 0..4 {
         let lane_counter = if increment_counter.yes() { counter.wrapping_add(lane as u64) } else { counter };
-        let cb = lane_counter.to_le_bytes();
-        c_lo[lane] = u32::from_le_bytes([cb[0], cb[1], cb[2], cb[3]]);
-        c_hi[lane] = u32::from_le_bytes([cb[4], cb[5], cb[6], cb[7]]);
+        c_lo[lane] = lane_counter as u32;
+        c_hi[lane] = (lane_counter >> 32) as u32;
     }
 
     let mut msg4 = [[0u32; 4]; 16];
@@ -523,8 +514,6 @@ pub(crate) fn xof_many(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, mut
         let word = unsafe { read_le_u32_unalign(bp.add(w * 4)) };
         msg4[w] = [word; 4];
     }
-    let lo = |c: u64| u32::try_from(c & u64::from(u32::MAX)).expect("masked to u32");
-    let hi = |c: u64| u32::try_from(c >> 32).expect("shifted to u32");
     let blen4 = [u32::from(block_len); 4];
     let flags4 = [u32::from(flags); 4];
     let mut done = 0usize;
@@ -538,7 +527,7 @@ pub(crate) fn xof_many(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, mut
         for w in 0..8 {
             cv4[w] = [cv[w]; 4];
         }
-        let meta4 = [[lo(c0), lo(c1), lo(c2), lo(c3)], [hi(c0), hi(c1), hi(c2), hi(c3)], blen4, flags4];
+        let meta4 = [[c0 as u32, c1 as u32, c2 as u32, c3 as u32], [(c0 >> 32) as u32, (c1 >> 32) as u32, (c2 >> 32) as u32, (c3 >> 32) as u32], blen4, flags4];
         // Sound: `cv4` is 64 writable 4-byte-aligned u32 words (256 B; `cv4[0..8]`
         // and `cv4[8..16]` are disjoint 128 B halves), `msg4` is 64 readable
         // 4-byte-aligned u32 words (256 B), and `meta4` is 16 readable

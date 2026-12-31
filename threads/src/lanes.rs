@@ -579,7 +579,7 @@ struct AbortOnUnwind;
 
 impl Drop for AbortOnUnwind {
     fn drop(&mut self) {
-        std::process::abort()
+        stop()
     }
 }
 
@@ -3369,17 +3369,10 @@ fn pool() -> &'static Pool {
 }
 
 /// A multithreaded call before `initialize_multithreaded`: the caller broke
-/// the contract. The crate's own unit tests, many small programs in one,
-/// initialize here instead.
+/// the contract. Unit tests go through the same checked door as production.
 #[cold]
 #[inline(never)]
 fn no_pool() -> &'static Pool {
-    #[cfg(test)]
-    {
-        crate::initialize_multithreaded(None);
-        POOL.get().expect("initialize_multithreaded created the pool")
-    }
-    #[cfg(not(test))]
     panic!(
         "blake3-servil: call blake3_servil_multithreaded::initialize_multithreaded(None) once, before any multithreaded call or stream: it starts the threads they use"
     )
@@ -4362,6 +4355,7 @@ pub(crate) mod sources {
         #[test]
         #[cfg(not(shuttle))]
         fn action_near_hint_is_per_ticket_across_mixed_publications() {
+            crate::initialize_multithreaded(None);
             unsafe fn noop(_: *const (), _: u64, _: bool) {}
             let _ = pool();
             let source = Source::with_actions(8, noop);
@@ -4441,6 +4435,7 @@ pub(crate) mod sources {
         #[test]
         #[cfg(not(shuttle))]
         fn wake_on_publish_wakes_asleep_place_at_one_waiting_and_never_at_zero() {
+            crate::initialize_multithreaded(None);
             unsafe fn noop(_: *const (), _: u64, _: bool) {}
             std::thread_local! {
                 static PLACE_HERE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
@@ -4475,6 +4470,7 @@ pub(crate) mod sources {
 
         #[test]
         fn actions_len_and_run_waiting_action_execute_queued_action() {
+            crate::initialize_multithreaded(None);
             unsafe fn set_val(ctx: *const (), arg: u64, _: bool) {
                 unsafe { (*(ctx as *const AtomicU64)).store(arg, Ordering::SeqCst) };
             }
@@ -4841,9 +4837,10 @@ impl Task {
 /// publish wakes it first.
 fn sme2_main() {
     // As for a worker: a panic here ends the process rather than hanging
-    // the callers waiting on it.
-    let _ = std::panic::catch_unwind(sme2_serve);
-    std::process::abort()
+    // the callers waiting on it (`AbortOnUnwind` calls `stop()` after the
+    // panic hook runs; `sme2_serve` diverges so normal return is unreachable).
+    let _abort = AbortOnUnwind;
+    sme2_serve()
 }
 
 fn sme2_serve() -> ! {
@@ -4897,14 +4894,12 @@ pub(crate) fn assert_past_the_split(what: &str) {
 
 fn worker_main(me: usize) {
     // A worker that panicked would die quietly while callers wait for its
-    // piece forever (their stacks are the work); the process ends instead,
-    // the panic's message printed first by the panic hook.
-    let _ = std::panic::catch_unwind(move || {
-        let pool = pool();
-        pool.park.register(me);
-        pool.serve(me)
-    });
-    std::process::abort()
+    // piece forever (their stacks are the work); `AbortOnUnwind` ends the
+    // process via `stop()` after the panic hook runs (`pool.serve` diverges).
+    let _abort = AbortOnUnwind;
+    let pool = pool();
+    pool.park.register(me);
+    pool.serve(me)
 }
 
 #[cfg(test)]
@@ -4920,6 +4915,16 @@ mod test {
         assert!(!at_rest(3, 3, true, false), "the SME2 thread is still starting, or at work");
         assert!(!at_rest(2, 3, true, true), "a worker is at work");
         assert!(!at_rest(2, 3, false, false));
+    }
+
+    /// Unit tests go through the exact same `initialize_multithreaded` door as
+    /// production: calling `pool()` before initialization panics rather than
+    /// silently spawning workers (each test runs in its own fresh process under
+    /// cargo-nextest, enforced by `aaa_require_nextest`).
+    #[test]
+    #[should_panic(expected = "call blake3_servil_multithreaded::initialize_multithreaded(None) once")]
+    fn multithreaded_call_before_initialize_panics_in_unit_tests() {
+        let _ = pool();
     }
 
     /// A call gives its place among the pool's callers back: alone in its
@@ -4955,6 +4960,7 @@ mod test {
 
     #[test]
     fn test_a_caller_gives_its_place_back() {
+        crate::initialize_multithreaded(None);
         let pool = pool();
         let input = std::vec![0x3Cu8; MIN_SPLIT_LEN];
         crate::RAN.with(|r| r.set(0));
@@ -4970,6 +4976,7 @@ mod test {
     /// (tools/mutants/timeouts-x86_64.txt).
     #[test]
     fn test_a_parked_caller_is_woken_by_the_last_piece() {
+        crate::initialize_multithreaded(None);
         // The pool, and with it the startup self-test, on this thread
         // first: a failure there fails the test here, where on the worker
         // thread below it would end that thread alone and leave the wait
@@ -5270,6 +5277,7 @@ mod test {
     /// item at least.
     #[test]
     fn test_cut_items_exactly() {
+        crate::initialize_multithreaded(None);
         let item = |n: usize| std::vec![0u8; n];
         // Ten items of 5000 B over 2 threads: 50000 / 2 = 25000 rounds to
         // 16384, four items (20000 B); 30000 left, 15000 rounds to 8192,
@@ -5371,6 +5379,7 @@ mod test {
     /// output; hash_with_key goes from MIN_SPLIT_LEN.
     #[test]
     fn test_the_pool_begins_at_min_split_len() {
+        crate::initialize_multithreaded(None);
         let _ = pool();
         if pool().threads == 1 {
             return;
@@ -5492,6 +5501,7 @@ mod test {
     /// the workers see none of it.
     #[test]
     fn test_a_wake_is_tried_for_the_second_task_waiting() {
+        crate::initialize_multithreaded(None);
         let _ = pool();
         unsafe fn noop(_: *const (), _: u64, _: bool) {}
         let source: &'static sources::Source = Box::leak(Box::new(sources::Source::with_actions(8, noop)));
@@ -5546,6 +5556,7 @@ mod test {
     /// 1000 us, so an elapsed time that read the clock itself would show.
     #[test]
     fn test_a_worker_spins_for_spin_while_a_stream_is_open() {
+        crate::initialize_multithreaded(None);
         let _ = pool();
         counts();
         clock(1000, 1);
@@ -5675,6 +5686,7 @@ mod test {
     /// The pool's workers are every thread but the calling one.
     #[test]
     fn test_the_workers_are_every_thread_but_the_caller() {
+        crate::initialize_multithreaded(None);
         for threads in [1, 2, 16, 20, 112] {
             assert_eq!(Pool::workers_of(threads), threads - 1);
         }
@@ -5769,6 +5781,7 @@ mod test {
     /// seven; a 1 MiB tree asks for every other thread, or the budget.
     #[test]
     fn test_a_job_wakes_one_worker_a_piece_past_its_own() {
+        crate::initialize_multithreaded(None);
         let pool = pool();
         if pool.threads < 9 {
             return;
@@ -5978,6 +5991,7 @@ mod test {
 
     #[test]
     fn test_hash_matches_serial() {
+        crate::initialize_multithreaded(None);
         // The core's own tests initialize on their first call; a test here says so.
         crate::initialize();
         let mut input = vec![0u8; (3 << 20) + 12345];
@@ -6023,6 +6037,7 @@ mod test {
     /// (so `update` shrinks the subtrees it hands the pool), keyed too.
     #[test]
     fn test_update_multithreaded_matches_hash() {
+        crate::initialize_multithreaded(None);
         // The core's own tests initialize on their first call; a test here says so.
         crate::initialize();
         let mut input = vec![0u8; (5 * MIN_SPLIT_LEN + 1025).max(3 << 20) + 12345];
@@ -6052,6 +6067,7 @@ mod test {
     /// each call waits for its workers and leaves every result complete.
     #[test]
     fn test_concurrent_callers_agree() {
+        crate::initialize_multithreaded(None);
         // The core's own tests initialize on their first call; a test here says so.
         crate::initialize();
         let mut input = vec![0u8; 8 * MIN_SPLIT_LEN + 1];
@@ -6097,6 +6113,7 @@ mod test {
     /// (tools/mutants/timeouts-x86_64.txt).
     #[test]
     fn test_hash_many_pool_agrees() {
+        crate::initialize_multithreaded(None);
         // The core's own tests initialize on their first call; a test here says so.
         crate::initialize();
         let mut buffer = vec![0u8; 4 * MIN_SPLIT_LEN];
@@ -6127,6 +6144,7 @@ mod test {
     /// Concurrent batch callers beside tree callers: every digest right.
     #[test]
     fn test_concurrent_batch_callers_agree() {
+        crate::initialize_multithreaded(None);
         // The core's own tests initialize on their first call; a test here says so.
         crate::initialize();
         let mut buffer = vec![0u8; 8 * MIN_SPLIT_LEN];
@@ -6176,6 +6194,7 @@ mod test {
 
     #[test]
     fn test_idle_workers_park_while_a_stream_is_open() {
+        crate::initialize_multithreaded(None);
         use crate::throughput::{Limits, Pipeline};
         let pool = pool();
         let workers = pool.threads - 1;

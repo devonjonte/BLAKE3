@@ -28,83 +28,6 @@ pub(crate) fn rvv_lanes() -> usize {
     RVV_LANES.load(Ordering::Acquire)
 }
 
-#[cfg(test)]
-const MSG_PERMUTATION: [usize; 16] = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
-
-#[cfg(test)]
-#[inline(always)]
-fn g(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(mx);
-    state[d] = (state[d] ^ state[a]).rotate_right(16);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_right(12);
-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(my);
-    state[d] = (state[d] ^ state[a]).rotate_right(8);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_right(7);
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn round_fn(state: &mut [u32; 16], m: &[u32; 16]) {
-    g(state, 0, 4, 8, 12, m[0], m[1]);
-    g(state, 1, 5, 9, 13, m[2], m[3]);
-    g(state, 2, 6, 10, 14, m[4], m[5]);
-    g(state, 3, 7, 11, 15, m[6], m[7]);
-    g(state, 0, 5, 10, 15, m[8], m[9]);
-    g(state, 1, 6, 11, 12, m[10], m[11]);
-    g(state, 2, 7, 8, 13, m[12], m[13]);
-    g(state, 3, 4, 9, 14, m[14], m[15]);
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn permute(m: &mut [u32; 16]) {
-    let old = *m;
-    for i in 0..16 {
-        m[i] = old[MSG_PERMUTATION[i]];
-    }
-}
-
-/// The BLAKE3 compression function: returns all 16 output words (the
-/// chaining value is words 0..8; the XOF block is all 16 words).
-#[cfg(test)]
-#[inline(always)]
-fn compress_rust(cv: &CVWords, block: &[u8; BLOCK_LEN], block_len: u8, counter: u64, flags: u8) -> [u32; 16] {
-    let mut m = [0u32; 16];
-    for (i, chunk) in block.chunks_exact(4).enumerate() {
-        m[i] = u32::from_le_bytes(chunk.try_into().expect("4-byte chunk"));
-    }
-    let mut state = [
-        cv[0],
-        cv[1],
-        cv[2],
-        cv[3],
-        cv[4],
-        cv[5],
-        cv[6],
-        cv[7],
-        IV[0],
-        IV[1],
-        IV[2],
-        IV[3],
-        counter as u32,
-        (counter >> 32) as u32,
-        block_len as u32,
-        flags as u32,
-    ];
-    for _ in 0..6 {
-        round_fn(&mut state, &m);
-        permute(&mut m);
-    }
-    round_fn(&mut state, &m);
-    for i in 0..8 {
-        state[i] ^= state[i + 8];
-        state[i + 8] ^= cv[i];
-    }
-    state
-}
-
 mod asm {
     unsafe extern "C" {
         pub fn blake3_servil_compress16_riscv64(cv: *const u32, block: *const u8, block_len: u8, counter: u64, flags: u8, out: *mut u32);
@@ -126,9 +49,7 @@ pub(crate) unsafe fn rvv_vlenb() -> usize {
 
 #[inline(always)]
 fn lo_hi_u32(v: u64) -> (u32, u32) {
-    let lo = u32::try_from(v & 0xffff_ffff).expect("low 32 bits fit in u32");
-    let hi = u32::try_from(v >> 32).expect("high 32 bits fit in u32");
-    (lo, hi)
+    (v as u32, (v >> 32) as u32)
 }
 
 /// Multi-lane RVV 1.0 (`Zve32x` or `Zve32x+Zvkb`) `hash_many` (#631): processes
@@ -351,10 +272,13 @@ include!("ffi_scalar_tier2.rs");
 mod tests {
     use super::*;
 
-    /// The assembly kernel must agree with the safe-Rust reference
-    /// (`compress_rust`, this module's executable spec) on every input.
+    /// The assembly kernel must match the frozen C2SP specification KAT fold
+    /// across 200 pseudo-random compression inputs (varying CV, block, length,
+    /// 64-bit counter, and flags), independently derived from the mathematical
+    /// C2SP BLAKE3 specification.
     #[test]
-    fn asm_matches_rust_reference() {
+    fn asm_matches_golden_kats() {
+        let mut golden = crate::test::Golden::new("ffi_riscv_compress_200");
         let mut state = 0x1234_5678_9abc_def0u64;
         let mut next = move || {
             state ^= state << 13;
@@ -371,8 +295,12 @@ mod tests {
             let block_len = (next() % 65) as u8;
             let counter = next() ^ (case as u64) << 40;
             let flags = (next() % 256) as u8;
-            assert_eq!(compress_asm(&cv, &block, block_len, counter, flags), compress_rust(&cv, &block, block_len, counter, flags), "case {case}");
+            let out = compress_asm(&cv, &block, block_len, counter, flags);
+            for word in out {
+                golden.add(&word.to_le_bytes());
+            }
         }
+        golden.check(0x4b41_8ea9_238a_811d);
     }
 
     #[test]

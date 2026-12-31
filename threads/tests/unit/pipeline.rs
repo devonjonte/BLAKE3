@@ -304,6 +304,7 @@ fn rooms_owned_lent_and_modes_match_reference_across_boundaries() {
 
 #[test]
 fn inline_array_owner_never_aliases_or_corrupts() {
+    crate::initialize_multithreaded(None);
     let mut pipe = Pipeline::<usize, [u8; 100]>::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
     for i in 0..32usize {
         while pipe.free_slots.is_empty() {
@@ -329,6 +330,7 @@ fn inline_array_owner_never_aliases_or_corrupts() {
 
 #[test]
 fn shared_room_many_short_messages_and_fifo_room_cycling() {
+    crate::initialize_multithreaded(None);
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 8, rooms: 3 });
     let mut room = block_on(pipe.room());
     assert_eq!(room.len(), ROOM_LEN);
@@ -389,6 +391,7 @@ fn shared_room_many_short_messages_and_fifo_room_cycling() {
 
 #[test]
 fn interleaved_messages_deliver_in_end_order_and_handle_aborts() {
+    crate::initialize_multithreaded(None);
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
     let data_a = vec![0xAAu8; 3 * ROOM_LEN + 500];
     let data_b = vec![0xBBu8; 900];
@@ -442,6 +445,7 @@ fn interleaved_messages_deliver_in_end_order_and_handle_aborts() {
 
 #[test]
 fn batches_empty_small_and_large_match_hash_many() {
+    crate::initialize_multithreaded(None);
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 8, rooms: 0 });
     for (tag, (msg_len, count)) in [(64, 0), (0, 5), (64, 16), (100, 33), (64, 2048), (300, 600)].into_iter().enumerate() {
         let mut batch = OwnedBatch::new(msg_len, count);
@@ -515,6 +519,7 @@ fn a_pipelines_slot_is_reused_while_its_storage_is_freed() {
 
 #[test]
 fn event_backpressure_holds_excess_completions_in_slots_without_loss() {
+    crate::initialize_multithreaded(None);
     let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
     for i in 0..2 {
         let m = block_on(pipe.message(i, None));
@@ -557,6 +562,7 @@ fn event_backpressure_holds_excess_completions_in_slots_without_loss() {
 
 #[test]
 fn guard_pages_catch_any_underread_or_overread_on_owned_and_lent() {
+    crate::initialize_multithreaded(None);
     struct GuardedBytes {
         _g: crate::test::guard::Guarded,
         ptr: *const u8,
@@ -625,11 +631,13 @@ fn guard_pages_catch_any_underread_or_overread_on_owned_and_lent() {
 #[test]
 #[should_panic(expected = "Limits.messages must be at least 1")]
 fn contract_zero_messages_panics() {
+    crate::initialize_multithreaded(None);
     let _ = Pipeline::<()>::new(Mode::Plain, Limits { messages: 0, rooms: 1 });
 }
 
 #[test]
 fn contract_limits_beyond_what_an_action_names_panic() {
+    crate::initialize_multithreaded(None);
     // Test the allocation-free capacity validator directly so even a
     // regression in the check cannot trigger a multi-GiB allocation on the
     // test host; covers exact boundaries, wrapping sum, and just-below.
@@ -746,6 +754,7 @@ fn poll_once<F: Future>(f: F) -> Poll<F::Output> {
 #[test]
 #[should_panic(expected = "all 1 message slots are held open")]
 fn contract_message_deadlock_all_open_panics() {
+    crate::initialize_multithreaded(None);
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
     let _a = block_on(pipe.message(1, None));
     let _ = poll_once(pipe.message(2, None));
@@ -754,6 +763,7 @@ fn contract_message_deadlock_all_open_panics() {
 #[test]
 #[should_panic(expected = "finished events wait to be pulled")]
 fn contract_message_deadlock_events_full_panics() {
+    crate::initialize_multithreaded(None);
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
     let a = block_on(pipe.message(1, None));
     pipe.end(a);
@@ -1109,12 +1119,14 @@ fn pipe_slots_are_reused_and_storages_freed_across_waves() {
 #[test]
 #[should_panic(expected = "Limits.rooms == 0")]
 fn contract_room_with_zero_rooms_panics() {
+    crate::initialize_multithreaded(None);
     let mut pipe = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
     let _ = poll_once(pipe.room());
 }
 
 #[test]
 fn a_wait_for_a_room_ends_when_another_thread_drops_one() {
+    crate::initialize_multithreaded(None);
     let mut pipe = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
     let held = block_on(pipe.room());
     let index = held.index;
@@ -1149,6 +1161,7 @@ fn message_in_flight(p: &mut Pipeline<u32>) -> usize {
 
 #[test]
 fn every_pending_wait_registers_its_waker_even_during_block_on_spin() {
+    crate::initialize_multithreaded(None);
     struct Count(AtomicUsize);
     impl std::task::Wake for Count {
         fn wake(self: Arc<Self>) {
@@ -1204,6 +1217,7 @@ fn every_pending_wait_registers_its_waker_even_during_block_on_spin() {
 /// Room) must be woken when the Room drops rather than sleeping forever.
 #[test]
 fn composed_wait_under_block_on_receives_room_wake() {
+    crate::initialize_multithreaded(None);
     let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
     let room = block_on(p.room());
     let first_poll = Arc::new(AtomicBool::new(false));
@@ -1267,6 +1281,7 @@ fn action_arg_rejects_piece_overlapping_custom_bit() {
 /// immediately release the installed Waker so no reference cycle lingers.
 #[test]
 fn cancelling_wait_future_releases_its_waker() {
+    crate::initialize_multithreaded(None);
     struct Track(AtomicUsize);
     impl std::task::Wake for Track {
         fn wake(self: Arc<Self>) {
@@ -1308,6 +1323,7 @@ fn cancelling_wait_future_releases_its_waker() {
 /// and `PipeSlot` must still return to `FREE_PIPE_SLOTS`.
 #[test]
 fn pipeline_drop_cleans_remaining_owners_and_storage_after_panicking_owner() {
+    crate::initialize_multithreaded(None);
     struct DropOwner {
         data: [u8; 8],
         drops: Arc<AtomicUsize>,
@@ -1348,6 +1364,7 @@ fn pipeline_drop_cleans_remaining_owners_and_storage_after_panicking_owner() {
 /// before popping another free slot.
 #[test]
 fn repolling_completed_message_future_panics_without_taking_slot() {
+    crate::initialize_multithreaded(None);
     let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -1371,6 +1388,7 @@ fn repolling_completed_message_future_panics_without_taking_slot() {
 /// and owners via the move-insensitive `RawSlots` backing.
 #[test]
 fn moving_pipeline_with_pending_inline_owners_across_threads() {
+    crate::initialize_multithreaded(None);
     let mut p = Pipeline::<u32, [u8; 64]>::new(Mode::Plain, Limits { messages: 4, rooms: 0 });
     for i in 0..4u32 {
         let m = block_on(p.message(i, None));
@@ -1465,6 +1483,7 @@ fn a_block_on_inside_a_poll_leaves_the_outer_one_its_wake() {
 /// notice a Room's return sends then wakes the thread.
 #[test]
 fn a_wait_polled_once_by_a_block_on_inside_a_sleeping_one_keeps_its_waker() {
+    crate::initialize_multithreaded(None);
     let own_woken = || BLOCK_ON_PARK.with(|park| park.woken.swap(false, Ordering::SeqCst));
     let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
     let room = block_on(p.room());
@@ -1497,6 +1516,7 @@ fn a_wait_polled_once_by_a_block_on_inside_a_sleeping_one_keeps_its_waker() {
 /// the Pipeline usable.
 #[test]
 fn an_owner_whose_as_ref_panics_is_dropped() {
+    crate::initialize_multithreaded(None);
     struct Owner {
         _held: Arc<()>,
     }
@@ -1550,6 +1570,7 @@ fn a_block_on_that_took_no_wake_leaves_the_outer_one_none() {
 #[test]
 #[should_panic(expected = "no ended messages are in flight")]
 fn contract_ready_with_nothing_ended_panics() {
+    crate::initialize_multithreaded(None);
     let mut pipe = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
     block_on(async {
         let _open = pipe.message(1, None).await;
@@ -1560,6 +1581,7 @@ fn contract_ready_with_nothing_ended_panics() {
 #[test]
 #[should_panic(expected = "every commit to a message but its last is a whole room")]
 fn contract_commit_after_partial_room_panics() {
+    crate::initialize_multithreaded(None);
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 2 });
     block_on(async {
         let mut m = pipe.message(1, None).await;
@@ -1572,6 +1594,7 @@ fn contract_commit_after_partial_room_panics() {
 #[test]
 #[should_panic(expected = "commit wrote 65537 bytes into a Room with 65536 left")]
 fn contract_commit_past_room_len_panics() {
+    crate::initialize_multithreaded(None);
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
     block_on(async {
         let mut m = pipe.message(1, None).await;
@@ -1583,6 +1606,7 @@ fn contract_commit_past_room_len_panics() {
 #[test]
 #[should_panic(expected = "bytes given two ways")]
 fn contract_bytes_given_two_ways_panics() {
+    crate::initialize_multithreaded(None);
     let mut pipe = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
     block_on(async {
         let mut m = pipe.message(1, None).await;
@@ -1595,6 +1619,7 @@ fn contract_bytes_given_two_ways_panics() {
 #[test]
 #[should_panic(expected = "Message belongs to a different Pipeline")]
 fn contract_foreign_message_panics() {
+    crate::initialize_multithreaded(None);
     let mut p1 = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
     let mut p2 = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
     let m1 = block_on(p1.message(1, None));
@@ -1604,6 +1629,7 @@ fn contract_foreign_message_panics() {
 #[test]
 #[should_panic(expected = "Room belongs to a different Pipeline")]
 fn contract_foreign_room_panics() {
+    crate::initialize_multithreaded(None);
     let mut p1 = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
     let mut p2 = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
     let mut m1 = block_on(p1.message(1, None));
@@ -1614,6 +1640,7 @@ fn contract_foreign_room_panics() {
 #[test]
 #[should_panic(expected = "Message was dropped without end, abort, owned, lent, or batch")]
 fn contract_dropped_unfinished_message_panics() {
+    crate::initialize_multithreaded(None);
     let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
     let _m = block_on(p.message(1, None));
 }
@@ -1621,6 +1648,7 @@ fn contract_dropped_unfinished_message_panics() {
 #[test]
 #[cfg(unix)]
 fn active_loan_drop_and_active_pipeline_drop_abort_the_process() {
+    crate::initialize_multithreaded(None);
     use std::os::unix::process::ExitStatusExt as _;
     const ENV: &str = "BLAKE3_PIPELINE_ABORT_CASE";
     if let Ok(which) = std::env::var(ENV) {
@@ -1747,6 +1775,7 @@ fn active_loan_drop_and_active_pipeline_drop_abort_the_process() {
 fn active_loan_drop_aborts_on_windows() {
     const ENV: &str = "BLAKE3_PIPELINE_WIN_ABORT_CASE";
     if std::env::var_os(ENV).is_some() {
+        crate::initialize_multithreaded(None);
         let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
         let m = block_on(p.message(1, None));
         let data = [1u8; 8];
@@ -2355,6 +2384,7 @@ fn per_message_modes_match_reference_across_all_paths() {
 
 #[test]
 fn packed_batches_in_pipeline_match_reference() {
+    crate::initialize_multithreaded(None);
     use crate::throughput::Packed;
     let key = [0x66u8; 32];
     let fill_msg = |dst: &mut [u8], tag: usize, idx: usize| {
@@ -2523,6 +2553,7 @@ fn packed_batches_in_pipeline_match_reference() {
 /// single-slot Pipeline keep serving subsequent messages (#465).
 #[test]
 fn panicking_as_ref_aborts_slot_and_keeps_pipeline_usable() {
+    crate::initialize_multithreaded(None);
     struct MaybePanicOwner {
         bytes: [u8; 16],
         drops: Arc<AtomicUsize>,
@@ -2569,6 +2600,7 @@ fn panicking_as_ref_aborts_slot_and_keeps_pipeline_usable() {
 /// credit so a 1-message / 1-room Pipeline stays usable after `catch_unwind` (#465).
 #[test]
 fn rejected_owned_lent_and_batch_abort_slot_and_release_room() {
+    crate::initialize_multithreaded(None);
     let mut p = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
 
     // 1. owned after Room commit releases room and aborts slot.
@@ -2866,6 +2898,7 @@ fn forked_child_stops_in_acquire_free_group_and_alloc_piece_node() {
 #[cfg(not(shuttle))]
 #[test]
 fn batch_plans_and_non_batch_dispatch_locality_contract() {
+    crate::initialize_multithreaded(None);
     let pinned_two_places = crate::lanes::places::test::init_two_places_and_pin();
     let mut pipe = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
     let drain_one = |pipe: &mut Pipeline<u32, Vec<u8>>| loop {
@@ -3536,6 +3569,7 @@ fn test_pipeline_length_hint_64k_fast_path_and_lying_hints() {
 
 #[test]
 fn completed_wait_future_clears_registered_waker_before_ready() {
+    crate::initialize_multithreaded(None);
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
@@ -3576,6 +3610,7 @@ fn completed_wait_future_clears_registered_waker_before_ready() {
 
 #[test]
 fn finish_multi_slot_dispatches_batch_and_slice_from_desc_kind() {
+    crate::initialize_multithreaded(None);
     // Compile-time check that the redundant `is_batch` parameter is gone.
     let _: fn(&PipeStorage, usize, usize, bool, bool) -> *const AtomicUsize = PipeStorage::run_multi_piece;
     let _: fn(&PipeStorage, usize, bool) -> (&'static WakerSlot, *const AtomicBool, Option<(&'static AtomicU64, u64)>) = PipeStorage::finish_multi_slot;

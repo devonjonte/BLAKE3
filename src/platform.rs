@@ -1230,7 +1230,7 @@ mod probe {
         };
         if os_saves_avx(leaf1.ecx) {
             // Sound: OSXSAVE (bit 27) says the OS enabled XGETBV.
-            words.xcr0 = u32::from_le_bytes(unsafe { arch::_xgetbv(0) }.to_le_bytes()[..4].try_into().unwrap());
+            words.xcr0 = unsafe { arch::_xgetbv(0) } as u32;
             if cpuid_has_leaf(leaf0.eax, 7) {
                 words.leaf7_ebx = arch::__cpuid_count(7, 0).ebx;
             }
@@ -1256,7 +1256,7 @@ mod probe {
         let midr: u64;
         // Sound: with HWCAP_CPUID the kernel answers this read at EL0.
         unsafe { core::arch::asm!("mrs {}, midr_el1", out(reg) midr, options(nomem, nostack, preserves_flags)) };
-        Some(u8::try_from((midr >> 24) & 0xff).expect("masked to 8 bits"))
+        Some(((midr >> 24) & 0xff) as u8)
     }
 
     #[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]

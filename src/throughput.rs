@@ -535,10 +535,17 @@ impl From<Cv> for LastCv {
 ///
 /// - `Clone` prepares an independent tree hasher with the same key, mode
 ///   and core selection.
+/// - `Debug` shows the mode flags without exposing key material.
 #[derive(Clone)]
 pub struct TreeHasher {
     domain: crate::Domain,
     platform: crate::platform::Platform,
+}
+
+impl core::fmt::Debug for TreeHasher {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TreeHasher").field("flags", &self.domain.flags()).field("platform", &self.platform).finish_non_exhaustive()
+    }
 }
 
 /// Checked borrowed descriptor of parallel binary Merkle authentication paths
@@ -551,6 +558,8 @@ pub struct TreeHasher {
 ///
 /// - `Clone` copies the borrowed descriptor without copying records.
 /// - `Copy` preserves the read-only descriptor.
+/// - `Debug` shows the path count, height, and whether leaf counters are
+///   present, without exposing record bytes.
 #[derive(Clone, Copy)]
 pub struct MerklePaths<'a> {
     records: &'a [[u8; 16]],
@@ -560,6 +569,16 @@ pub struct MerklePaths<'a> {
     leaf_counters: Option<&'a [u64]>,
     node_base_counters: &'a [u64],
     level_stride: u64,
+}
+
+impl core::fmt::Debug for MerklePaths<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MerklePaths")
+            .field("len", &self.indices.len())
+            .field("height", &self.height)
+            .field("has_leaf_counters", &self.leaf_counters.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> MerklePaths<'a> {
@@ -653,10 +672,17 @@ impl<'a> MerklePaths<'a> {
 ///
 /// - `Clone` prepares an independent compressor with the same key, mode, and
 ///   core selection.
+/// - `Debug` shows the mode flags without exposing key material.
 #[derive(Clone)]
 pub struct Compressor {
     domain: crate::Domain,
     platform: crate::platform::Platform,
+}
+
+impl core::fmt::Debug for Compressor {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Compressor").field("flags", &self.domain.flags()).field("platform", &self.platform).finish_non_exhaustive()
+    }
 }
 
 impl Compressor {
@@ -2536,6 +2562,28 @@ mod tree_test {
                 }
             }
         }
+    }
+
+    #[test]
+    fn tree_hasher_compressor_merkle_paths_debug_redacts_keys() {
+        crate::initialize();
+        let secret = [0xA7u8; KEY_LEN];
+        let tree = TreeHasher::new(Mode::Keyed(&secret));
+        let comp = Compressor::new(Mode::Keyed(&secret));
+        let recs = [[0u8; 16]; 6];
+        let idx_arr = [0u32, 1u32];
+        let bases = [0u64, 1u64];
+        let paths = MerklePaths::from_nodes(&recs, 3, 2, &idx_arr, &bases, 1);
+        let tree_s = std::format!("{tree:?}");
+        let comp_s = std::format!("{comp:?}");
+        let paths_s = std::format!("{paths:?}");
+        for s in [&tree_s, &comp_s, &paths_s] {
+            assert!(!s.contains("167"), "secret key byte leaked into Debug output: {s}");
+            assert!(!s.to_ascii_lowercase().contains("a7"), "secret key hex leaked into Debug output: {s}");
+        }
+        assert!(tree_s.starts_with("TreeHasher {") && tree_s.contains("flags: 16") && tree_s.ends_with(".. }"), "unexpected TreeHasher Debug: {tree_s}");
+        assert!(comp_s.starts_with("Compressor {") && comp_s.contains("flags: 16") && comp_s.ends_with(".. }"), "unexpected Compressor Debug: {comp_s}");
+        assert!(paths_s == "MerklePaths { len: 2, height: 2, has_leaf_counters: false, .. }", "unexpected MerklePaths Debug: {paths_s}");
     }
 }
 

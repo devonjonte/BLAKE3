@@ -225,6 +225,9 @@ pub unsafe fn hash_many<const N: usize>(
     }
 }
 
+#[cfg(test)]
+pub(crate) static PLANTED_SME2_DECLINE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// One-block inputs that lie one after another in `run` (whole 64-byte
 /// blocks, nothing between them), each compressed alone at counter zero
 /// with `flags`, their values to `out` in order: what [`hash_many`] does
@@ -241,12 +244,9 @@ pub unsafe fn hash_many<const N: usize>(
 /// is why `hash_many` copies its blocks first.
 ///
 /// The whole groups go in one kernel call, however many they are
-#[cfg(test)]
-pub(crate) static PLANTED_SME2_DECLINE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
 /// (`hash_many` copies a table eight groups at a time and calls the
 /// kernel for each buffer). What is left over goes as it does in
-/// `hash_many`: with OVERLAP_MIN or more blocks after a group, the run's
+/// `hash_many`: with `BLOCK_RUN_OVERLAP_MIN` or more blocks after a group, the run's
 /// last sixteen as one more group; otherwise on the NEON kernels.
 ///
 /// Returns `true` if at least one full 16-lane SME2 group ran and was accepted
@@ -763,6 +763,10 @@ unsafe fn flat_walk(
     if WORKSPACE_BUSY.compare_exchange(false, true, core::sync::atomic::Ordering::Acquire, core::sync::atomic::Ordering::Relaxed).is_err() {
         return walk_neon_contended(first, input, key, chunk_counter, flags, keep, out, n);
     }
+    // Arm the crash-only guard immediately upon acquiring `WORKSPACE_BUSY` so
+    // any unexpected unwind before release terminates fail-stop rather than
+    // leaving the static workspace permanently wedged.
+    let lease_guard = crate::self_test::Failed;
     let mut line = input.as_ptr() as usize + input.len();
     let end = line + ahead.min(total_len);
     while line < end {
@@ -774,11 +778,14 @@ unsafe fn flat_walk(
     // Sound: exclusive lease via `WORKSPACE_BUSY` (`Acquire`) on the single
     // 4 KiB-aligned 64 KiB `.bss` static workspace; preconditions and layout
     // were validated above and production `walk_in` invokes only leaf
-    // kernels without re-entering `flat_walk`. A losing caller returned above
-    // without touching the lease; if this lease-holder's thread SVL is not
-    // 512 bits, it releases the lease below and delegates to `walk_neon_contended`.
+    // kernels without re-entering `flat_walk`. Holding `self_test::Failed`
+    // ensures any unexpected unwind terminates fail-stop rather than leaving
+    // `WORKSPACE_BUSY` wedged. A losing caller returned above without touching
+    // the lease; if this lease-holder's thread SVL is not 512 bits, it releases
+    // the lease below and delegates to `walk_neon_contended`.
     let kept = unsafe { walk_in(first, input, key, chunk_counter, flags, keep, out, n, base, layout, lane_groups, plain_groups) };
     WORKSPACE_BUSY.store(false, core::sync::atomic::Ordering::Release);
+    core::mem::forget(lease_guard);
     match kept {
         Some(k) => k,
         None => walk_neon_contended(first, input, key, chunk_counter, flags, keep, out, n),

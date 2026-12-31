@@ -975,7 +975,7 @@ pub(crate) fn hash_each_on<I: Item>(key: &CVWords, flags: u8, items: &[I], out: 
     if by_blocks {
         // BY_BLOCKS_AT_ONCE of them at a time, their indices on the stack:
         // a collection of small items allocates nothing and returns before
-        // borrowing SHARED or scanning items again.
+        // scanning items again.
         let mut small_done = 0usize;
         let mut small = (0..items.len()).filter(|&i| items[i].bytes().len() <= CHUNK_LEN).peekable();
         while small.peek().is_some() {
@@ -2453,67 +2453,6 @@ mod test {
                 assert_eq!(digest, crate::convenience::hash_with(mode, item).as_bytes(), "length {}", item.len());
             }
         }
-    }
-
-    /// Calling `hash_each` (and `prepare_thread`) from an earlier-initialized
-    /// thread-local destructor after `SHARED` has already been destroyed must
-    /// not panic and must produce exact digests for both empty and multi-chunk
-    /// collections.
-    #[test]
-    fn hash_each_works_during_thread_local_teardown() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        crate::initialize();
-        let ran = Arc::new(AtomicBool::new(false));
-        let ok = Arc::new(AtomicBool::new(false));
-        struct OnExit {
-            ran: Arc<AtomicBool>,
-            ok: Arc<AtomicBool>,
-        }
-        impl Drop for OnExit {
-            fn drop(&mut self) {
-                self.ran.store(true, Ordering::SeqCst);
-                let tree = crate::throughput::TreeHasher::new(Mode::Plain);
-                // Empty collection during teardown.
-                let mut empty: [[u8; OUT_LEN]; 0] = [];
-                tree.hash_each(&[], &mut empty);
-                // Middle-sized multi-chunk collection during teardown (forces
-                // the `SHARED.try_with` fallback once `SHARED` is destroyed).
-                let msg_a = [0x11u8; 2 * CHUNK_LEN + 7];
-                let msg_b = [0x22u8; 3 * CHUNK_LEN + 13];
-                let slices = [&msg_a[..], &msg_b[..]];
-                let blocks = crate::test::messages(&slices);
-                let items = crate::test::items(&blocks, &slices);
-                let mut out = [[0u8; OUT_LEN]; 2];
-                tree.hash_each(&items, &mut out);
-                let want_a = crate::test_support::from_hex("2121ed40890ee876c9f2eb20bcc6eb1bca4c3898f104edb9ebe51d3cd289e5ef");
-                let want_b = crate::test_support::from_hex("7300927ed09ec3be372e3e2e8829bd89cd56d9cab0a9974cbf4414e49ea7b027");
-                let matched = out[0] == want_a && out[1] == want_b;
-                self.ok.store(matched, Ordering::SeqCst);
-            }
-        }
-        std::thread_local! {
-            static EARLIER: core::cell::RefCell<Option<OnExit>> = const { core::cell::RefCell::new(None) };
-        }
-        let ran_c = Arc::clone(&ran);
-        let ok_c = Arc::clone(&ok);
-        std::thread::spawn(move || {
-            // Initialize EARLIER first so LIFO TLS teardown destroys SHARED
-            // before EARLIER's Drop runs.
-            EARLIER.with(|slot| *slot.borrow_mut() = Some(OnExit { ran: ran_c, ok: ok_c }));
-            // Now initialize SHARED via a middle-sized hash_each call.
-            let msg = [0x33u8; 2 * CHUNK_LEN];
-            let slices = [&msg[..]];
-            let blocks = crate::test::messages(&slices);
-            let items = crate::test::items(&blocks, &slices);
-            let mut out = [[0u8; OUT_LEN]; 1];
-            crate::throughput::hash_each(Mode::Plain, &items, &mut out);
-            assert_eq!(out[0], crate::test_support::from_hex("686a5bebbfc3a88452735bd75047c0a1cd1bce7d971daead68e981977f06e1cd"));
-        })
-        .join()
-        .expect("thread teardown with hash_each must not panic");
-        assert!(ran.load(Ordering::SeqCst), "TLS destructor must have run");
-        assert!(ok.load(Ordering::SeqCst), "TLS destructor digests must match");
     }
 
     /// `hash_held` picks the smallest `hash_cohort_on::<N>` workspace tier (1

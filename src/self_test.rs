@@ -316,8 +316,13 @@ fn compiled_features_present() {
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 #[cold]
 pub(crate) fn fail_stop() -> ! {
+    #[cfg_attr(all(target_os = "linux", target_env = "musl", target_feature = "crt-static"), link(name = "c", kind = "static", modifiers = "-bundle"))]
+    #[cfg_attr(not(all(target_os = "linux", target_env = "musl", target_feature = "crt-static")), link(name = "c"))]
+    unsafe extern "C" {
+        fn abort() -> !;
+    }
     // Sound: `abort()` does not return.
-    unsafe { crate::os::abort() }
+    unsafe { abort() }
 }
 
 #[cfg(any(target_os = "windows", target_os = "none"))]

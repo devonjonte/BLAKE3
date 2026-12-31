@@ -265,7 +265,7 @@ fn parent_cvs<'a>(&self, children: &[Cv], out: &'a mut [MaybeUninit<Cv>]) -> &'a
 fn root_hash(&self, left: &Cv, right: &LastCv, len: u64) -> Hash
 ```
 
-Implements: `Clone`.
+Implements: `Clone`, `Debug`.
 
 
 ### `struct MerklePaths<'a>`
@@ -280,7 +280,7 @@ const fn is_empty(&self) -> bool
 const fn height(&self) -> usize
 ```
 
-Implements: `Clone`, `Copy`.
+Implements: `Clone`, `Copy`, `Debug`.
 
 
 ### `struct Compressor`
@@ -301,4 +301,4 @@ fn compress_merkle_path_16(&self, leaf: &[u8; 16], auth_path: &[[u8; 16]], leaf_
 fn compress_merkle_paths_16(&self, paths: MerklePaths<'_>, out: &mut [[u8; 16]])
 ```
 
-Implements: `Clone`.
+Implements: `Clone`, `Debug`.

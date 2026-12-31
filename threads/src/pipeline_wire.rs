@@ -218,7 +218,7 @@ impl ActionArg {
         let clean = arg & !ACTION_SME2;
         let kind = clean >> 61;
         let a = u32::try_from((clean >> 32) & u64::from(Self::MAX_A)).expect("29-bit field fits u32");
-        let b = u32::from_le_bytes(clean.to_le_bytes()[..4].try_into().unwrap());
+        let b = clean as u32;
         match kind {
             0 => ActionArg::Group { group: a, custom_slot: b },
             1 => ActionArg::RoomPiece { pnode: a, exec: ActionExec::from_flags(b != 0, sme2) },
