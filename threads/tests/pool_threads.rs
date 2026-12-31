@@ -32,6 +32,29 @@ fn one_thread_starts_no_workers() {
         blake3_servil_multithreaded::throughput::hash_multithreaded(blake3_servil_multithreaded::Mode::Plain, &input),
         blake3_servil_multithreaded::convenience::hash(&input)
     );
+    let key = [0x3cu8; 32];
+    let ctx = blake3_servil_multithreaded::ContextKey::new("blake3-servil hash_blocks_multithreaded test");
+    for mode in [blake3_servil_multithreaded::Mode::Plain, blake3_servil_multithreaded::Mode::Keyed(&key), blake3_servil_multithreaded::Mode::DeriveKey(&ctx)] {
+        assert_eq!(
+            blake3_servil_multithreaded::throughput::hash_blocks_multithreaded(mode, blake3_servil_multithreaded::throughput::Blocks::EMPTY),
+            blake3_servil_multithreaded::throughput::hash_blocks(mode, blake3_servil_multithreaded::throughput::Blocks::EMPTY),
+            "hash_blocks_multithreaded Blocks::EMPTY"
+        );
+    }
+    for len in [0usize, 1, 32, 63, 64, 100, 1024, 2048, 524_287, 524_288, 524_289, 600_037] {
+        let mut buf = vec![blake3_servil_multithreaded::throughput::Block::ZERO; len.div_ceil(64).max(1)];
+        blake3_servil_multithreaded::throughput::Block::bytes_mut(&mut buf)[..len].copy_from_slice(&input[..len]);
+        let blocks = blake3_servil_multithreaded::throughput::Blocks::from_mut(&mut buf, len);
+        for mode in
+            [blake3_servil_multithreaded::Mode::Plain, blake3_servil_multithreaded::Mode::Keyed(&key), blake3_servil_multithreaded::Mode::DeriveKey(&ctx)]
+        {
+            assert_eq!(
+                blake3_servil_multithreaded::throughput::hash_blocks_multithreaded(mode, blocks),
+                blake3_servil_multithreaded::throughput::hash_blocks(mode, blocks),
+                "hash_blocks_multithreaded len={len}"
+            );
+        }
+    }
     // A collection on a pool of one: no spare thread, so lanes::hash_each
     // hashes it on the caller (BLAKE3 #238: no test took that path). Its
     // items below MIN_SPLIT_LEN (512 KiB) total 775 KB, over it, so they go

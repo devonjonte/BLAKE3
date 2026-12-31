@@ -59,12 +59,53 @@ fn test_hash_multithreaded_inside_guard_pages() {
                 let mut blocks = filled(len.div_ceil(64) * 64, at_end);
                 blocks.bytes()[len..].fill(0);
                 let message = blocks.bytes()[..len].to_vec();
-                assert_eq!(throughput::hash_multithreaded(Mode::Plain, &blocks.bytes()[..len]), crate::convenience::hash(&message), "mt, {len} bytes");
+                let want = crate::convenience::hash(&message);
+                assert_eq!(throughput::hash_multithreaded(Mode::Plain, &blocks.bytes()[..len]), want, "mt, {len} bytes");
+                let aligned = crate::throughput::Blocks::from_bytes_zero_padded(blocks.bytes(), len).expect("page-aligned zero-padded blocks");
+                assert_eq!(throughput::hash_blocks_multithreaded(Mode::Plain, aligned), want, "mt blocks, {len} bytes");
                 ran += 1;
             }
         }
     }
     assert!(ran >= 8, "the sweep reached the pool's lengths ({ran})");
+}
+
+/// Multi-worker `hash_blocks_multithreaded` across all three `Mode`s,
+/// `Blocks::EMPTY`, partial-block tails above `MIN_SPLIT_LEN`, and exact
+/// split-threshold dispatch (`MIN_SPLIT_LEN - 1` stays serial; `>= MIN_SPLIT_LEN`
+/// dispatches `Kind::Tree` to the pool with exact `input.len()`).
+#[test]
+fn test_hash_blocks_multithreaded_modes_empty_partial_tails_and_threshold() {
+    crate::initialize_multithreaded(None);
+    let key = [0x6bu8; 32];
+    let ctx = crate::ContextKey::new("hash_blocks_multithreaded multi-worker test");
+    let modes = [Mode::Plain, Mode::Keyed(&key), Mode::DeriveKey(&ctx)];
+    for mode in modes {
+        let want = crate::convenience::hash_with(mode, &[]);
+        assert_eq!(throughput::hash_blocks_multithreaded(mode, crate::throughput::Blocks::EMPTY), want);
+    }
+    let split = crate::lanes::MIN_SPLIT_LEN;
+    let max_len = 600_037usize;
+    let mut backing = vec![crate::throughput::Block::ZERO; max_len.div_ceil(64)];
+    for (i, b) in crate::throughput::Block::bytes_mut(&mut backing).iter_mut().enumerate() {
+        *b = (i.wrapping_mul(37) ^ (i >> 7)) as u8;
+    }
+    for len in [1usize, 32, 63, 64, 1025, split - 1, split, split + 1, max_len] {
+        let mut storage = backing[..len.div_ceil(64)].to_vec();
+        let blocks = crate::throughput::Blocks::from_mut(&mut storage, len);
+        for mode in modes {
+            let want = crate::convenience::hash_with(mode, blocks.as_bytes());
+            let (got, calls) = crate::lanes::places::test::record_plan_calls(|| throughput::hash_blocks_multithreaded(mode, blocks));
+            assert_eq!(got, want, "hash_blocks_multithreaded mismatch len={len}");
+            if crate::lanes::pool_has_workers() {
+                if len < split {
+                    assert!(calls.is_empty(), "len={len} < MIN_SPLIT_LEN must stay serial, got {calls:?}");
+                } else {
+                    assert_eq!(calls, vec![(crate::lanes::places::Kind::Tree, len)], "len={len} >= MIN_SPLIT_LEN must dispatch exact len");
+                }
+            }
+        }
+    }
 }
 
 /// hash_many_multithreaded, the batch flush against a page and its
