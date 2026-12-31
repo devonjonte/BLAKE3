@@ -432,17 +432,14 @@ mod lanes {
             PipelineBatch,
         }
         #[derive(Clone, Copy)]
-        pub(crate) struct Plan {
-            pub(crate) in_flight: usize,
-        }
+        pub(crate) struct Plan;
         impl Plan {
             pub(crate) fn new(_kind: Kind, _work_bytes: usize, _all: usize) -> Self {
-                Self { in_flight: 1 }
+                Self
             }
             pub(crate) fn near(&self) -> bool {
                 false
             }
-            pub(crate) fn done(&self) {}
         }
     }
 

@@ -401,7 +401,6 @@ fn tree_cvs<T>(pool: &Pool, input: &[u8], tree: &TreeHasher, counter: u64, merge
                 narrow: !plan.near() && input.len() >= NARROW_AVX512_MIN_LEN,
             };
             pool.run_job(work, pieces.len(), own, threads, plan.near());
-            plan.done();
             drop(turn);
             let whole = pieces.len() - 1;
             // Sound: `pool.run_job` ran every piece `0..whole`, initializing each `cvs[i]`.
@@ -461,7 +460,6 @@ fn run_ranges(
                 RangeInput::Each(items) => Work::Each { items, tree, pieces, outputs },
             };
             pool.run_job(work, pieces.len(), 0, plan.threads, plan.near());
-            plan.done();
         },
     )
 }
@@ -1096,301 +1094,72 @@ pub(crate) mod places {
     #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]
     use std::vec::Vec;
 
-    /// Which workers a job uses: its caller's place's alone, or all.
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub(crate) enum Reach {
-        #[default]
-        All = 0,
-        Near = 1,
-    }
-
     /// A job's kind: one message's tree, a batch of equal messages, a
-    /// collection, or a split `Pipeline::batch` submission. A thread learns
-    /// for each apart.
+    /// collection, or a split `Pipeline::batch` submission.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub(crate) enum Kind {
-        Tree = 0,
-        Messages = 1,
-        Each = 2,
-        PipelineBatch = 3,
-    }
-
-    /// What a thread has learned about one kind of job in one size class:
-    /// which reach hashes a byte sooner.
-    ///
-    /// Neither is right for every job, and what decides is nothing a call
-    /// can see: whether the caller has just written the data. Written a
-    /// moment ago, it is in the caller's cache, and workers under other
-    /// caches fetch it line by line and leave the lines where the caller's
-    /// next write must call them back; in memory alone, it is every
-    /// worker's alike, and the more the sooner. 2x EPYC 7443, a 4 MiB
-    /// collection written before each call: 0.31 ms near, 1.5 ms all; the
-    /// same left alone between calls: 0.17 ms near, 0.09 ms all; 16 MiB
-    /// of it: 1.5 against 5.5 ms written, 0.62 against 0.18 ms left alone
-    /// (BLAKE3 #389).
-    ///
-    /// So each thread tries both and keeps the faster, by the clock from
-    /// the end of its last such job to the end of this one where the jobs
-    /// follow closely (what the caller does between them is part of the
-    /// price: after a job that reached every place, the caller's next
-    /// write calls its lines back), else by the job's own time.
-    ///
-    /// A reach is judged by the fastest of MEASURED jobs on end: one job's
-    /// time carries whatever else the caller did before it and whatever
-    /// else the machine did during it, all of which only add (judged by
-    /// its last job alone, a 1 MiB message hashed between other work ran
-    /// 12% slower on 2x Xeon 6330: the thread kept changing its mind). A
-    /// trial is one job more, the first, which is not measured: a reach's
-    /// first job after the other's pays for the other's leavings (lines
-    /// to call back, workers asleep).
-    ///
-    /// The first TRIAL jobs are all's (a program's only call is then as
-    /// it would be without places), the next near's. Then come rounds:
-    /// the faster reach's jobs, the last MEASURED of them measured, then
-    /// a trial of the other. A round is ROUND jobs, and twice as many
-    /// after each round whose trial changed nothing, up to ROUND <<
-    /// LONGEST: where the other reach is six times slower, a trial in
-    /// every 16 jobs doubled the thread's mean time, and in every 256 it
-    /// added a tenth. So a trial also ends at its first measured job
-    /// that is hopeless (HOPELESS), and rounds whose trials end so grow
-    /// on, up to ROUND << HOPELESS_LONGEST: two such jobs in 4096 add a
-    /// four-hundredth. A round whose
-    /// trial wins is followed by a round of ROUND again, the other
-    /// reach's.
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub(crate) struct Learned {
-        /// The next job's number: 0 to 2 TRIAL - 1 for the first trials,
-        /// then around the round from 2 TRIAL.
-        job: u16,
-        /// Each reach's nanoseconds a KiB: the least of its last measured
-        /// jobs (while they are being measured, of those so far).
-        rate: [u32; 2],
-        /// This round's reach: the faster as the round began (unused during
-        /// the initial `job < 2 * TRIAL` phase).
-        round: Reach,
-        /// This round is ROUND << longer jobs.
-        longer: u8,
-    }
-
-    /// The jobs on end by the fastest of which a reach is judged.
-    pub(crate) const MEASURED: u16 = 4;
-    /// The jobs on end that try a reach: one unmeasured, then MEASURED.
-    pub(crate) const TRIAL: u16 = MEASURED + 1;
-    /// The jobs of the shortest round: the faster reach's, then TRIAL of
-    /// the other.
-    pub(crate) const ROUND: u16 = 16;
-    /// The longest round is ROUND << LONGEST jobs: 256.
-    pub(crate) const LONGEST: u8 = 4;
-    /// A trial's measured job more than this many times as slow as the
-    /// round's reach ends the trial. Without it a trial was TRIAL such jobs: on
-    /// 2x EPYC 7443 a 64 MiB message lent, where the caller's place alone
-    /// is several times slower, read 7 to 11% slower than 0.8 (bench-hashes,
-    /// 64 pairs), the tenth the rounds' doc above names.
-    pub(crate) const HOPELESS: u32 = 3;
-    /// The longest round after a hopeless trial is ROUND <<
-    /// HOPELESS_LONGEST jobs: 4096. Ending the trial early left two jobs
-    /// in 256 at several times the time: the same cell read 6 to 7%
-    /// slower than 0.8 still.
-    pub(crate) const HOPELESS_LONGEST: u8 = 8;
-
-    impl Learned {
-        fn faster(&self) -> Reach {
-            if self.rate[Reach::Near as usize] < self.rate[Reach::All as usize] { Reach::Near } else { Reach::All }
-        }
-
-        /// The job number that ends this round.
-        fn round_end(&self) -> u16 {
-            2 * TRIAL + (ROUND << self.longer) - 1
-        }
-
-        /// Where the next job stands: its reach, and whether it is the
-        /// first of the measured jobs (the second of a trial, or the
-        /// first of a round's last MEASURED of its own reach).
-        fn stands(&self) -> (Reach, bool) {
-            let other = |reach| match reach {
-                Reach::Near => Reach::All,
-                Reach::All => Reach::Near,
-            };
-            // The first trials: all's, then near's.
-            if self.job < 2 * TRIAL {
-                return (if self.job < TRIAL { Reach::All } else { Reach::Near }, self.job % TRIAL == 1);
-            }
-            // A round: its reach's jobs, then a trial of the other.
-            let round = self.round;
-            let left = self.round_end() - self.job;
-            if left < TRIAL { (other(round), left == MEASURED - 1) } else { (round, left == TRIAL + MEASURED - 1) }
-        }
-
-        /// The reach of the next job.
-        pub(crate) fn choose(&self) -> Reach {
-            self.stands().0
-        }
-
-        /// The job [`Learned::choose`] gave its reach took `nanos` for `len` bytes.
-        #[cfg(test)]
-        pub(crate) fn record(&mut self, nanos: u64, len: usize) {
-            self.record_for(self.stands().0, nanos, len);
-        }
-
-        /// Record a completed job that ran with `reach` in `nanos` for `len`
-        /// bytes. Under pipelined submission (`Pipeline::batch`), completions
-        /// submitted under the previous reach can finish after a phase flip;
-        /// ignoring mismatched reaches keeps each reach's measured rate pure.
-        pub(crate) fn record_for(&mut self, reach: Reach, nanos: u64, len: usize) {
-            let (expected, first) = self.stands();
-            if reach != expected {
-                return;
-            }
-            let rate = u32::try_from(nanos.saturating_mul(1024) / len.max(1) as u64).unwrap_or(u32::MAX);
-            // The fastest since the first of the measured jobs. (What the
-            // jobs before it add is forgotten at that job, before the
-            // rates are next compared, at a round's end.)
-            // A round's trial ends at a hopeless job: a measured one (not
-            // the trial's first, which pays for the other reach's
-            // leavings) more than HOPELESS times as slow as the round's
-            // reach. The trial is lost, and its other jobs are not spent
-            // on learning it again.
-            // (The first trials' jobs stand further than that from the
-            // first round's end.)
-            let measured = self.round_end() - self.job < MEASURED;
-            let kept = &mut self.rate[reach as usize];
-            *kept = if first { rate } else { rate.min(*kept) };
-            let hopeless = measured && rate / HOPELESS > self.rate[self.round as usize];
-            if hopeless {
-                self.job = self.round_end();
-            }
-            if self.job == 2 * TRIAL - 1 {
-                // The first trials are over: the first round.
-                (self.job, self.round) = (2 * TRIAL, self.faster());
-            } else if self.job == self.round_end() {
-                let faster = self.faster();
-                let longest = if hopeless { HOPELESS_LONGEST } else { LONGEST };
-                self.longer = if faster == self.round { (self.longer + 1).min(longest) } else { 0 };
-                (self.job, self.round) = (2 * TRIAL, faster);
-            } else {
-                self.job += 1;
-            }
-        }
-    }
-
-    /// The size classes a thread learns in: jobs of 2^16 (64 KiB) to 2^27
-    /// bytes and over, by their length's highest bit; shorter jobs with the
-    /// first, and jobs of FAR_LEN or more are every thread's unasked.
-    const CLASSES: usize = 12;
-
-    /// A job of this many bytes or more is every thread's: 256 MiB, more
-    /// than any cache holds, where the caller's place alone was never the
-    /// faster (2x EPYC 7443, 256 MiB written and hashed: 25 against 21 ms).
-    pub(crate) const FAR_LEN: usize = 1 << 28;
-
-    fn class(len: usize) -> usize {
-        ((usize::BITS - 1 - len.max(1).leading_zeros()) as usize).clamp(16, 16 + CLASSES - 1) - 16
+        Tree,
+        Messages,
+        Each,
+        PipelineBatch,
     }
 
     std::thread_local! {
-        static LEARNED: [[core::cell::Cell<Learned>; CLASSES]; 4] = const {
-            [const { [const { core::cell::Cell::new(Learned { job: 0, rate: [0; 2], round: Reach::All, longer: 0 }) }; CLASSES] }; 4]
-        };
-        /// The thread's last learning job: its kind and class, and when it ended.
-        static LAST: core::cell::Cell<Option<(Kind, usize, std::time::Instant)>> = const { core::cell::Cell::new(None) };
         /// Whether the thread's previous `Kind::Messages` job on a known-L3
-        /// multi-CCX place ran across every place (`Reach::All`).
+        /// multi-CCX place ran across every place (`All`).
         static LAST_MESSAGES_ALL: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        /// Test-only deterministic `(near_workers, near_tree_cap)` override for
+        /// `near_info()` so locality and hysteresis tests do not depend on host
+        /// L3 topology.
+        #[cfg(test)]
+        static TEST_NEAR_INFO: core::cell::Cell<Option<(usize, usize)>> = const { core::cell::Cell::new(None) };
+        /// Test-only call recorder for `(Kind, len)` arguments passed to `Plan::new`.
+        #[cfg(test)]
+        static TEST_PLAN_CALLS: core::cell::RefCell<Option<std::vec::Vec<(Kind, usize)>>> = const { core::cell::RefCell::new(None) };
     }
 
-    /// What a job cost, for learning, in nanoseconds: `job` is its own
-    /// time and `cycle` the time since the thread's last job of its kind
-    /// and class ended, if that was the thread's last learning job. The
-    /// cycle, where the jobs follow closely (it is under CLOSE times the
-    /// job's own time) and is not a burst drain of already-completed
-    /// pipelined batches (`cycle * in_flight * 4 < job`); else the job's own
-    /// time.
-    fn cost(job: std::time::Duration, cycle: Option<std::time::Duration>, in_flight: usize) -> u64 {
-        let nanos = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-        let job_ns = nanos(job);
-        match cycle {
-            Some(cycle) => {
-                let cycle_ns = nanos(cycle);
-                let burst_drain = in_flight > 1 && cycle_ns.saturating_mul(in_flight as u64).saturating_mul(4) < job_ns;
-                if !burst_drain && cycle_ns < CLOSE.saturating_mul(job_ns) { cycle_ns } else { job_ns }
-            }
-            None => job_ns,
-        }
-    }
-
-    /// Jobs follow closely when one ends within this many times its own
-    /// time of the last one's end: 64. (At 8, a 43 MB collection written
-    /// in 12 ms and hashed in 1.5 by every thread, 2 by the caller's
-    /// place, was costed by its own time with the one and by its cycle
-    /// with the other, and the thread kept the slower. Past 64 times
-    /// its time, the job is under a sixtieth of what the caller spends.)
-    const CLOSE: u64 = 64;
-
-    /// A job's plan, and its clock where the thread is learning.
+    /// A deterministic placement plan for one multithreaded job.
     #[derive(Clone, Copy)]
     pub(crate) struct Plan {
         /// The threads the job is cut for and wakes, its caller among them.
         pub(crate) threads: usize,
-        /// Active batches in flight when this plan was created (`1` for sync calls).
-        pub(crate) in_flight: usize,
         /// Whether this job stays within the caller's L3 cache place.
         near: bool,
-        learning: Option<(Kind, usize, Reach, std::time::Instant)>,
     }
 
     impl Plan {
-        /// The plan for a job of `len` bytes of `kind` in a pool of `all`
-        /// threads: all of them, where the workers have no places, where
-        /// the caller's place has none, and from FAR_LEN up. On well-staffed
-        /// multi-CCX places (`>= 8` threads sharing one L3), single-message
-        /// trees fitting inside `L3 / 4` and message batches whose combined
-        /// input-and-output working set (`len`) fits inside `3 * L3 / 4` stay
-        /// local (`Reach::Near`), avoiding cross-CCX coherence bounce and
-        /// cross-workload `Learned` interference between small-leaf Merkle
-        /// trees and batch calls.
+        /// Deterministic L3-place plan for a job of `len` bytes of `kind` in a
+        /// pool of `all` threads. On well-staffed multi-CCX places (`>= 8`
+        /// threads sharing one L3), single-message trees (`Kind::Tree`) stay
+        /// local up to `L3 / 2`, collections and split pipeline batches
+        /// (`Kind::Each`, `Kind::PipelineBatch`) stay local up to `L3 / 4`,
+        /// and equal-length message batches (`Kind::Messages`) use `L3 / 4` to
+        /// `3 * L3 / 4` hysteresis via `LAST_MESSAGES_ALL`. Otherwise the job
+        /// uses every thread.
         pub(crate) fn new(kind: Kind, len: usize, all: usize) -> Plan {
+            #[cfg(test)]
+            TEST_PLAN_CALLS.with(|log| {
+                if let Some(v) = log.borrow_mut().as_mut() {
+                    v.push((kind, len));
+                }
+            });
             let Some((near, near_tree_cap)) = near_info() else {
-                return Plan { threads: all, in_flight: 1, near: false, learning: None };
+                return Plan { threads: all, near: false };
             };
-            if near_tree_cap != 0 && kind == Kind::Messages {
+            let stay = if near_tree_cap != 0 && kind == Kind::Messages {
                 let stay = stays_near(kind, len, near_tree_cap, LAST_MESSAGES_ALL.get());
                 LAST_MESSAGES_ALL.set(!stay);
-                let threads = if stay { (near + 1).min(all) } else { all };
-                return Plan { threads, in_flight: 1, near: stay, learning: None };
-            }
-            if len >= FAR_LEN {
-                return Plan { threads: all, in_flight: 1, near: false, learning: None };
-            }
-            if stays_near(kind, len, near_tree_cap, false) {
-                return Plan { threads: (near + 1).min(all), in_flight: 1, near: true, learning: None };
-            }
-            let reach = LEARNED.with(|l| l[kind as usize][class(len)].get().choose());
-            let threads = if reach == Reach::Near { (near + 1).min(all) } else { all };
-            Plan { threads, in_flight: 1, near: reach == Reach::Near, learning: Some((kind, len, reach, now())) }
+                stay
+            } else {
+                stays_near(kind, len, near_tree_cap, false)
+            };
+            let threads = if stay { (near + 1).min(all) } else { all };
+            Plan { threads, near: stay }
         }
 
         /// Whether the job stays with the caller's place.
         pub(crate) fn near(&self) -> bool {
             self.near
-        }
-
-        /// The job is done: the thread learns from it.
-        pub(crate) fn done(&self) {
-            if let Some((kind, len, reach, started)) = self.learning {
-                let ended = now();
-                let cls = class(len);
-                let nanos = cost(
-                    ended - started,
-                    LAST.with(|l| l.replace(Some((kind, cls, ended)))).filter(|&(k, c, _)| k == kind && c == cls).map(|(_, _, last)| ended - last),
-                    self.in_flight.max(1),
-                );
-                LEARNED.with(|l| {
-                    let cell = &l[kind as usize][cls];
-                    let mut cur = cell.get();
-                    cur.record_for(reach, nanos, len);
-                    cell.set(cur);
-                });
-            }
         }
     }
 
@@ -1478,25 +1247,27 @@ pub(crate) mod places {
     }
 
     /// Whether a job of `kind` and working-set size `len` stays on the caller's
-    /// place directly without consulting `Learned`. Single-message trees stay
-    /// local up to `L3 / 4` (`near_tree_cap`). On known-L3 multi-CCX places,
-    /// equal-length message batches (where `len` counts input plus output
-    /// bytes) decide directly with `L3 / 4`..`3 * L3 / 4` hysteresis: fresh
-    /// batches stay local up to `3 * L3 / 4` (`3 * near_tree_cap`), larger
-    /// batches run across all CCXs without trialing `Reach::Near`, and
-    /// shrinking layers following an all-CCX batch stay across all CCXs until
-    /// their working set drops to `L3 / 4` (`near_tree_cap`).
+    /// place directly. Single-message trees (`Kind::Tree`, which write only a
+    /// 32-byte digest) stay local up to `L3 / 2` (`2 * near_tree_cap`);
+    /// multi-message collections and pipeline batches (`Kind::Each`,
+    /// `Kind::PipelineBatch`) stay local up to `L3 / 4` (`near_tree_cap`). On
+    /// known-L3 multi-CCX places, equal-length message batches (`Kind::Messages`,
+    /// where `len` counts input plus output bytes) decide directly with
+    /// `L3 / 4`..`3 * L3 / 4` hysteresis: fresh batches stay local up to
+    /// `3 * L3 / 4` (`3 * near_tree_cap`), larger batches run across all CCXs,
+    /// and shrinking layers following an all-CCX batch stay across all CCXs
+    /// until their working set drops to `L3 / 4` (`near_tree_cap`).
     pub(super) const fn stays_near(kind: Kind, len: usize, near_tree_cap: usize, prev_messages_all: bool) -> bool {
         if near_tree_cap == 0 {
             return false;
         }
         match kind {
-            Kind::Tree => len <= near_tree_cap,
+            Kind::Tree => len <= near_tree_cap.saturating_mul(2),
+            Kind::Each | Kind::PipelineBatch => len <= near_tree_cap,
             Kind::Messages => {
                 let limit = if prev_messages_all { near_tree_cap } else { near_tree_cap.saturating_mul(3) };
                 len <= limit
             }
-            Kind::Each | Kind::PipelineBatch => false,
         }
     }
 
@@ -2380,6 +2151,10 @@ pub(crate) mod places {
 
     /// `(near_workers, near_tree_cap)` for the calling thread's place.
     fn near_info() -> Option<(usize, usize)> {
+        #[cfg(test)]
+        if let Some(over) = TEST_NEAR_INFO.with(|c| c.get()) {
+            return Some(over);
+        }
         PLACES.get()?.info_of(here())
     }
 
@@ -2463,15 +2238,37 @@ pub(crate) mod places {
         #[cfg(target_os = "linux")]
         pub(super) static PRETENDED_NODE: OnceLock<Node> = OnceLock::new();
 
-        /// Snapshot of every `(Kind, class)` cell's `job` counter in this
-        /// thread's TLS learner table.
-        pub(crate) fn learned_jobs() -> [[u16; CLASSES]; 4] {
-            LEARNED.with(|t| core::array::from_fn(|k| core::array::from_fn(|c| t[k][c].get().job)))
+        /// Run `f` with a controlled `(near_workers, near_tree_cap)` for
+        /// `near_info()` on the calling thread, restoring the previous override
+        /// and `LAST_MESSAGES_ALL` even on unwind.
+        pub(crate) fn with_near_info<R>(override_info: Option<(usize, usize)>, f: impl FnOnce() -> R) -> R {
+            struct Reset(Option<(usize, usize)>, bool);
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    TEST_NEAR_INFO.with(|c| c.set(self.0));
+                    LAST_MESSAGES_ALL.with(|c| c.set(self.1));
+                }
+            }
+            let prev = TEST_NEAR_INFO.with(|c| c.replace(override_info));
+            let prev_msg = LAST_MESSAGES_ALL.with(|c| c.replace(false));
+            let _guard = Reset(prev, prev_msg);
+            f()
         }
 
-        /// Size class index of `len` in the TLS learner table.
-        pub(crate) fn size_class(len: usize) -> usize {
-            class(len)
+        /// Record all `(Kind, len)` planning calls made inside `f` on the
+        /// calling thread.
+        pub(crate) fn record_plan_calls<R>(f: impl FnOnce() -> R) -> (R, std::vec::Vec<(Kind, usize)>) {
+            struct Reset(Option<std::vec::Vec<(Kind, usize)>>);
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    TEST_PLAN_CALLS.with(|c| *c.borrow_mut() = self.0.take());
+                }
+            }
+            let prev = TEST_PLAN_CALLS.with(|c| c.borrow_mut().replace(std::vec::Vec::new()));
+            let _guard = Reset(prev);
+            let out = f();
+            let calls = TEST_PLAN_CALLS.with(|c| c.borrow_mut().take().unwrap_or_default());
+            (out, calls)
         }
 
         /// Set up a deterministic two-place topology (using `PRETENDED` when at
@@ -3345,102 +3142,54 @@ pub(crate) mod places {
                 assert_eq!(here(), place);
                 assert_eq!(near_workers(), (places.count[place] > 0).then_some(places.count[place]));
             }
-            // Learning, from place 1 (this thread stays on its CPU there),
-            // on the tests' clock: every read a millisecond after the last.
+            // Deterministic L3-place planning from place 1 (this thread stays
+            // on its CPU there): without online bandit trials, every `Tree`
+            // job chooses deterministically from `places.near_tree_cap[1]`
+            // (while `Kind::Messages` adds per-thread `LAST_MESSAGES_ALL`
+            // hysteresis).
             let near = places.count[1];
+            let cap = places.near_tree_cap[1];
             assert!(near > 0, "four CPUs or more: place 1 has a worker");
             let all = pool.threads;
-            let base = now();
-            TEST_CLOCK.with(|c| c.set(Some((base, std::time::Duration::ZERO, std::time::Duration::from_millis(1)))));
             let len = 3 << 20;
-            let learned = |kind: Kind, len: usize| LEARNED.with(|l| l[kind as usize][class(len)].get());
-            let snapshot_learned = || LEARNED.with(|l| l.each_ref().map(|row| row.each_ref().map(|c| c.get())));
-            for job in 0..2 * TRIAL {
+            let want_near_tree = stays_near(Kind::Tree, len, cap, false);
+            let want_threads = if want_near_tree { (near + 1).min(all) } else { all };
+            for _ in 0..8 {
                 let plan = Plan::new(Kind::Tree, len, all);
-                let want_near = job >= TRIAL;
-                assert_eq!((plan.threads, plan.near()), (if want_near { near + 1 } else { all }, want_near), "job {job}");
-                plan.done();
+                assert_eq!((plan.threads, plan.near()), (want_threads, want_near_tree));
             }
-            // Each job's own time is one step of the clock (1 ms); its
-            // cycle, from the last job's end, two (the plan's read and
-            // the end's): 2 ms for 3 MiB, 651 ns a KiB.
-            assert_eq!(learned(Kind::Tree, len).rate, [651, 651]);
-            // The round is all's (the rates are level), and its jobs are
-            // not measured before its last MEASURED ahead of the trial.
-            for job in 0..ROUND - TRIAL - MEASURED {
-                let plan = Plan::new(Kind::Tree, len, all);
-                assert_eq!((plan.threads, plan.near()), (all, false), "the round's job {job}");
-                plan.done();
-            }
-            // The first measured: its cycle, 2 ms.
-            Plan::new(Kind::Tree, len, all).done();
-            assert_eq!(learned(Kind::Tree, len).rate, [651, 651]);
-            // After another kind's job (which teaches that kind nothing
-            // yet: its first is not measured), a job costs its own time,
-            // 1 ms, and so after another class's of its own kind.
-            Plan::new(Kind::Each, len, all).done();
-            assert_eq!(learned(Kind::Each, len).rate, [0, 0]);
-            Plan::new(Kind::Tree, len, all).done();
-            assert_eq!(learned(Kind::Tree, len).rate, [325, 651]);
-            let mut other_class = learned(Kind::Tree, len);
-            other_class.rate[Reach::All as usize] = 651;
-            LEARNED.with(|l| l[Kind::Tree as usize][class(len)].set(other_class));
-            Plan::new(Kind::Tree, len / 4, all).done();
-            Plan::new(Kind::Tree, len, all).done();
-            assert_eq!(learned(Kind::Tree, len).rate, [325, 651]);
-            // From FAR_LEN up: every thread's, and nothing learned.
-            let before = snapshot_learned();
-            let plan = Plan::new(Kind::Tree, FAR_LEN, all);
-            assert_eq!((plan.threads, plan.near(), plan.learning.is_none()), (all, false, true));
-            plan.done();
-            assert_eq!(snapshot_learned(), before);
-            assert!(Plan::new(Kind::Tree, FAR_LEN - 1, all).learning.is_some());
-            // Split Pipeline::batch learns its own kind (Kind::PipelineBatch).
-            for job in 0..2 * TRIAL {
-                let mut bp = Plan::new(Kind::PipelineBatch, len, all);
-                bp.in_flight = 2;
-                assert_eq!(bp.near(), job >= TRIAL, "PipelineBatch job {job}");
-                bp.done();
-            }
-            assert_eq!(learned(Kind::PipelineBatch, len).rate, [651, 651]);
-            assert!(!Plan::new(Kind::PipelineBatch, FAR_LEN, all).near());
-            TEST_CLOCK.with(|c| c.set(None));
-            // Real jobs, of both reaches: the digests are right, and a
-            // near job asks for no more workers than its place has.
+            let far_plan = Plan::new(Kind::Tree, usize::MAX, all);
+            assert_eq!((far_plan.threads, far_plan.near()), (all, false));
+            assert!(!Plan::new(Kind::PipelineBatch, usize::MAX, all).near());
+            // Real jobs: the digests are right, and a near job wakes at most
+            // its place's workers.
             let input: Vec<crate::throughput::Block> = (0..(2 << 20) / 64).map(|i| crate::throughput::Block([(i * 7) as u8; 64])).collect();
             let bytes = crate::throughput::Block::bytes(&input);
             let want = crate::convenience::hash(bytes);
-            let mut nears = 0;
-            for _ in 0..2 * TRIAL + ROUND {
-                let reach = learned(Kind::Tree, bytes.len()).choose();
-                assert_eq!(hash_mt(bytes, crate::Mode::Plain), want);
-                if reach == Reach::Near {
-                    nears += 1;
-                    assert!(WAKES_WANTED.with(|w| w.get()).unwrap() <= near, "a near job wakes its place's workers at most");
-                }
+            assert_eq!(hash_mt(bytes, crate::Mode::Plain), want);
+            if stays_near(Kind::Tree, bytes.len(), cap, false) {
+                assert!(WAKES_WANTED.with(|w| w.get()).unwrap() <= near, "a near job wakes its place's workers at most");
             }
-            assert!(nears >= 2, "a trial tries near: two jobs at the least, where the second finds it hopeless");
             // M6 control: a mixed collection [256 KiB, 512 KiB, 256 KiB] charges
             // Kind::Each for only the 512 KiB of small items (not the 1 MiB total)
             // and hashes the 512 KiB large item separately under Kind::Tree.
             let small_a = &input[..(256 << 10) / 64];
             let big = &input[(256 << 10) / 64..(768 << 10) / 64];
             let small_b = &input[(768 << 10) / 64..(1024 << 10) / 64];
-            let each_before_512k = learned(Kind::Each, 512 << 10);
-            let each_before_1m = learned(Kind::Each, 1 << 20);
-            let tree_before_512k = learned(Kind::Tree, 512 << 10);
             let mut outs = [[0u8; crate::OUT_LEN]; 3];
-            crate::throughput::hash_each_multithreaded(
-                crate::Mode::Plain,
-                &[crate::throughput::Blocks::from(small_a), crate::throughput::Blocks::from(big), crate::throughput::Blocks::from(small_b)],
-                &mut outs,
-            );
+            let ((), calls) = record_plan_calls(|| {
+                crate::throughput::hash_each_multithreaded(
+                    crate::Mode::Plain,
+                    &[crate::throughput::Blocks::from(small_a), crate::throughput::Blocks::from(big), crate::throughput::Blocks::from(small_b)],
+                    &mut outs,
+                );
+            });
             assert_eq!(outs[0], *crate::convenience::hash(crate::throughput::Block::bytes(small_a)).as_bytes());
             assert_eq!(outs[1], *crate::convenience::hash(crate::throughput::Block::bytes(big)).as_bytes());
             assert_eq!(outs[2], *crate::convenience::hash(crate::throughput::Block::bytes(small_b)).as_bytes());
-            assert_ne!(learned(Kind::Each, 512 << 10), each_before_512k, "Each must charge small_bytes (512 KiB)");
-            assert_eq!(learned(Kind::Each, 1 << 20), each_before_1m, "Each must not charge total bytes (1 MiB)");
-            assert_ne!(learned(Kind::Tree, 512 << 10), tree_before_512k, "large item must charge Tree (512 KiB)");
+            assert!(calls.contains(&(Kind::Each, 512 << 10)), "Each must charge small_bytes (512 KiB), got {calls:?}");
+            assert!(!calls.contains(&(Kind::Each, 1 << 20)), "Each must not charge total bytes (1 MiB), got {calls:?}");
+            assert!(calls.contains(&(Kind::Tree, 512 << 10)), "large item must charge Tree (512 KiB), got {calls:?}");
         }
 
         /// A machine of `sockets` sockets, each of `caches` caches of
@@ -3455,220 +3204,6 @@ pub(crate) mod places {
             (0..64 * words.len()).filter(|k| words[k / 64] >> (k % 64) & 1 == 1).collect()
         }
 
-        /// A thread tries all for TRIAL jobs, then near for TRIAL, each
-        /// judged by the fastest of its last MEASURED jobs; then it runs
-        /// the faster, judged anew by the fastest of its last MEASURED
-        /// jobs before the trial, and the other for the last TRIAL jobs
-        /// of each round; a round whose trial changes nothing is followed
-        /// by one twice as long, up to ROUND << LONGEST; when the trial
-        /// is the faster, the thread follows from the next round, a
-        /// round of ROUND again.
-        #[test]
-        fn a_thread_keeps_the_faster_reach_and_tries_the_other_each_round() {
-            let mib = 1 << 20;
-            let mut l = Learned::default();
-            // What a job of a reach takes: its steady time, ten times
-            // that for a reach's first job after the other's, and half as
-            // much again for every third job (something else the machine
-            // did): neither is to count.
-            let (mut last, mut jobs) = (None, 0u32);
-            let mut run = |l: &mut Learned, near_nanos: u64, all_nanos: u64| {
-                let reach = l.choose();
-                let steady = if reach == Reach::Near { near_nanos } else { all_nanos };
-                jobs += 1;
-                l.record(
-                    if last != Some(reach) {
-                        10 * steady
-                    } else if jobs % 3 == 0 {
-                        steady + steady / 2
-                    } else {
-                        steady
-                    },
-                    mib,
-                );
-                last = Some(reach);
-                reach
-            };
-            // Near is nearly twice as fast (all is not hopeless, a job
-            // half as slow again included).
-            let first: Vec<Reach> = (0..2 * TRIAL).map(|_| run(&mut l, 100_000, 190_000)).collect();
-            assert_eq!(first[..TRIAL as usize], [Reach::All; TRIAL as usize]);
-            assert_eq!(first[TRIAL as usize..], [Reach::Near; TRIAL as usize]);
-            // Nanoseconds a KiB, the fastest of each trial's measured jobs.
-            assert_eq!(l.rate, [185, 97]);
-            // Rounds of 16, 32, 64, 128, 256 and 256 jobs.
-            for round in [16, 32, 64, 128, 256, 256] {
-                for job in 0..round {
-                    let want = if job < round - TRIAL { Reach::Near } else { Reach::All };
-                    assert_eq!(run(&mut l, 100_000, 190_000), want, "a round of {round}, job {job}");
-                }
-                assert_eq!(l.rate, [185, 97], "the fastest of the measured jobs, each round");
-            }
-            // Near's rate is measured anew each round, by its last
-            // MEASURED jobs before the trial: a round of slower near jobs
-            // raises it (and all's trial, slower still, changes nothing).
-            for _ in 0..256 {
-                run(&mut l, 150_000, 190_000);
-            }
-            assert_eq!(l.rate, [185, 146]);
-            // Now all is the faster by far: this round (256 jobs) is still
-            // near's, its trial finds all at 9 a KiB, and the next round is
-            // all's, of 16 jobs, then 32. Near is now hopeless (ten times
-            // as slow): its trial ends at its first measured job, the
-            // second, and the round with it.
-            for job in 0..256 {
-                let want = if job < 256 - TRIAL { Reach::Near } else { Reach::All };
-                assert_eq!(run(&mut l, 100_000, 10_000), want, "job {job}");
-            }
-            assert_eq!(l.rate, [9, 97]);
-            for round in [16, 32] {
-                for job in 0..round - TRIAL + 2 {
-                    let want = if job < round - TRIAL { Reach::All } else { Reach::Near };
-                    assert_eq!(run(&mut l, 100_000, 10_000), want, "a round of {round}, job {job}");
-                }
-                // Near's one measured job: steady, or half as slow again.
-                assert!(l.rate == [9, 97] || l.rate == [9, 146], "{:?}", l.rate);
-            }
-            // A trial twice as slow is not hopeless (nor is its job half
-            // as slow again) and runs whole; its first job, ten times as
-            // slow, ends nothing.
-            for job in 0..64 {
-                let want = if job < 64 - TRIAL { Reach::All } else { Reach::Near };
-                assert_eq!(run(&mut l, 19_000, 10_000), want, "a round of 64, job {job}");
-            }
-            assert_eq!(l.rate, [9, 18]);
-            // Hopeless again, round after round: the rounds grow on past
-            // 256 jobs, to 4096 and no further, each trial two jobs.
-            for round in [128, 256, 512, 1024, 2048, 4096, 4096] {
-                for job in 0..round - TRIAL + 2 {
-                    let want = if job < round - TRIAL { Reach::All } else { Reach::Near };
-                    assert_eq!(run(&mut l, 100_000, 10_000), want, "a round of {round}, job {job}");
-                }
-            }
-            // A trial that loses without being hopeless runs whole, and
-            // the round after it is the longest of such rounds, 256.
-            for round in [4096, 256, 256] {
-                for job in 0..round {
-                    let want = if job < round - TRIAL { Reach::All } else { Reach::Near };
-                    assert_eq!(run(&mut l, 19_000, 10_000), want, "a round of {round}, job {job}");
-                }
-            }
-            // The rates do not wrap: the longest job, the shortest length.
-            let mut l = Learned::default();
-            for _ in 0..2 * TRIAL + 2 {
-                l.record(u64::MAX, 0);
-            }
-            assert_eq!(l.rate, [u32::MAX, u32::MAX]);
-            assert_eq!(l.choose(), Reach::All, "level: all");
-        }
-
-        /// Which jobs are measured, exactly: of each first trial's five
-        /// jobs the last four; of a round of 16, its jobs 7 to 10 (the
-        /// round's reach, the four before the trial) and 12 to 15 (the
-        /// trial's last four), and no other. A measured job counts when
-        /// it is the fastest of its four, and the first of the four
-        /// forgets what was measured before.
-        #[test]
-        fn the_measured_jobs_exactly() {
-            let mib = 1 << 20;
-            // Every job takes 1024 ns a KiB but the one numbered `fast`,
-            // which takes 1: the rates after `jobs` jobs.
-            let rates = |jobs: usize, fast: usize| {
-                let mut l = Learned::default();
-                for job in 0..jobs {
-                    l.record(if job == fast { 1024 } else { mib as u64 }, mib);
-                }
-                l.rate
-            };
-            // The first trials: five jobs of all, then five of near.
-            let mut l = Learned::default();
-            let mut first = Vec::new();
-            for _ in 0..10 {
-                first.push(l.choose());
-                l.record(1, mib);
-            }
-            assert_eq!(first, [Reach::All, Reach::All, Reach::All, Reach::All, Reach::All, Reach::Near, Reach::Near, Reach::Near, Reach::Near, Reach::Near]);
-            for fast in 0..10 {
-                let want = match fast {
-                    0 | 5 => [1024, 1024],
-                    1..=4 => [1, 1024],
-                    _ => [1024, 1],
-                };
-                assert_eq!(rates(10, fast), want, "the fast job is job {fast}");
-            }
-            // Level rates: the first round is all's, 16 jobs, numbered
-            // from 10: its reach's four measured are 17 to 20, its trial
-            // (near's) 21 to 25, of which 22 to 25 are measured.
-            for fast in 10..26 {
-                let want = match fast {
-                    17..=20 => [1, 1024],
-                    22..=25 => [1024, 1],
-                    _ => [1024, 1024],
-                };
-                assert_eq!(rates(26, fast), want, "the fast job is job {fast}");
-            }
-            // The first of the measured forgets the old rate: a fast job
-            // in the first trial is forgotten once the round's four are
-            // measured, and a fast job in the round's four once the next
-            // round's are (32 jobs: its reach's four are its jobs 23 to 26).
-            assert_eq!(rates(16, 2), [1, 1024]);
-            assert_eq!(rates(17, 2), [1, 1024], "job 16 is not measured");
-            assert_eq!(rates(18, 2), [1024, 1024], "job 17 is the first of the round's four");
-            // A trial's first measured job forgets that reach's last
-            // trial. Near takes 10 a KiB and all 1024, but for all's job 2,
-            // which takes 512: the rounds are near's, and the first one's
-            // trial of all (jobs 21 to 25) forgets the 512 at job 22.
-            let rates_near = |jobs: usize| {
-                let mut l = Learned::default();
-                for job in 0..jobs {
-                    let reach = l.choose();
-                    l.record(
-                        if reach == Reach::Near {
-                            10 * 1024
-                        } else if job == 2 {
-                            mib as u64 / 2
-                        } else {
-                            mib as u64
-                        },
-                        mib,
-                    );
-                }
-                l.rate
-            };
-            assert_eq!(rates_near(22), [512, 10]);
-            assert_eq!(rates_near(23), [1024, 10]);
-            // (That round's trial is hopeless beside the fast job's rate,
-            // and ends at its first measured job, 22: the next round
-            // starts at job 23.)
-            assert_eq!(rates(23 + 23, 18), [1, 1024]);
-            assert_eq!(rates(23 + 24, 18), [1024, 1024]);
-            // A fast job in near's trial makes the next round near's, of
-            // 16 jobs again, whose own four (26 + 7 to 10) forget it.
-            assert_eq!(rates(26 + 7, 23), [1024, 1]);
-            assert_eq!(rates(26 + 8, 23), [1024, 1024]);
-            let mut l = Learned::default();
-            for job in 0..26 + 16 {
-                if job >= 26 {
-                    assert_eq!(l.choose(), if job < 26 + 11 { Reach::Near } else { Reach::All }, "job {job}");
-                }
-                l.record(if job == 23 { 1024 } else { mib as u64 }, mib);
-            }
-        }
-
-        /// A job's cost for learning: the time since the last such job
-        /// ended where that is under CLOSE times the job's own, else the
-        /// job's own.
-        #[test]
-        fn a_jobs_cost_is_its_cycle_where_jobs_follow_closely() {
-            let us = std::time::Duration::from_micros;
-            assert_eq!(cost(us(100), None, 1), 100_000);
-            assert_eq!(cost(us(100), Some(us(150)), 1), 150_000);
-            assert_eq!(cost(us(100), Some(us(6399)), 1), 6_399_000);
-            assert_eq!(cost(us(100), Some(us(6400)), 1), 100_000, "CLOSE times the job: a gap");
-            assert_eq!(cost(us(100), Some(us(5_000_000)), 1), 100_000);
-            assert_eq!(cost(us(0), Some(us(0)), 1), 0);
-        }
-
         #[test]
         fn cache_size_parsing_and_near_tree_cap_thresholds() {
             assert_eq!(parse_cache_size("32768K\n"), Some(32 * 1024 * 1024));
@@ -3680,12 +3215,23 @@ pub(crate) mod places {
             assert_eq!(parse_cache_size("badK"), None);
             assert_eq!(near_tree_cap_for(15, 32 * 1024 * 1024), 8 * 1024 * 1024);
             assert_eq!(near_tree_cap_for(7, 32 * 1024 * 1024), 8 * 1024 * 1024);
-            assert_eq!(near_tree_cap_for(6, 32 * 1024 * 1024), 0, "places under 8 threads keep learning");
-            assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN - 1), 0, "undersized L3 keeps learning");
+            assert_eq!(near_tree_cap_for(6, 32 * 1024 * 1024), 0, "places under 8 threads run across all places");
+            assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN - 1), 0, "undersized L3 runs across all places");
             assert_eq!(near_tree_cap_for(7, 4 * MIN_SPLIT_LEN), MIN_SPLIT_LEN);
-            let cap = near_tree_cap_for(15, 32 * 1024 * 1024);
-            assert!(stays_near(Kind::Tree, cap, cap, false));
-            assert!(!stays_near(Kind::Tree, cap + 1, cap, false));
+            let cap = near_tree_cap_for(15, 32 * 1024 * 1024); // 8 MiB (L3 / 4 of 32 MiB CCX)
+            // Kind::Tree writes only a 32-byte digest and stays local up to L3 / 2 (16 MiB).
+            assert!(stays_near(Kind::Tree, 16 * 1024 * 1024, cap, false), "16 MiB fits half of 32 MiB L3");
+            assert!(!stays_near(Kind::Tree, 16 * 1024 * 1024 + 1, cap, false), "> L3 / 2 spans all CCXs");
+            assert!(!stays_near(Kind::Tree, 32 * 1024 * 1024, cap, false));
+            assert!(!stays_near(Kind::Tree, 4 * 1024 * 1024, 0, false));
+            // Kind::Each and Kind::PipelineBatch stay local up to L3 / 4 (8 MiB).
+            assert!(stays_near(Kind::Each, cap, cap, false));
+            assert!(!stays_near(Kind::Each, cap + 1, cap, false));
+            assert!(!stays_near(Kind::Each, 4 * 1024 * 1024, 0, false));
+            assert!(stays_near(Kind::PipelineBatch, cap, cap, false));
+            assert!(!stays_near(Kind::PipelineBatch, cap + 1, cap, false));
+            assert!(!stays_near(Kind::PipelineBatch, 4 * 1024 * 1024, 0, false));
+            // Kind::Messages uses L3/4..3*L3/4 hysteresis.
             assert!(stays_near(Kind::Messages, 24 * 1024 * 1024, cap, false), "16 MiB + 8 MiB digests fits 3/4 of 32 MiB L3");
             assert!(!stays_near(Kind::Messages, 24 * 1024 * 1024 + 1, cap, false));
             assert!(stays_near(Kind::Messages, 8 * 1024 * 1024, cap, true), "after an all-CCX layer, <= L3/4 returns near");
@@ -3693,8 +3239,79 @@ pub(crate) mod places {
             assert!(!stays_near(Kind::Messages, 24 * 1024 * 1024, cap, true), "after an all-CCX layer, 24 MiB stays all-CCX");
             assert!(!stays_near(Kind::Messages, 48 * 1024 * 1024, cap, false), "1M x 16 B leaves + 32 MiB digests exceeds L3");
             assert!(!stays_near(Kind::Messages, 4 * 1024 * 1024, 0, false));
-            assert!(!stays_near(Kind::Each, 4 * 1024 * 1024, cap, false));
-            assert!(!stays_near(Kind::PipelineBatch, 4 * 1024 * 1024, cap, false));
+            // Zero-length/zero-cap guard and extreme lengths across all kinds.
+            for kind in [Kind::Tree, Kind::Each, Kind::PipelineBatch, Kind::Messages] {
+                assert!(!stays_near(kind, 0, 0, false));
+                assert!(!stays_near(kind, 0, 0, true));
+                assert!(stays_near(kind, 0, cap, false));
+                assert!(stays_near(kind, 0, cap, true));
+                assert!(!stays_near(kind, usize::MAX, cap, false));
+                assert!(!stays_near(kind, usize::MAX, cap, true));
+            }
+            // Artificial oversized caps exercise saturating arithmetic cleanly.
+            assert!(stays_near(Kind::Tree, usize::MAX, usize::MAX / 2 + 1, false));
+            assert!(stays_near(Kind::Messages, usize::MAX, usize::MAX / 3 + 1, false));
+
+            // Full `Plan::new` integration test on a controlled 32 MiB L3 CCX
+            // (11 near workers -> 12 threads, cap = 8 MiB): verifies `all == 1`
+            // preserves locality (used by Pipeline::batch), `Tree` <= 16 MiB,
+            // and `Kind::Messages` TLS hysteresis unaffected by interleaved
+            // `Tree`/`Each`/`PipelineBatch` calls.
+            with_near_info(Some((11, cap)), || {
+                let p_pipe_in = Plan::new(Kind::PipelineBatch, 8 << 20, 1);
+                assert_eq!((p_pipe_in.threads, p_pipe_in.near()), (1, true), "all == 1 must preserve near hint");
+                let p_pipe_over = Plan::new(Kind::PipelineBatch, (8 << 20) + 1, 1);
+                assert_eq!((p_pipe_over.threads, p_pipe_over.near()), (1, false));
+
+                let p_tree_16 = Plan::new(Kind::Tree, 16 << 20, 48);
+                assert_eq!((p_tree_16.threads, p_tree_16.near()), (12, true));
+                let p_tree_over = Plan::new(Kind::Tree, (16 << 20) + 1, 48);
+                assert_eq!((p_tree_over.threads, p_tree_over.near()), (48, false));
+
+                // Messages hysteresis sequence with interleaved non-message calls:
+                // 16 MiB (fresh -> Near), 25 MiB (> 24 MiB -> All), 16 MiB (stays All),
+                // interleaved Tree/Each/PipelineBatch do not reset LAST_MESSAGES_ALL,
+                // 16 MiB (still All), 8 MiB (<= L3/4 -> Near), 16 MiB (now Near).
+                let p_msg_fresh = Plan::new(Kind::Messages, 16 << 20, 48);
+                assert_eq!((p_msg_fresh.threads, p_msg_fresh.near()), (12, true));
+                assert!(!Plan::new(Kind::Messages, 25 << 20, 48).near());
+                assert!(!Plan::new(Kind::Messages, 16 << 20, 48).near(), "previous All keeps 16 MiB All");
+                assert!(Plan::new(Kind::Tree, 8 << 20, 48).near());
+                assert!(Plan::new(Kind::Each, 4 << 20, 48).near());
+                assert!(Plan::new(Kind::PipelineBatch, 4 << 20, 1).near());
+                assert!(!Plan::new(Kind::Messages, 16 << 20, 48).near(), "interleaved non-message jobs must not clear hysteresis");
+                assert!(Plan::new(Kind::Messages, 8 << 20, 48).near(), "<= L3/4 returns Near");
+                assert!(Plan::new(Kind::Messages, 16 << 20, 48).near(), "after returning Near, 16 MiB stays Near");
+            });
+        }
+
+        /// Mixed collection `[256 KiB, 512 KiB, 256 KiB]` charges `Kind::Each`
+        /// only for the 512 KiB of small items (not the 1 MiB total) and plans
+        /// the 512 KiB large item separately under `Kind::Tree`, independent
+        /// of native multi-CCX topology on multithreaded pools.
+        #[test]
+        fn mixed_collection_plans_small_bytes_separately_from_large_items() {
+            crate::initialize_multithreaded(None);
+            let input: Vec<crate::throughput::Block> = (0..(1 << 20) / 64).map(|i| crate::throughput::Block([(i * 11) as u8; 64])).collect();
+            let small_a = &input[..(256 << 10) / 64];
+            let big = &input[(256 << 10) / 64..(768 << 10) / 64];
+            let small_b = &input[(768 << 10) / 64..(1024 << 10) / 64];
+            let mut outs = [[0u8; crate::OUT_LEN]; 3];
+            let ((), calls) = record_plan_calls(|| {
+                crate::throughput::hash_each_multithreaded(
+                    crate::Mode::Plain,
+                    &[crate::throughput::Blocks::from(small_a), crate::throughput::Blocks::from(big), crate::throughput::Blocks::from(small_b)],
+                    &mut outs,
+                );
+            });
+            assert_eq!(outs[0], *crate::convenience::hash(crate::throughput::Block::bytes(small_a)).as_bytes());
+            assert_eq!(outs[1], *crate::convenience::hash(crate::throughput::Block::bytes(big)).as_bytes());
+            assert_eq!(outs[2], *crate::convenience::hash(crate::throughput::Block::bytes(small_b)).as_bytes());
+            if pool().threads > 1 {
+                assert!(calls.contains(&(Kind::Each, 512 << 10)), "Each must plan small_bytes (512 KiB), got {calls:?}");
+                assert!(!calls.contains(&(Kind::Each, 1 << 20)), "Each must not plan total bytes (1 MiB), got {calls:?}");
+                assert!(calls.contains(&(Kind::Tree, 512 << 10)), "large item must plan Tree (512 KiB), got {calls:?}");
+            }
         }
 
         /// On every system the pool settles (with places or without), and
@@ -3714,75 +3331,13 @@ pub(crate) mod places {
             assert!(!stays(true) && stays(false));
         }
 
-        /// The size classes: by the length's highest bit from 512 KiB to
-        /// 128 MiB, shorter and longer with the first and the last.
-        #[test]
-        fn the_size_classes() {
-            for (len, want) in [
-                (0usize, 0),
-                (1, 0),
-                (1 << 16, 0),
-                ((1 << 17) - 1, 0),
-                (1 << 17, 1),
-                (1 << 18, 2),
-                (1 << 19, 3),
-                (1 << 20, 4),
-                (3 << 20, 5),
-                (1 << 26, 10),
-                ((1 << 27) - 1, 10),
-                (1 << 27, 11),
-                (1 << 30, 11),
-                (usize::MAX, 11),
-            ] {
-                assert_eq!(class(len), want, "len={len}");
-            }
-        }
-
-        #[test]
-        fn pipelined_learning_ignores_stale_reach_and_burst_drains() {
-            let mut l = Learned::default();
-            for _ in 0..TRIAL {
-                assert_eq!(l.choose(), Reach::All);
-                l.record_for(Reach::All, 200, 1024);
-            }
-            assert_eq!(l.choose(), Reach::Near);
-            // A stale in-flight All completion after flipping to Near must not
-            // advance or corrupt Near's measurement.
-            l.record_for(Reach::All, 5, 1024);
-            assert_eq!(l.choose(), Reach::Near);
-            for _ in 0..TRIAL {
-                l.record_for(Reach::Near, 100, 1024);
-            }
-            assert_eq!(l.choose(), Reach::Near, "Near won (100 < 200 ns/KiB)");
-
-            let mut reuse = Learned::default();
-            for _ in 0..TRIAL {
-                reuse.record_for(Reach::All, 50, 1024);
-            }
-            for _ in 0..TRIAL {
-                reuse.record_for(Reach::Near, 250, 1024);
-            }
-            assert_eq!(reuse.choose(), Reach::All, "All won (50 < 250 ns/KiB)");
-
-            let job = std::time::Duration::from_micros(800);
-            let burst = std::time::Duration::from_nanos(99_999);
-            let edge = std::time::Duration::from_micros(100); // 100 * 2 * 4 == 800
-            let steady = std::time::Duration::from_micros(400);
-            assert_eq!(cost(job, Some(burst), 2), 800_000, "burst drain falls back to job time");
-            assert_eq!(cost(job, Some(edge), 2), 100_000, "exact cycle*in_flight*4 == job is kept");
-            assert_eq!(cost(job, Some(steady), 2), 400_000, "steady pipelined cycle is kept");
-            assert_eq!(cost(job, Some(burst), 1), 99_999, "sequential in_flight=1 preserves cost");
-        }
-
         /// Where the workers have no places (this machine's tests: none
-        /// are set under test), a plan is every thread's and learns
-        /// nothing.
+        /// are set under test), a plan uses every thread deterministically.
         #[test]
         fn without_places_a_plan_is_every_threads() {
             if PLACES.get().is_none() {
                 let plan = Plan::new(Kind::Tree, 1 << 20, 7);
-                assert_eq!((plan.threads, plan.near(), plan.learning.is_none()), (7, false, true));
-                plan.done();
+                assert_eq!((plan.threads, plan.near()), (7, false));
             }
         }
 
@@ -4055,9 +3610,9 @@ impl Pool {
     }
 
     /// How a job of `len` bytes of `kind` runs: the threads it is cut
-    /// for and wakes, its caller among them. Where the workers have places
-    /// that is every thread or the caller's place's alone, whichever this
-    /// thread has found faster for such jobs (`places::Learned`).
+    /// for and wakes, its caller among them. On well-staffed multi-CCX
+    /// places, chooses deterministically from detected L3 cache size
+    /// (`places::stays_near`); otherwise uses every thread.
     fn plan(&self, kind: places::Kind, len: usize) -> places::Plan {
         places::Plan::new(kind, len, self.threads)
     }
@@ -6024,7 +5579,6 @@ mod test {
         assert_eq!(saturated, usize::MAX);
         let plan = pool().plan(places::Kind::Each, saturated);
         assert!(plan.threads >= 1);
-        plan.done();
     }
 
     /// In an ordinary (un-forked) subprocess where the fork flag is marked,

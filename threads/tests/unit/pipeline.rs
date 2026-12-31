@@ -2787,8 +2787,8 @@ fn forked_child_stops_in_acquire_free_group_and_alloc_piece_node() {
 
 #[cfg(not(shuttle))]
 #[test]
-fn batch_plans_and_non_batch_dispatch_locality_contract() {
-    let pinned_two_places = crate::lanes::places::test::init_two_places_and_pin();
+fn split_batch_and_non_batch_dispatch_locality_contract() {
+    let _pinned_two_places = crate::lanes::places::test::init_two_places_and_pin();
     let mut pipe = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
     let drain_one = |pipe: &mut Pipeline<u32, Vec<u8>>| loop {
         if let Some(ev) = pipe.next_event() {
@@ -2800,14 +2800,16 @@ fn batch_plans_and_non_batch_dispatch_locality_contract() {
     assert_eq!(pipe.source_slot.is_some(), expect_registered, "single Pipeline in a fresh process must register a source slot iff pool has workers");
     let is_registered = expect_registered;
 
-    // Split batch (>= TASK_LEN = 64 KiB) records a BatchPlan when
-    // registered, tracks real depths (1, 2) across interleaved short/empty
-    // batches, publishes the plan's near hint on every ticket (both 1-ticket
-    // and multi-ticket ranges), retires plans and decrements
-    // batches_in_flight only on plan-bearing reaps ([1, 1, 1, 0]), and
-    // produces exact digests for every distinct message.
+    // Split batch (>= TASK_LEN = 64 KiB) publishes deterministic L3-place near
+    // hints on every ticket (both 1-ticket and multi-ticket ranges) under a
+    // controlled positive `near_tree_cap` = 256 KiB (so we assert independent
+    // `true` / `false` ticket expectations rather than comparing production
+    // against itself), and produces exact digests across interleaved split,
+    // short, and empty batches.
     let one_ticket_count = TASK_LEN / 64; // 1,024 x 64 B = 64 KiB (1 ticket)
     let multi_ticket_count = (2 * TASK_LEN) / 64; // 2,048 x 64 B = 128 KiB (2+ tickets)
+    let at_cap_count = (4 * TASK_LEN) / 64; // 4,096 x 64 B = 256 KiB (exact cap)
+    let over_cap_count = at_cap_count + 1; // 256 KiB + 64 B (> cap)
     let make_batch = |count: usize, seed: u8| {
         let mut b = OwnedBatch::new(64, count);
         for i in 0..count {
@@ -2818,164 +2820,114 @@ fn batch_plans_and_non_batch_dispatch_locality_contract() {
         }
         b
     };
-    let pub_before_m1 = pipe.storage().slot.get().source.published_count();
-    let m1 = block_on(pipe.message(10, None));
-    let s1 = m1.slot as usize;
-    pipe.batch(m1, make_batch(one_ticket_count, 0), vec![[0u8; OUT_LEN]; one_ticket_count].into_boxed_slice());
-    let d1 = pipe.bufs.batch_plans[s1].as_ref().map(|p| p.in_flight);
-    let p1_near = pipe.bufs.batch_plans[s1].as_ref().map(|p| p.near());
-    let m1_nears = pipe.storage().slot.get().source.published_nears(pub_before_m1);
-    let m_short_b = block_on(pipe.message(11, None));
-    let s_short = m_short_b.slot as usize;
-    pipe.batch(m_short_b, make_batch(4, 3), vec![[0u8; OUT_LEN]; 4].into_boxed_slice());
-    let m_empty_b = block_on(pipe.message(12, None));
-    let s_empty = m_empty_b.slot as usize;
-    pipe.batch(m_empty_b, OwnedBatch::new(64, 0), Box::new([]));
-    let pub_before_m2 = pipe.storage().slot.get().source.published_count();
-    let m2 = block_on(pipe.message(13, None));
-    let s2 = m2.slot as usize;
-    pipe.batch(m2, make_batch(multi_ticket_count, 7), vec![[0u8; OUT_LEN]; multi_ticket_count].into_boxed_slice());
-    let d2 = pipe.bufs.batch_plans[s2].as_ref().map(|p| p.in_flight);
-    let p2_near = pipe.bufs.batch_plans[s2].as_ref().map(|p| p.near());
-    let m2_nears = pipe.storage().slot.get().source.published_nears(pub_before_m2);
-    let recorded_in_flight = pipe.batches_in_flight;
-    assert!(pipe.bufs.batch_plans[s_short].is_none());
-    assert!(pipe.bufs.batch_plans[s_empty].is_none());
-    if is_registered {
-        assert_eq!(d1, Some(1), "first registered split batch must carry depth 1");
-        assert_eq!(m1_nears, vec![p1_near.unwrap()], "1024 x 64 B split batch must publish one ticket matching plan");
-        assert_eq!(d2, Some(2), "second registered split batch before reap must carry depth 2");
-        assert!(m2_nears.len() >= 2, "2048 x 64 B split batch must publish multiple tickets");
-        assert!(m2_nears.iter().all(|&n| Some(n) == p2_near), "every published split-batch ticket (head..tail) must match plan");
-        assert_eq!(recorded_in_flight, 2);
-    } else {
-        assert_eq!(recorded_in_flight, 0);
-    }
-    // Flush the short batch's open group and reap strictly one event at a
-    // time via try_reap_one() (without reap_all batching) to verify the
-    // exact [1, 1, 1, 0] batches_in_flight progression and per-slot plan retirement.
-    pipe.publish_open();
-    let expected_after_reap: &[(u32, usize, u8, u32, bool)] =
-        &[(10, one_ticket_count, 0, 1, true), (11, 4, 3, 1, true), (12, 0, 0, 1, true), (13, multi_ticket_count, 7, 0, false)];
-    let mut g = crate::test::Golden::new("pipeline_batch_plans_reap");
-    for &(expected_tag, expected_count, seed, want_in_flight, s2_plan_live) in expected_after_reap {
-        let ev = loop {
-            if let Some(ev) = pipe.try_reap_one() {
-                break ev;
-            }
-            if !pipe.storage().slot.get().source.run_waiting_action() {
-                std::thread::yield_now();
-            }
-        };
-        let Event::Batch { tag, batch, digests } = ev else { panic!("expected Batch event") };
-        assert_eq!(tag, expected_tag);
-        assert_eq!(batch.len(), expected_count, "returned batch count for tag {tag}");
-        assert_eq!(digests.len(), expected_count, "returned digest count for tag {tag}");
-        let want_batch = make_batch(expected_count, seed);
-        assert_eq!(batch.as_batch().bytes(), want_batch.as_batch().bytes(), "returned batch input bytes must match seed for tag {tag}");
-        for digest in digests.iter() {
-            g.add(digest);
-        }
+    let cap = 256 * 1024;
+    crate::lanes::places::test::with_near_info(Some((11, cap)), || {
+        // Directly assert `all == 1` preserves near locality for `PipelineBatch`.
+        assert!(crate::lanes::places::Plan::new(PlaceKind::PipelineBatch, one_ticket_count * 64, 1).near());
+        assert!(!crate::lanes::places::Plan::new(PlaceKind::PipelineBatch, over_cap_count * 64, 1).near());
+
+        let pub_before_m1 = pipe.storage().slot.get().source.published_count();
+        let m1 = block_on(pipe.message(10, None));
+        pipe.batch(m1, make_batch(one_ticket_count, 0), vec![[0u8; OUT_LEN]; one_ticket_count].into_boxed_slice());
+        let m1_nears = pipe.storage().slot.get().source.published_nears(pub_before_m1);
+        let m_short_b = block_on(pipe.message(11, None));
+        pipe.batch(m_short_b, make_batch(4, 3), vec![[0u8; OUT_LEN]; 4].into_boxed_slice());
+        let m_empty_b = block_on(pipe.message(12, None));
+        pipe.batch(m_empty_b, OwnedBatch::new(64, 0), Box::new([]));
+        let pub_before_m2 = pipe.storage().slot.get().source.published_count();
+        let m2 = block_on(pipe.message(13, None));
+        pipe.batch(m2, make_batch(multi_ticket_count, 7), vec![[0u8; OUT_LEN]; multi_ticket_count].into_boxed_slice());
+        let m2_nears = pipe.storage().slot.get().source.published_nears(pub_before_m2);
         if is_registered {
-            assert_eq!(pipe.batches_in_flight, want_in_flight, "batches_in_flight after reaping tag {tag}");
-            assert!(pipe.bufs.batch_plans[s1].is_none(), "slot s1 plan must retire after tag 10");
-            assert_eq!(pipe.bufs.batch_plans[s2].is_some(), s2_plan_live, "slot s2 plan state after reaping tag {tag}");
+            assert_eq!(m1_nears, vec![true], "64 KiB (<= 256 KiB cap) split batch must publish near=true");
+            assert!(m2_nears.len() >= 2, "128 KiB split batch must publish multiple tickets");
+            assert!(m2_nears.iter().all(|&n| n), "every 128 KiB (<= 256 KiB cap) ticket must publish near=true");
         }
-    }
-    g.check(0x97fec50529c970ec);
-    assert_eq!(pipe.batches_in_flight, 0);
-    assert!(pipe.bufs.batch_plans.iter().all(Option::is_none), "all batch plans must retire after drain");
+        pipe.publish_open();
+        let expected_after_reap: &[(u32, usize, u8)] = &[(10, one_ticket_count, 0), (11, 4, 3), (12, 0, 0), (13, multi_ticket_count, 7)];
+        let mut g = crate::test::Golden::new("pipeline_batch_plans_reap");
+        for &(expected_tag, expected_count, seed) in expected_after_reap {
+            let ev = loop {
+                if let Some(ev) = pipe.try_reap_one() {
+                    break ev;
+                }
+                if !pipe.storage().slot.get().source.run_waiting_action() {
+                    std::thread::yield_now();
+                }
+            };
+            let Event::Batch { tag, batch, digests } = ev else { panic!("expected Batch event") };
+            assert_eq!(tag, expected_tag);
+            assert_eq!(batch.len(), expected_count, "returned batch count for tag {tag}");
+            assert_eq!(digests.len(), expected_count, "returned digest count for tag {tag}");
+            let want_batch = make_batch(expected_count, seed);
+            assert_eq!(batch.as_batch().bytes(), want_batch.as_batch().bytes(), "returned batch input bytes must match seed for tag {tag}");
+            for digest in digests.iter() {
+                g.add(digest);
+            }
+        }
+        g.check(0x97fec50529c970ec);
 
-    // With a deterministic two-place topology and the caller pinned to a
-    // staffed place, verify (1) a 128 KiB split batch advances ONLY the
-    // `PlaceKind::PipelineBatch` row at its expected size class in the TLS
-    // learner table, and (2) ten trials of BOTH 1-ticket (1,024 x 64 B) and
-    // multi-ticket (2,048 x 64 B) split batches publish Near on every ticket.
-    if is_registered && pinned_two_places {
-        let want_kind = PlaceKind::PipelineBatch as usize;
-        let want_class = crate::lanes::places::test::size_class(multi_ticket_count * 64);
-        let jobs_before = crate::lanes::places::test::learned_jobs();
-        let m_row = block_on(pipe.message(19, None));
-        pipe.batch(m_row, make_batch(multi_ticket_count, 9), vec![[0u8; OUT_LEN]; multi_ticket_count].into_boxed_slice());
+        // Exact cap (256 KiB) stays near=true; just above cap (256 KiB + 64 B) switches to near=false.
+        let pub_at = pipe.storage().slot.get().source.published_count();
+        let m_at = block_on(pipe.message(14, None));
+        pipe.batch(m_at, make_batch(at_cap_count, 11), vec![[0u8; OUT_LEN]; at_cap_count].into_boxed_slice());
+        let at_nears = pipe.storage().slot.get().source.published_nears(pub_at);
         let _ = drain_one(&mut pipe);
-        let jobs_after = crate::lanes::places::test::learned_jobs();
-        for k in 0..jobs_before.len() {
-            for c in 0..jobs_before[k].len() {
-                if k == want_kind && c == want_class {
-                    assert_eq!(jobs_after[k][c], jobs_before[k][c] + 1, "PipelineBatch learner cell ({k},{c}) must advance by 1");
-                } else {
-                    assert_eq!(jobs_after[k][c], jobs_before[k][c], "non-target learner cell ({k},{c}) must not advance");
-                }
-            }
+        if is_registered {
+            assert!(at_nears.len() >= 2 && at_nears.iter().all(|&n| n), "exact-cap split batch must publish near=true: {at_nears:?}");
         }
 
-        for (label, count, want_multi) in [("one-ticket", one_ticket_count, false), ("multi-ticket", multi_ticket_count, true)] {
-            let mut saw_near = false;
-            for i in 0..10u32 {
-                let before = pipe.storage().slot.get().source.published_count();
-                let m = block_on(pipe.message(20 + i + if want_multi { 100 } else { 0 }, None));
-                let s = m.slot as usize;
-                pipe.batch(m, make_batch(count, i as u8), vec![[0u8; OUT_LEN]; count].into_boxed_slice());
-                let want_near = pipe.bufs.batch_plans[s].as_ref().expect("registered split plan").near();
-                let nears = pipe.storage().slot.get().source.published_nears(before);
-                if want_multi {
-                    assert!(nears.len() >= 2, "{label} trial {i} must publish >= 2 tickets");
-                } else {
-                    assert_eq!(nears.len(), 1, "{label} trial {i} must publish exactly 1 ticket");
-                }
-                assert!(nears.iter().all(|&n| n == want_near), "every published ticket on {label} trial {i} must match plan.near()");
-                saw_near |= want_near;
-                let _ = drain_one(&mut pipe);
-            }
-            assert!(saw_near, "ten {label} split-batch trials on a pinned staffed place must publish Near");
+        let pub_over = pipe.storage().slot.get().source.published_count();
+        let m_over = block_on(pipe.message(15, None));
+        pipe.batch(m_over, make_batch(over_cap_count, 13), vec![[0u8; OUT_LEN]; over_cap_count].into_boxed_slice());
+        let over_nears = pipe.storage().slot.get().source.published_nears(pub_over);
+        let _ = drain_one(&mut pipe);
+        if is_registered {
+            assert!(over_nears.len() >= 2 && over_nears.iter().all(|&n| !n), "above-cap split batch must publish near=false: {over_nears:?}");
         }
-    }
 
-    // Short group (KIND_GROUP), full room piece (KIND_ROOM_PIECE), and
-    // split non-batch owned message (128 KiB) never set batch_plans and
-    // never mark their queued actions near.
-    let before = pipe.storage().slot.get().source.published_count();
-    let mut m_short = block_on(pipe.message(2, Some(64)));
-    let mut room = block_on(pipe.room());
-    room.bytes_mut()[..64].fill(0x33);
-    pipe.commit(&mut m_short, &mut room, 64);
-    drop(room);
-    pipe.end(m_short);
-    pipe.publish_open();
-    let short_nears = pipe.storage().slot.get().source.published_nears(before);
-    let _ = drain_one(&mut pipe);
-    if is_registered {
-        assert_eq!(short_nears, vec![false]);
-    }
-    assert_eq!(pipe.batches_in_flight, 0);
+        // Short group (KIND_GROUP), full room piece (KIND_ROOM_PIECE), and
+        // split non-batch owned message (128 KiB <= cap) never mark their queued actions near.
+        let before = pipe.storage().slot.get().source.published_count();
+        let mut m_short = block_on(pipe.message(2, Some(64)));
+        let mut room = block_on(pipe.room());
+        room.bytes_mut()[..64].fill(0x33);
+        pipe.commit(&mut m_short, &mut room, 64);
+        drop(room);
+        pipe.end(m_short);
+        pipe.publish_open();
+        let short_nears = pipe.storage().slot.get().source.published_nears(before);
+        let _ = drain_one(&mut pipe);
+        if is_registered {
+            assert_eq!(short_nears, vec![false]);
+        }
 
-    let before = pipe.storage().slot.get().source.published_count();
-    let mut m_room = block_on(pipe.message(3, Some((ROOM_LEN * 2) as u64)));
-    let mut r1 = block_on(pipe.room());
-    r1.bytes_mut().fill(0x44);
-    pipe.commit(&mut m_room, &mut r1, ROOM_LEN);
-    drop(r1);
-    let room_nears = pipe.storage().slot.get().source.published_nears(before);
-    let mut r2 = block_on(pipe.room());
-    r2.bytes_mut().fill(0x55);
-    pipe.commit(&mut m_room, &mut r2, ROOM_LEN);
-    drop(r2);
-    pipe.end(m_room);
-    let _ = drain_one(&mut pipe);
-    if is_registered {
-        assert_eq!(room_nears, vec![false]);
-    }
-    assert_eq!(pipe.batches_in_flight, 0);
+        let before = pipe.storage().slot.get().source.published_count();
+        let mut m_room = block_on(pipe.message(3, Some((ROOM_LEN * 2) as u64)));
+        let mut r1 = block_on(pipe.room());
+        r1.bytes_mut().fill(0x44);
+        pipe.commit(&mut m_room, &mut r1, ROOM_LEN);
+        drop(r1);
+        let room_nears = pipe.storage().slot.get().source.published_nears(before);
+        let mut r2 = block_on(pipe.room());
+        r2.bytes_mut().fill(0x55);
+        pipe.commit(&mut m_room, &mut r2, ROOM_LEN);
+        drop(r2);
+        pipe.end(m_room);
+        let _ = drain_one(&mut pipe);
+        if is_registered {
+            assert_eq!(room_nears, vec![false]);
+        }
 
-    let before = pipe.storage().slot.get().source.published_count();
-    let m_owned = block_on(pipe.message(4, Some((TASK_LEN * 2) as u64)));
-    pipe.owned(m_owned, vec![0x66u8; TASK_LEN * 2]);
-    let owned_nears = pipe.storage().slot.get().source.published_nears(before);
-    let _ = drain_one(&mut pipe);
-    if is_registered {
-        assert!(owned_nears.len() >= 2 && owned_nears.iter().all(|&n| !n));
-    }
-    assert_eq!(pipe.batches_in_flight, 0);
+        let before = pipe.storage().slot.get().source.published_count();
+        let m_owned = block_on(pipe.message(4, Some((TASK_LEN * 2) as u64)));
+        pipe.owned(m_owned, vec![0x66u8; TASK_LEN * 2]);
+        let owned_nears = pipe.storage().slot.get().source.published_nears(before);
+        let _ = drain_one(&mut pipe);
+        if is_registered {
+            assert!(owned_nears.len() >= 2 && owned_nears.iter().all(|&n| !n));
+        }
+    });
 }
 
 #[test]

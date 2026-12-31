@@ -1244,9 +1244,6 @@ pub struct Pipeline<T, B = (), P = OwnedBatch> {
     /// Override slot index in `PipeStorage::slot_trees` for the open group, or
     /// `NONE` when the open group uses `PipeStorage::tree` (default mode).
     local_custom_slot: u32,
-    /// Count of registered split `Pipeline::batch` plans not yet reaped.
-    /// When zero, `try_reap_one` skips `PipelineBufs::batch_plans`.
-    batches_in_flight: u32,
     next_group_epoch: u64,
     assigned_group_epoch: Box<[u64]>,
     seen_group_epoch: Box<[u64]>,
@@ -1260,16 +1257,12 @@ pub struct Pipeline<T, B = (), P = OwnedBatch> {
 unsafe impl<T: Send, B: Send, P: Send> Send for Pipeline<T, B, P> {}
 
 /// Per-pipeline staging buffers kept out of line in one `Box<PipelineBufs>`
-/// (with `batch_plans` boxed separately: two heap allocations instead of three)
 /// so hot inline `Pipeline` fields stay compact (BLAKE3 #556).
 struct PipelineBufs {
     local_members: [Member; MEMBERS],
     local_rooms: [u32; MEMBERS],
     local_slots: [u32; MEMBERS],
     action_buf: [u64; MAX_SLOT_PIECES],
-    /// Per-slot adaptive locality plan for registered split `Pipeline::batch`
-    /// submissions (learning covers `[TASK_LEN, places::FAR_LEN)`).
-    batch_plans: Box<[Option<Plan>]>,
 }
 
 // `B: 'static`: the workers read an owner's bytes until its message is
@@ -1431,14 +1424,7 @@ impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
                 let first = p.saturating_mul(per_part);
                 (count - first).min(per_part).saturating_mul(work_slot) >= SME2_MIN_LEN
             });
-            let near = if self.source_slot.is_some() {
-                let plan = Plan::new(PlaceKind::PipelineBatch, work_bytes, 1);
-                let near = plan.near();
-                self.record_batch_plan(s, plan);
-                near
-            } else {
-                false
-            };
+            let near = if self.source_slot.is_some() { Plan::new(PlaceKind::PipelineBatch, work_bytes, 1).near() } else { false };
             self.dispatch_many(pieces, near, true);
         }
         self.end_queue.push_back(u32::try_from(s).expect("slot fits u32"));
@@ -1515,7 +1501,6 @@ impl<T, B, P> Pipeline<T, B, P> {
         let room_streams = vec![RoomStream::EMPTY; m].into_boxed_slice();
         let owners = RawSlots::new(m);
         let batches = RawSlots::new(m);
-        let batch_plans = vec![None; m].into_boxed_slice();
         let events = EventRing::new(m);
         let piece_slots = Vec::with_capacity(if limits.rooms == 0 { 0 } else { m });
         let assigned_group_epoch = vec![0u64; g_cap].into_boxed_slice();
@@ -1525,7 +1510,6 @@ impl<T, B, P> Pipeline<T, B, P> {
             local_rooms: [NONE; MEMBERS],
             local_slots: [NONE; MEMBERS],
             action_buf: [0; MAX_SLOT_PIECES],
-            batch_plans,
         });
 
         let (pipe_slot, next_group_epoch) = PipeSlot::acquire(actions_cap, m);
@@ -1567,7 +1551,6 @@ impl<T, B, P> Pipeline<T, B, P> {
             local_batch: None,
             local_group_mode: SlotMode::Default,
             local_custom_slot: NONE,
-            batches_in_flight: 0,
             next_group_epoch,
             assigned_group_epoch,
             seen_group_epoch,
@@ -2474,9 +2457,6 @@ impl<T, B, P> Pipeline<T, B, P> {
                 Event::Hashed { tag, hash, owner: None }
             }
             SlotKind::WaitBatch { .. } => {
-                if self.batches_in_flight != 0 {
-                    self.finish_batch_plan(s);
-                }
                 // Sound: a WaitBatch slot holds its batch and digests (batch
                 // wrote them), read out here once.
                 let (batch, digests) = unsafe { (*self.batches.slot(s)).assume_init_read() };
@@ -2486,23 +2466,6 @@ impl<T, B, P> Pipeline<T, B, P> {
         };
         self.free_slots.push_back(front);
         return Some(event);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn record_batch_plan(&mut self, s: usize, mut plan: Plan) {
-        self.batches_in_flight += 1;
-        plan.in_flight = self.batches_in_flight as usize;
-        self.bufs.batch_plans[s] = Some(plan);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn finish_batch_plan(&mut self, s: usize) {
-        if let Some(plan) = self.bufs.batch_plans[s].take() {
-            self.batches_in_flight -= 1;
-            plan.done();
-        }
     }
 
     fn reap(&mut self) {
