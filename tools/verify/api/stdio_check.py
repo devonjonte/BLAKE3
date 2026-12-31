@@ -35,6 +35,7 @@ TARGET = 'aarch64-apple-darwin'
 START_FROM = (
     'crate::wrappers',
     'crate::io::fill',
+    'crate::io::copy_with_buf',
     'crate::io::stream_heap',
     'crate::io::copy_wide',
     'crate::block::OwnedBatch::new',
@@ -85,12 +86,15 @@ CLAIMS = (
     'StdioVerify.hasher_flush_noop',
     'StdioVerify.io_fill_exact',
     'StdioVerify.io_fill_refuses_lying_reader',
+    'StdioVerify.io_copy_with_buf_empty_refuses',
+    'StdioVerify.io_copy_with_buf_exact',
     'StdioVerify.io_stream_heap_exact',
     'StdioVerify.io_copy_wide_unhinted_exact',
     'StdioVerify.io_copy_wide_hinted_exact',
     'StdioVerify.io_copy_wide_c2sp_compose',
     'StdioVerify.hasher_update_reader_precheck',
     'StdioVerify.hasher_update_reader_c2sp',
+    'StdioVerify.hasher_update_reader_with_buf_c2sp',
     'StdioVerify.Seek.relative',
     'StdioVerify.Seek.from_end',
     'StdioVerify.Seek.absolute',
@@ -278,7 +282,7 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     df = (dev_dir / 'gen' / 'Api' / 'Funs.lean').read_text()
     rf = (rel_dir / 'gen' / 'Api' / 'Funs.lean').read_text()
     dm, rm = df.count('massert '), rf.count('massert ')
-    assert dm == 2 and rm == 2, (dm, rm)
+    assert dm == 3 and rm == 3, (dm, rm)
     dw, rw = df.count('wrapping_'), rf.count('wrapping_')
     assert dw == 0 and rw == 10, (dw, rw)
     # Compare operands and widths, not only counts. This comparison is
@@ -308,18 +312,20 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
 
 
 def bind_reader_residual(funs: str) -> str:
-    """Bind only the discarded writeback of update_reader's error conversion."""
-    start = 'def wrappers.Hasher.update_reader\n'
-    assert funs.count(start) == 1
-    before, sep, rest = funs.partition(start)
-    reader, end, after = rest.partition('\n\n')
+    """Bind only the discarded writeback of update_reader{,_with_buf}'s error conversion."""
     op = 'core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual'
     args = 'wrappers.Hasher (core.convert.FromSame core.io.error.Error) residual'
-    assert reader.count(op) == 1 and re.search(
-        r'let \(\w+, _\) ←\n +' + re.escape(op) + r'\n +' + re.escape(args) + r'\n', reader)
-    bound = reader.replace(op, 'fromResidualBorrow')
-    assert bound.replace('fromResidualBorrow', op) == reader
-    return before + sep + bound + end + after
+    cur = funs
+    for fn_name in ('def wrappers.Hasher.update_reader\n', 'def wrappers.Hasher.update_reader_with_buf\n'):
+        assert cur.count(fn_name) == 1, fn_name
+        before, sep, rest = cur.partition(fn_name)
+        reader, end, after = rest.partition('\n\n')
+        assert reader.count(op) == 1 and re.search(
+            r'let \(\w+, _\) ←\n +' + re.escape(op) + r'\n +' + re.escape(args) + r'\n', reader), fn_name
+        bound = reader.replace(op, 'fromResidualBorrow')
+        assert bound.replace('fromResidualBorrow', op) == reader
+        cur = before + sep + bound + end + after
+    return cur
 
 
 def prepare_generated(raw_dir: Path, gen_api: Path):

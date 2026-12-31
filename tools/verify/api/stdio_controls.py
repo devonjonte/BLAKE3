@@ -90,8 +90,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'update_reader_skips_precheck',
         'threads/src/wrappers.rs',
-        '        self.0.update(&[]);',
-        '        #[cfg(debug_assertions)]\n        self.0.update(&[]);',
+        '        self.0.update(&[]);\n        crate::io::copy_wide(reader, self, length_hint)?;',
+        '        #[cfg(debug_assertions)]\n        self.0.update(&[]);\n        crate::io::copy_wide(reader, self, length_hint)?;',
         'WrappersAndIo',
         'release',
     ),

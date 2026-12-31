@@ -12,14 +12,123 @@ const STAGE_ALIGN: usize = 16 * 1024;
 // per-call mmap/munmap churn on unknown-length small streams), while streams
 // with an explicit `length_hint >= 128 KiB` scale up to 256 KiB in 16 KiB
 // (`STAGE_LEN`) multiples — slashing `read(2)` syscalls 4x and keeping every
-// read aligned to `Hasher`'s 16 KiB stage (measured -1.6% to -2.7% across
-// 128 KiB..16 MiB real files on Zen 5 alongside -15.9% at 16 KiB).
+// read aligned to `Hasher`'s 16 KiB stage (measured -16.3% at 16 KiB and
+// -2.7%..-3.1% across 128 KiB..16 MiB real `/dev/shm` files on native Zen 5,
+// plus 2.4x-2.6x via `hash_reader_multithreaded` overlapped `Pipeline` rooms
+// at >= 256 KiB; `length_hint` is intentionally retained for these t = 0 wins).
 #[cfg(target_arch = "aarch64")]
 const MAX_HEAP_LEN: usize = 1 << 20;
 #[cfg(not(target_arch = "aarch64"))]
 const MAX_HEAP_LEN: usize = 64 * 1024;
 #[cfg(not(target_arch = "aarch64"))]
 const HINTED_MAX_HEAP_LEN: usize = 256 * 1024;
+const PIPE_HINT_MIN_LEN: u64 = 256 * 1024;
+const MT_MAX_HEAP_LEN: usize = 2 * 1024 * 1024;
+
+/// Read `reader` into caller-supplied `buf` in full slices, updating `hasher`
+/// with zero heap allocation. Every byte read is hashed before returning any
+/// error. Panics if `buf.is_empty()`.
+pub(crate) fn copy_with_buf(mut reader: impl io::Read, hasher: &mut crate::convenience::Hasher, buf: &mut [u8]) -> io::Result<()> {
+    assert!(!buf.is_empty(), "update_reader_with_buf requires a non-empty buffer");
+    loop {
+        let (filled, read) = fill(&mut reader, buf);
+        if filled > 0 {
+            hasher.update(&buf[..filled]);
+        }
+        read?;
+        if filled < buf.len() {
+            return Ok(());
+        }
+    }
+}
+
+/// Hash `reader` using the multithreaded worker pool when beneficial.
+///
+/// When `length_hint` is `Some(n)` with `n >= 256 KiB` and worker threads are
+/// available, opens a right-sized [`Pipeline`](crate::throughput::Pipeline)
+/// (`4..=32` rooms) at `t = 0` so `read(2)` on the calling thread overlaps with
+/// parallel multi-core hashing (measured `2.4x-2.6x` faster / `31-35 GB/s` on
+/// native Zen 5, within 12% of raw `read(2)`). Smaller hinted streams (`< 256 KiB`)
+/// use the conventional hinted reader path (`copy_wide`), while unhinted streams
+/// start on the zero-alloc 8 KiB stack buffer and promote progressively up to
+/// 2 MiB chunks via [`update_multithreaded`](crate::throughput::update_multithreaded).
+pub(crate) fn hash_reader_mt(mode: crate::Mode<'_>, mut reader: impl io::Read, length_hint: Option<u64>) -> io::Result<crate::Hash> {
+    if let Some(hint) = length_hint
+        && hint >= PIPE_HINT_MIN_LEN
+        && crate::lanes::pool_has_workers()
+    {
+        use crate::throughput::{Event, Limits, Pipeline, ROOM_LEN, block_on};
+        let rooms = usize::try_from(hint.div_ceil(ROOM_LEN as u64)).unwrap_or(32).clamp(4, 32);
+        let mut pipe = Pipeline::<(), ()>::new(mode, Limits { messages: 1, rooms });
+        let mut msg = block_on(pipe.message((), Some(hint)));
+        loop {
+            let mut room = block_on(pipe.room());
+            let (filled, read) = fill(&mut reader, room.bytes_mut());
+            if let Err(err) = read {
+                drop(room);
+                pipe.abort(msg);
+                while pipe.next_event().is_none() {
+                    block_on(pipe.ready());
+                }
+                return Err(err);
+            }
+            if filled > 0 {
+                pipe.commit(&mut msg, &mut room, filled);
+            }
+            let eof = filled < ROOM_LEN;
+            drop(room);
+            if eof {
+                break;
+            }
+        }
+        pipe.end(msg);
+        loop {
+            if let Some(Event::Hashed { hash, .. }) = pipe.next_event() {
+                return Ok(hash);
+            }
+            block_on(pipe.ready());
+        }
+    }
+
+    let mut hasher = crate::convenience::Hasher::new(mode);
+    if !crate::lanes::pool_has_workers() || length_hint.is_some() {
+        copy_wide(reader, &mut hasher, length_hint)?;
+        return Ok(hasher.finalize());
+    }
+
+    // Unhinted stream with worker threads available: start zero-alloc on the
+    // 8 KiB stack buffer, then promote progressively (64 KiB -> 512 KiB -> 2 MiB)
+    // feeding `update_multithreaded` once a full read reaches `MIN_SPLIT_LEN`.
+    let mut small = [0u8; SMALL_STACK_LEN];
+    let (n, read) = fill(&mut reader, &mut small);
+    if n < small.len() || read.is_err() {
+        hasher.update(&small[..n]);
+        read?;
+        return Ok(hasher.finalize());
+    }
+    let mut buffer = std::vec![0u8; MEDIUM_HEAP_LEN];
+    buffer[..n].copy_from_slice(&small);
+    let mut start = n;
+    loop {
+        let (filled, read) = fill(&mut reader, &mut buffer[start..]);
+        let total = start + filled;
+        if total >= crate::lanes::MIN_SPLIT_LEN {
+            crate::throughput::update_multithreaded(&mut hasher, &buffer[..total]);
+        } else {
+            hasher.update(&buffer[..total]);
+        }
+        read?;
+        if total < buffer.len() {
+            return Ok(hasher.finalize());
+        }
+        assert!(filled > 0, "a full buffer with nothing read");
+        if buffer.len() < MT_MAX_HEAP_LEN {
+            let next = if buffer.len() == MEDIUM_HEAP_LEN { crate::lanes::MIN_SPLIT_LEN } else { (buffer.len() * 4).min(MT_MAX_HEAP_LEN) };
+            buffer.resize(next, 0);
+        }
+        start = 0;
+    }
+}
 
 pub(crate) fn copy_wide(mut reader: impl io::Read, hasher: &mut crate::convenience::Hasher, length_hint: Option<u64>) -> io::Result<()> {
     // When the caller provided `length_hint >= 8 KiB`, allocate a single
@@ -273,5 +382,94 @@ mod test {
         hasher.update_reader(&mut reader, None)?;
         assert_eq!(hasher.finalize(), crate::convenience::hash(data));
         Ok(())
+    }
+
+    #[test]
+    fn test_update_reader_with_buf_reuses_buffer_and_preserves_bytes_on_error() {
+        crate::initialize();
+        let data: Vec<u8> = (0..180_000usize).map(|i| (i.wrapping_mul(41) ^ (i >> 6)) as u8).collect();
+        let mut buf = [0u8; 16 * 1024];
+        for len in [0usize, 1, 16_384, 16_385, 65_536, data.len()] {
+            let mut h = crate::convenience::Hasher::new(crate::Mode::Plain);
+            h.update_reader_with_buf(&data[..len], &mut buf).unwrap();
+            assert_eq!(h.finalize(), crate::convenience::hash(&data[..len]), "len={len}");
+        }
+        // Error mid-stream still hashes every byte read before returning Err.
+        struct Flaky<'a> {
+            rest: &'a [u8],
+            calls: usize,
+        }
+        impl io::Read for Flaky<'_> {
+            fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.calls == 2 {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "retry"));
+                }
+                let take = self.rest.len().min(dst.len()).min(7000);
+                dst[..take].copy_from_slice(&self.rest[..take]);
+                self.rest = &self.rest[take..];
+                Ok(take)
+            }
+        }
+        let mut r = Flaky { rest: &data[..50_000], calls: 0 };
+        let mut h = crate::convenience::Hasher::new(crate::Mode::Plain);
+        while let Err(e) = h.update_reader_with_buf(&mut r, &mut buf) {
+            assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        }
+        assert_eq!(h.finalize(), crate::convenience::hash(&data[..50_000]));
+    }
+
+    #[test]
+    #[should_panic(expected = "update_reader_with_buf requires a non-empty buffer")]
+    fn test_update_reader_with_buf_rejects_empty_buffer() {
+        crate::initialize();
+        let mut h = crate::convenience::Hasher::new(crate::Mode::Plain);
+        let mut empty = [];
+        let _ = h.update_reader_with_buf(&b"abc"[..], &mut empty);
+    }
+
+    #[test]
+    fn test_hash_reader_multithreaded_hinted_unhinted_lying_and_error() {
+        crate::initialize_multithreaded(None);
+        let key = [0x5Au8; 32];
+        let ctx = crate::ContextKey::new("hash_reader_mt test");
+        let big: Vec<u8> = (0usize..((1 << 20) + 19_001)).map(|i| (i.wrapping_mul(53) ^ (i >> 8)) as u8).collect();
+        for &(len, hint) in &[
+            (0usize, None),
+            (0, Some(1 << 20)),
+            (100, Some(1 << 20)),
+            (16_384, Some(16_384)),
+            (65_536, Some(65_536)),
+            (256 * 1024, Some(256 * 1024)),
+            (big.len(), Some(big.len() as u64)),
+            (big.len(), Some(256 * 1024)),
+            (big.len(), Some(1024)),
+            (big.len(), None),
+        ] {
+            let slice = &big[..len];
+            for mode in [crate::Mode::Plain, crate::Mode::Keyed(&key), crate::Mode::DeriveKey(&ctx)] {
+                let got = crate::throughput::hash_reader_multithreaded(mode, slice, hint).unwrap();
+                assert_eq!(got, crate::convenience::hash_with(mode, slice), "len={len} hint={hint:?}");
+            }
+        }
+        // Mid-stream error on the Pipeline (>= 256 KiB hint) path aborts cleanly without fail-stop.
+        struct FailAt<'a> {
+            rest: &'a [u8],
+            reads: usize,
+        }
+        impl io::Read for FailAt<'_> {
+            fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                if self.reads == 3 {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "boom"));
+                }
+                let take = self.rest.len().min(dst.len());
+                dst[..take].copy_from_slice(&self.rest[..take]);
+                self.rest = &self.rest[take..];
+                Ok(take)
+            }
+        }
+        let err = crate::throughput::hash_reader_multithreaded(crate::Mode::Plain, FailAt { rest: &big, reads: 0 }, Some(big.len() as u64)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 }

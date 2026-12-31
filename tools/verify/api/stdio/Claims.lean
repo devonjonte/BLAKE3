@@ -24,12 +24,15 @@ open StdioVerify
 #print axioms StdioVerify.hasher_flush_noop
 #print axioms StdioVerify.io_fill_exact
 #print axioms StdioVerify.io_fill_refuses_lying_reader
+#print axioms StdioVerify.io_copy_with_buf_empty_refuses
+#print axioms StdioVerify.io_copy_with_buf_exact
 #print axioms StdioVerify.io_stream_heap_exact
 #print axioms StdioVerify.io_copy_wide_unhinted_exact
 #print axioms StdioVerify.io_copy_wide_hinted_exact
 #print axioms StdioVerify.io_copy_wide_c2sp_compose
 #print axioms StdioVerify.hasher_update_reader_precheck
 #print axioms StdioVerify.hasher_update_reader_c2sp
+#print axioms StdioVerify.hasher_update_reader_with_buf_c2sp
 #print axioms StdioVerify.Seek.relative
 #print axioms StdioVerify.Seek.from_end
 #print axioms StdioVerify.Seek.absolute

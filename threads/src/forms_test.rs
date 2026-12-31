@@ -194,24 +194,25 @@ fn test_every_multithreaded_call_inside_guard_pages() {
                     owned_batch.set(i, &batch.as_bytes()[i * slot..][..len]);
                 }
                 let mut pipe: throughput::Pipeline<_> = throughput::Pipeline::new(mode, throughput::Limits { messages: 4, rooms: 2 });
-                throughput::block_on(async {
-                    let m_lent = pipe.message(0u8, None).await;
-                    let guard = unsafe { pipe.lent(m_lent, flush.as_bytes()) };
+                let flush_bytes = flush.as_bytes();
+                pipe.scope(|sp| {
+                    let m_lent = throughput::block_on(sp.message(0u8, None));
+                    sp.lent(m_lent, flush_bytes);
 
-                    let mut m_room = pipe.message(1u8, None).await;
+                    let mut m_room = throughput::block_on(sp.message(1u8, None));
                     for part in input.chunks(throughput::ROOM_LEN) {
-                        let mut r = pipe.room().await;
+                        let mut r = throughput::block_on(sp.room());
                         r.bytes_mut()[..part.len()].copy_from_slice(part);
-                        pipe.commit(&mut m_room, &mut r, part.len());
+                        sp.commit(&mut m_room, &mut r, part.len());
                     }
-                    pipe.end(m_room);
+                    sp.end(m_room);
 
-                    let m_batch = pipe.message(2u8, None).await;
-                    pipe.batch(m_batch, owned_batch, std::vec![[0u8; 32]; count].into_boxed_slice());
+                    let m_batch = throughput::block_on(sp.message(2u8, None));
+                    sp.batch(m_batch, owned_batch, std::vec![[0u8; 32]; count].into_boxed_slice());
 
                     let mut seen = 0;
                     while seen < 3 {
-                        if let Some(ev) = pipe.next_event() {
+                        if let Some(ev) = sp.next_event() {
                             seen += 1;
                             match ev {
                                 throughput::Event::Hashed { tag: 0, hash, .. } => assert_eq!(*hash.as_bytes(), want, "pipeline lent, {what}"),
@@ -222,10 +223,9 @@ fn test_every_multithreaded_call_inside_guard_pages() {
                                 _ => unreachable!(),
                             }
                         } else {
-                            pipe.ready().await;
+                            throughput::block_on(sp.ready());
                         }
                     }
-                    drop(guard);
                 });
             }
         }

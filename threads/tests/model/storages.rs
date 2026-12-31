@@ -48,13 +48,6 @@ pub(crate) fn retired_ranges(st: *const PipeStorage) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// Monotonic multi-piece loan completion epoch on `pipe`'s `PipeSlot` for slot
-/// `s`, used by `shuttle_pipeline` to verify saved loan epochs advance across
-/// `PipeSlot` reuse.
-pub(crate) fn loan_completed_epoch<T, B, P>(pipe: &super::Pipeline<T, B, P>, s: usize) -> u64 {
-    pipe.pipe_slot.loan_completed[s].load(Ordering::Acquire)
-}
-
 /// At the end of one run of the model, verify every `PipeStorage` was freed
 /// (`live == 0`) and every `PipeSlot` made in the run returned by identity to
 /// `FREE_PIPE_SLOTS`, then free the run's `PipeSlot` allocations so Shuttle
@@ -64,13 +57,10 @@ pub(crate) fn free_storages_for_model() -> (usize, usize, usize) {
     {
         let mut tiers = FREE_PIPE_SLOTS.lock().unwrap();
         for (tier_idx, bucket) in tiers.iter_mut().enumerate() {
-            for FreeSlot { slot, next_group_epoch, next_loan_epoch } in bucket.drain(..) {
-                assert_eq!(slot_tier(slot.loan_completed.len() * super::MAX_SLOT_PIECES), tier_idx, "PipeSlot returned to wrong tier bucket");
+            for FreeSlot { slot, next_group_epoch } in bucket.drain(..) {
+                assert_eq!(slot_tier(slot.cap), tier_idx, "PipeSlot returned to wrong tier bucket");
                 for g in slot.group_completed.iter() {
                     assert!(next_group_epoch > g.0.load(Ordering::Acquire), "saved next_group_epoch must exceed completed group epoch");
-                }
-                for l in slot.loan_completed.iter() {
-                    assert!(next_loan_epoch > l.0.load(Ordering::Acquire), "saved next_loan_epoch must exceed completed loan epoch");
                 }
                 returned_addrs.push(slot as *const PipeSlot as usize);
             }

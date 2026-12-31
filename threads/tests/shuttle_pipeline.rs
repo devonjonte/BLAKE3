@@ -776,12 +776,9 @@ fn owned_messages_complete_and_wake_the_caller() {
 /// One Pipeline after another of the same size: each frees its
 /// `PipeStorage` on drop while the next reuses its `PipeSlot`, with the
 /// first's workers perhaps still on their way out of its last tasks.
-/// Also checks that multi-piece `Lent` completion epochs advance strictly
-/// across `PipeSlot` reuse.
 fn a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly() {
     check(|| {
         with_workers(2, || {
-            let mut prev_loan_epoch = 0u64;
             for round in 0..3u8 {
                 let long_loan = input(2 * ROOM_LEN + round as usize, 0x70 + round);
                 let long_want = reference(&long_loan);
@@ -789,14 +786,11 @@ fn a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly() {
                 let inputs: Vec<Vec<u8>> = lens.iter().enumerate().map(|(i, &len)| input(len, round * 16 + i as u8)).collect();
                 let want: Vec<Hash> = inputs.iter().map(|b| reference(b)).collect();
                 let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 2, rooms: 2 });
-                let m = block_on(pipe.message(0, None));
-                // Sound: `long_loan` outlives `guard` and the event drain below.
-                let guard = unsafe { pipe.lent(m, &long_loan) };
+                pipe.scope(|sp| {
+                    let m = block_on(sp.message(0, None));
+                    sp.lent(m, &long_loan);
+                });
                 drain(&mut pipe, 1, &[long_want]);
-                drop(guard);
-                let loan_ep = pipeline::model_storages::loan_completed_epoch(&pipe, 0);
-                assert!(loan_ep > prev_loan_epoch, "reused PipeSlot must advance loan_completed epoch: prev={prev_loan_epoch} got={loan_ep}");
-                prev_loan_epoch = loan_ep;
                 through_rooms(&mut pipe, 2, &inputs, &want);
             }
         });
@@ -893,73 +887,82 @@ fn a_wait_for_a_room_ends_when_another_thread_drops_one() {
 /// guard can be dropped (a guard dropped before its loan is complete
 /// stops the process), including on another thread after its Pipeline drops.
 fn lent_messages_are_complete_when_their_events_come() {
-    static STATIC_LOAN: [u8; 64] = [0x5Au8; 64];
     check(|| {
         with_workers(2, || {
             let (inputs, want) = inputs_of(&[3 * ROOM_LEN + 1, 0, 200, 6 * ROOM_LEN]);
             let mut pipe = Pipeline::<usize, ()>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
-            let mut guards: Vec<Option<pipeline::Lent<'_>>> = inputs.iter().map(|_| None).collect();
-            let mut outstanding = 0;
-            let take = |pipe: &mut Pipeline<usize, ()>, guards: &mut Vec<Option<pipeline::Lent<'_>>>| loop {
-                match pipe.next_event() {
-                    Some(Event::Hashed { tag, hash, .. }) => {
-                        assert_eq!(hash, want[tag], "message {tag}'s digest");
-                        drop(guards[tag].take().expect("an event once a message"));
-                        return;
+            pipe.scope(|sp| {
+                let mut outstanding = 0;
+                for (tag, bytes) in inputs.iter().enumerate() {
+                    if outstanding == 2 {
+                        loop {
+                            match sp.next_event() {
+                                Some(Event::Hashed { tag, hash, .. }) => {
+                                    assert_eq!(hash, want[tag], "message {tag}'s digest");
+                                    break;
+                                }
+                                Some(_) => panic!("an event that is no digest"),
+                                None => block_on(sp.ready()),
+                            }
+                        }
+                        outstanding -= 1;
                     }
-                    Some(_) => panic!("an event that is no digest"),
-                    None => block_on(pipe.ready()),
+                    let message = block_on(sp.message(tag, None));
+                    sp.lent(message, bytes);
+                    outstanding += 1;
                 }
-            };
-            for (tag, bytes) in inputs.iter().enumerate() {
-                if outstanding == 2 {
-                    take(&mut pipe, &mut guards);
-                    outstanding -= 1;
+                for _ in 0..outstanding {
+                    loop {
+                        match sp.next_event() {
+                            Some(Event::Hashed { tag, hash, .. }) => {
+                                assert_eq!(hash, want[tag], "message {tag}'s digest");
+                                break;
+                            }
+                            Some(_) => panic!("an event that is no digest"),
+                            None => block_on(sp.ready()),
+                        }
+                    }
                 }
-                let message = block_on(pipe.message(tag, None));
-                // Sound: `inputs` outlives the Pipeline and every guard.
-                guards[tag] = Some(unsafe { pipe.lent(message, bytes) });
-                outstanding += 1;
-            }
-            for _ in 0..outstanding {
-                take(&mut pipe, &mut guards);
-            }
-            // Exercise both orders: a completed `Lent<'static>` dropped
-            // concurrently with `Pipeline::drop`, and a completed `Lent<'static>`
-            // dropped on another thread strictly after `Pipeline::drop`.
-            let tail_msg_a = block_on(pipe.message(98, None));
-            let tail_msg_b = block_on(pipe.message(99, None));
-            // Sound: `STATIC_LOAN` is `'static`.
-            let concurrent_lent = unsafe { pipe.lent(tail_msg_a, &STATIC_LOAN) };
-            let surviving_lent = unsafe { pipe.lent(tail_msg_b, &STATIC_LOAN) };
-            let tail_want = reference(&STATIC_LOAN);
+            });
+            // Also verify `scope` flushes & drains un-polled lent messages before
+            // returning so overwriting and dropping borrowed buffers immediately
+            // after `scope` returns cannot corrupt the queued digests.
+            let mut tail_a = input(64, 0x5A);
+            let mut tail_b = input(2 * ROOM_LEN + 7, 0xA5);
+            let want_a = reference(&tail_a);
+            let want_b = reference(&tail_b);
+            pipe.scope(|sp| {
+                let ma = block_on(sp.message(98, None));
+                let mb = block_on(sp.message(99, None));
+                sp.lent(ma, &tail_a);
+                sp.lent(mb, &tail_b);
+            });
+            // Clobber both borrowed buffers right after `scope` returns: any
+            // worker still reading them (or an unflushed short group) immediately
+            // produces a digest mismatch!
+            tail_a.fill(0);
+            tail_b.fill(0);
+            drop(tail_a);
+            drop(tail_b);
             let mut seen_98 = false;
             let mut seen_99 = false;
             while !(seen_98 && seen_99) {
                 match pipe.next_event() {
                     Some(Event::Hashed { tag: 98, hash, .. }) => {
                         assert!(!seen_98, "duplicate tag 98");
-                        assert_eq!(hash, tail_want, "tail message digest");
+                        assert_eq!(hash, want_a, "tail_a message digest");
                         seen_98 = true;
                     }
                     Some(Event::Hashed { tag: 99, hash, .. }) => {
                         assert!(!seen_99, "duplicate tag 99");
-                        assert_eq!(hash, tail_want, "tail message digest");
+                        assert_eq!(hash, want_b, "tail_b message digest");
                         seen_99 = true;
                     }
                     Some(_) => panic!("an event that is no digest"),
                     None => block_on(pipe.ready()),
                 }
             }
-            let concurrent_dropper = thread::spawn(move || {
-                drop(concurrent_lent);
-            });
             drop(pipe);
-            concurrent_dropper.join().unwrap();
-            let late_dropper = thread::spawn(move || {
-                drop(surviving_lent);
-            });
-            late_dropper.join().unwrap();
         });
     });
 }

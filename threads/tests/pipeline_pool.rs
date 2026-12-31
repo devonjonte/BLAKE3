@@ -71,17 +71,18 @@ fn official_test_vectors_match_across_rooms_owned_and_lent() {
                         pipe.owned(m, data[..len].to_vec());
                     }
                     _ => {
-                        let m = pipe.message(idx, Some(len as u64)).await;
-                        let guard = unsafe { pipe.lent(m, &data[..len]) };
-                        while verified <= idx {
-                            if let Some(Event::Hashed { tag, hash, .. }) = pipe.next_event() {
-                                assert_eq!(*hash.as_bytes(), cases[tag].1[mode_idx], "len={}", cases[tag].0);
-                                verified += 1;
-                            } else {
-                                pipe.ready().await;
+                        pipe.scope(|sp| {
+                            let m = block_on(sp.message(idx, Some(len as u64)));
+                            sp.lent(m, &data[..len]);
+                            while verified <= idx {
+                                if let Some(Event::Hashed { tag, hash, .. }) = sp.next_event() {
+                                    assert_eq!(*hash.as_bytes(), cases[tag].1[mode_idx], "len={}", cases[tag].0);
+                                    verified += 1;
+                                } else {
+                                    block_on(sp.ready());
+                                }
                             }
-                        }
-                        drop(guard);
+                        });
                     }
                 }
             });
@@ -338,30 +339,30 @@ fn pipeline_completes_every_path_when_pinned_to_one_cpu() {
     blake3_servil_multithreaded::initialize_multithreaded(None);
     let data = pattern(3 * ROOM_LEN + 111);
     let mut pipe = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
-    block_on(async {
-        let mut m0 = pipe.message(0, None).await;
+    pipe.scope(|sp| {
+        let mut m0 = block_on(sp.message(0, None));
         for part in data.chunks(ROOM_LEN) {
-            let mut r = pipe.room().await;
+            let mut r = block_on(sp.room());
             r.bytes_mut()[..part.len()].copy_from_slice(part);
-            pipe.commit(&mut m0, &mut r, part.len());
+            sp.commit(&mut m0, &mut r, part.len());
         }
-        pipe.end(m0);
+        sp.end(m0);
 
-        let m1 = pipe.message(1, None).await;
-        pipe.owned(m1, data[..5000].to_vec());
+        let m1 = block_on(sp.message(1, None));
+        sp.owned(m1, data[..5000].to_vec());
 
-        let m2 = pipe.message(2, None).await;
-        let guard = unsafe { pipe.lent(m2, &data[..2 * ROOM_LEN]) };
+        let m2 = block_on(sp.message(2, None));
+        sp.lent(m2, &data[..2 * ROOM_LEN]);
 
         let mut batch = OwnedBatch::new(64, 128);
         batch.set(3, &[0x42; 64]);
         let digests = vec![[0u8; 32]; 128].into_boxed_slice();
-        let m3 = pipe.message(3, None).await;
-        pipe.batch(m3, batch, digests);
+        let m3 = block_on(sp.message(3, None));
+        sp.batch(m3, batch, digests);
 
         let mut got = 0;
         while got < 4 {
-            if let Some(ev) = pipe.next_event() {
+            if let Some(ev) = sp.next_event() {
                 got += 1;
                 match ev {
                     Event::Hashed { tag: 0, hash, .. } => assert_eq!(hash, convenience::hash(&data)),
@@ -371,9 +372,8 @@ fn pipeline_completes_every_path_when_pinned_to_one_cpu() {
                     _ => panic!("unexpected event"),
                 }
             } else {
-                pipe.ready().await;
+                block_on(sp.ready());
             }
         }
-        drop(guard);
     });
 }

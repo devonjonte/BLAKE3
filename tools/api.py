@@ -43,7 +43,7 @@ from pathlib import Path
 
 LIFECYCLES = {
     "blake3_servil_core": ("tests/lifecycle.rs", {"Hasher", "OutputReader"}),
-    "blake3_servil_multithreaded": ("threads/tests/lifecycle.rs", {"Pipeline", "Room", "Message", "Lent"}),
+    "blake3_servil_multithreaded": ("threads/tests/lifecycle.rs", {"Pipeline", "ScopedPipeline", "Room", "Message"}),
 }
 
 

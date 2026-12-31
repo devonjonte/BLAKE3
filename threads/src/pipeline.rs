@@ -3,7 +3,7 @@
 //! [`Batch`]es, hashed across this crate's worker pool within a fixed
 //! memory budget ([`Limits`]).
 //!
-//! Every call takes `&mut Pipeline`, and [`Message`], [`Room`], [`Lent`],
+//! Every call takes `&mut Pipeline`, and [`Message`], [`Room`], [`ScopedPipeline`],
 //! and [`Event`] hold no borrow of the pipeline. Bookkeeping on the
 //! producer side needs no lock, tasks holding a pipeline and its tokens
 //! move freely between threads, and worker threads write only into memory
@@ -114,7 +114,7 @@ pub struct Limits {
 /// Completion of a message submitted to a [`Pipeline`].
 pub enum Event<T, B = (), P = OwnedBatch> {
     Hashed { tag: T, hash: Hash, owner: Option<B> },
-    Aborted { tag: T, owner: Option<B> },
+    Aborted { tag: T },
     Batch { tag: T, batch: P, digests: Box<[[u8; 32]]> },
 }
 
@@ -153,33 +153,29 @@ impl Drop for Message {
     }
 }
 
-/// Guard for a message hashed in place on loan ([`Pipeline::lent`]).
+/// Scoped handle to a [`Pipeline`] for zero-copy borrowed-slice hashing
+/// ([`Pipeline::scope`]).
 ///
-/// Hold this guard until its message's event has been taken. Dropped
-/// while a worker may still read the bytes (before the message is
-/// hashed), it stops the process: no worker reads freed memory.
-///
-/// # Trait implementations
-///
-/// - `Drop` stops the process (an abort, not a panic) while the loan's
-///   hashing has not finished, even where no worker has been given it yet
-///   or its Pipeline is gone; once it has finished, the guard may be
-///   dropped before its event is taken. The guard reads a monotonic count
-///   of its slot's finished work: after its Pipeline was dropped with the
-///   loan still not handed to a worker, and a later Pipeline has reused
-///   the same slot, the drop may pass though the loan was never hashed,
-///   and no worker reads its bytes then either.
-#[must_use = "hold the guard until the message's event; dropping an active loan aborts the process"]
-pub struct Lent<'a> {
-    completed: &'static AtomicU64,
-    epoch: u64,
-    _bytes: PhantomData<&'a [u8]>,
+/// Inside [`Pipeline::scope`], [`ScopedPipeline::lent`] is **100% safe** (zero
+/// `unsafe` required): every borrowed `&'env [u8]` slice must outlive the
+/// enclosing `scope` call, and `scope` drains all in-flight worker tasks before
+/// returning (or terminates the process via crash-only `fail_stop` if the
+/// closure unwinds after submitting a lent slice). Both `'scope` and `'env` are
+/// invariant, preventing [`core::mem::swap`] between distinct scopes and
+/// preventing borrows local to the closure from escaping into `lent`.
+pub struct ScopedPipeline<'scope, 'env, T, B = (), P = OwnedBatch> {
+    pipe: &'scope mut Pipeline<T, B, P>,
+    lent_active: &'scope core::sync::atomic::AtomicBool,
+    _scope: PhantomData<fn(&'scope ()) -> &'scope ()>,
+    _env: PhantomData<fn(&'env ()) -> &'env ()>,
 }
 
-impl Drop for Lent<'_> {
+struct AbortIfLent<'a>(&'a core::sync::atomic::AtomicBool);
+
+impl Drop for AbortIfLent<'_> {
     #[inline]
     fn drop(&mut self) {
-        if self.completed.load(Ordering::Acquire) < self.epoch {
+        if self.0.load(Ordering::Relaxed) {
             crate::lanes::stop();
         }
     }
@@ -266,41 +262,36 @@ struct MemberGroup {
 }
 
 /// Recycled `'static` worker-facing slot (`Source`, `WakerSlot`, and monotonic
-/// completion lines for [`Lent`] guards).
+/// group completion lines).
 ///
 /// Pool workers touch `source` (while scanning `REGISTERED`), `waker` (after
 /// publishing task completion or when `Room::drop` wakes a waiter), and the
-/// monotonic completion lines (`group_completed`, `loan_completed`). Keeping
-/// this handle alive for the process lets per-`Pipeline` [`PipeStorage`]
-/// (`Rooms`, groups, pieces, slots, and hashes) be freed cleanly on drop with
-/// zero worker-side epoch fences, no worker grace period or join in
-/// `Pipeline::drop`, and zero `holders` atomics on [`Pipeline::lent`] /
-/// [`Lent::drop`] (#465). Matched exact-tier first then best-fit via per-tier
-/// stacks indexed by power-of-two tier capacity (minimum 1,024: a 24 KiB
-/// action ring on multi-worker pools, or 0 action slots on one-thread pools,
-/// plus per-tier loan completion lines and up to 256 group completion lines),
-/// so ascending `Limits` keep retained action-ring and loan-line tier units
-/// below `2x` the largest tier at peak concurrency (while capped group lines
-/// and fixed per-slot headers scale linearly with distinct retained tiers) and
-/// acquisition is O(tiers) independent of peak count.
+/// monotonic group completion lines (`group_completed`). Keeping this handle
+/// alive for the process lets per-`Pipeline` [`PipeStorage`] (`Rooms`, groups,
+/// pieces, slots, and hashes) be freed cleanly on drop with zero worker-side
+/// epoch fences and no worker grace period or join in `Pipeline::drop` (#465).
+/// Matched exact-tier first then best-fit via per-tier stacks indexed by
+/// power-of-two tier capacity (minimum 1,024: a 24 KiB action ring on
+/// multi-worker pools, or 0 action slots on one-thread pools, plus up to 256
+/// group completion lines), so ascending `Limits` keep retained action-ring
+/// tier units below `2x` the largest tier at peak concurrency and acquisition
+/// is O(tiers) independent of peak count.
 struct PipeSlot {
     source: Source,
     waker: WakerSlot,
+    /// Power-of-two action capacity tier of this slot.
+    cap: usize,
     /// Per-group monotonic completion epochs (at most 256 cache-line-isolated
-    /// `AtomicU64`s); short `Lent` guards borrow directly from here.
+    /// `AtomicU64`s).
     group_completed: Box<[Aligned128<AtomicU64>]>,
-    /// Per-slot monotonic completion epochs for multi-piece (`> TASK_LEN`)
-    /// `Lent` guards; `cap / MAX_SLOT_PIECES >= Limits.messages` always holds.
-    loan_completed: Box<[Aligned128<AtomicU64>]>,
 }
 
 /// Recycled `PipeSlot` entry in `FREE_PIPE_SLOTS`, transferring the slot's
-/// monotonic group/loan epoch counters under the free-list lock without
-/// extra atomics on `PipeSlot`.
+/// monotonic group epoch counter under the free-list lock without extra
+/// atomics on `PipeSlot`.
 struct FreeSlot {
     slot: &'static PipeSlot,
     next_group_epoch: u64,
-    next_loan_epoch: u64,
 }
 
 const MIN_SLOT_SHIFT: u32 = 10; // 1,024 actions
@@ -383,8 +374,8 @@ impl PipeSlot {
         let raw = Box::into_raw(Box::new(PipeSlot {
             source,
             waker: WakerSlot::new(),
+            cap,
             group_completed: (0..max_groups).map(|_| Aligned128(AtomicU64::new(0))).collect(),
-            loan_completed: (0..max_slots).map(|_| Aligned128(AtomicU64::new(0))).collect(),
         }));
         #[cfg(shuttle)]
         MODEL_OWNED_PIPE_SLOTS.lock().unwrap().push(OwnedPipeSlotPtr(raw));
@@ -393,19 +384,19 @@ impl PipeSlot {
         unsafe { &*raw }
     }
 
-    fn acquire(actions: usize, messages: usize) -> (&'static PipeSlot, u64, u64) {
+    fn acquire(actions: usize, messages: usize) -> (&'static PipeSlot, u64) {
         let mode = if crate::lanes::pool_has_workers() { DispatchMode::Pooled } else { DispatchMode::CallerOnly };
         let cap = Self::required_action_capacity(actions, messages, mode);
         let tier = slot_tier(cap);
-        if let Some(FreeSlot { slot, next_group_epoch, next_loan_epoch }) = FREE_PIPE_SLOTS.lock().unwrap()[tier..].iter_mut().find_map(Vec::pop) {
-            return (slot, next_group_epoch, next_loan_epoch);
+        if let Some(FreeSlot { slot, next_group_epoch }) = FREE_PIPE_SLOTS.lock().unwrap()[tier..].iter_mut().find_map(Vec::pop) {
+            return (slot, next_group_epoch);
         }
-        (Self::alloc_slot(cap, mode), 1, 1)
+        (Self::alloc_slot(cap, mode), 1)
     }
 
-    fn release(slot: &'static PipeSlot, next_group_epoch: u64, next_loan_epoch: u64) {
-        let tier = slot_tier(slot.loan_completed.len() * MAX_SLOT_PIECES);
-        FREE_PIPE_SLOTS.lock().unwrap()[tier].push(FreeSlot { slot, next_group_epoch, next_loan_epoch });
+    fn release(slot: &'static PipeSlot, next_group_epoch: u64) {
+        let tier = slot_tier(slot.cap);
+        FREE_PIPE_SLOTS.lock().unwrap()[tier].push(FreeSlot { slot, next_group_epoch });
     }
 }
 
@@ -669,12 +660,12 @@ struct PieceValues {
 
 /// Split-work payload kind inside [`MultiDesc`]: keeps batch-only fields
 /// (`message_len`, `slot_len`, `per_part`, `count`, non-null `digests`)
-/// disjoint from multi-piece slice fields (`total_len`, `piece_level`,
-/// `loan_epoch`) so mixed combinations are unrepresentable.
+/// disjoint from multi-piece slice fields (`total_len`, `piece_level`) so
+/// mixed combinations are unrepresentable.
 #[derive(Clone, Copy)]
 enum MultiKind {
     Batch { message_len: usize, slot_len: usize, per_part: usize, count: usize, digests: core::ptr::NonNull<[u8; OUT_LEN]> },
-    Slice { total_len: usize, piece_level: u32, loan_epoch: u64 },
+    Slice { total_len: usize, piece_level: u32 },
 }
 
 #[derive(Clone, Copy)]
@@ -688,7 +679,7 @@ const _: () = assert!(core::mem::size_of::<MultiDesc>() <= 64);
 
 impl MultiDesc {
     fn empty() -> Self {
-        Self { input: core::ptr::null(), pieces: 0, kind: MultiKind::Slice { total_len: 0, piece_level: level_of(TASK_LEN as u64), loan_epoch: 0 } }
+        Self { input: core::ptr::null(), pieces: 0, kind: MultiKind::Slice { total_len: 0, piece_level: level_of(TASK_LEN as u64) } }
     }
 }
 
@@ -765,10 +756,7 @@ impl PipeStorage {
                 if unsafe { (*tasks_left_ptr).fetch_sub(1, Ordering::AcqRel) } == 1 {
                     // Sound: returning 1 means this worker is the last piece of
                     // `slot`, so `*st` remains live until `slot_done.swap(SeqCst)` below.
-                    let (waker, done_ptr, loan_mark) = unsafe { &*st }.finish_multi_slot(slot, custom);
-                    if let Some((loan_completed, epoch)) = loan_mark {
-                        loan_completed.store(epoch, Ordering::Release);
-                    }
+                    let (waker, done_ptr) = unsafe { &*st }.finish_multi_slot(slot, custom);
                     finished(waker, || {
                         // Sound: `done_ptr` points to `slot_done[slot]` inside `*st`,
                         // live until this `SeqCst` swap completes.
@@ -934,10 +922,10 @@ impl PipeStorage {
                 tree.hash_many(&batch, digests);
                 core::ptr::addr_of!(self.tasks_left[slot].0)
             }
-            MultiKind::Slice { total_len, piece_level: level, .. } => {
-                // Sound: the owner, or the Lent guard, keeps all the message's
-                // bytes in place until the slot is done. The chunks of this slice
-                // are the same partition the submitter put in the action list.
+            MultiKind::Slice { total_len, piece_level: level } => {
+                // Sound: the owner, or enclosing `Pipeline::scope`, keeps all the
+                // message's bytes in place until the slot is done. The chunks of
+                // this slice are the same partition the submitter put in the action list.
                 let input = unsafe { core::slice::from_raw_parts(desc.input, total_len) };
                 let bytes = input.chunks(CHUNK_LEN << level).nth(piece_idx).expect("a piece within its message");
                 let values = self.cvs[slot].get();
@@ -956,24 +944,20 @@ impl PipeStorage {
         }
     }
 
-    fn finish_multi_slot(&self, slot: usize, custom: bool) -> (&'static WakerSlot, *const AtomicBool, Option<(&'static AtomicU64, u64)>) {
-        let mut loan_mark = None;
+    fn finish_multi_slot(&self, slot: usize, custom: bool) -> (&'static WakerSlot, *const AtomicBool) {
         // Sound: this is the slot's last task (`tasks_left` reached zero),
         // so every piece's value is written and no one else reads or
         // writes the slot's descriptor, values, or hash until `slot_done` below.
         let desc = unsafe { *self.multi[slot].get() };
-        if let MultiKind::Slice { total_len, loan_epoch, .. } = desc.kind {
+        if let MultiKind::Slice { total_len, .. } = desc.kind {
             // Sound: last task of `slot` holds exclusive mutable access to `cvs[slot]` until `slot_done` below.
             let values = unsafe { &mut *self.cvs[slot].get() };
             let last = values.last.take().expect("the last piece supplied its value");
             let hash = fold_multi_cvs(self.tree_for(slot, custom), &values.whole[..desc.pieces - 1], last, total_len as u64);
             // Sound: last task of `slot` holds exclusive write access to `hashes[slot]` until `slot_done` below.
             unsafe { *self.hashes[slot].get() = *hash.as_bytes() };
-            if loan_epoch != 0 {
-                loan_mark = Some((&self.slot.get().loan_completed[slot].0, loan_epoch));
-            }
         }
-        (&self.slot.get().waker, core::ptr::addr_of!(self.slot_done[slot].0), loan_mark)
+        (&self.slot.get().waker, core::ptr::addr_of!(self.slot_done[slot].0))
     }
 }
 
@@ -1077,14 +1061,14 @@ process_static! {
 /// a machine with one CPU) there is no worker, and the calling thread
 /// hashes: in the calls that hand work over
 /// ([`commit`](Pipeline::commit), [`end`](Pipeline::end),
-/// [`owned`](Pipeline::owned), [`lent`](Pipeline::lent) and
+/// [`owned`](Pipeline::owned), [`ScopedPipeline::lent`] and
 /// [`batch`](Pipeline::batch)), and in the waits
 /// ([`ready`](Pipeline::ready), [`room`](Pipeline::room) and
 /// [`message`](Pipeline::message)). Short messages are gathered into
 /// groups, and a group that is not yet full is hashed by a later call or
 /// by a wait: so a short message's event may come only after `ready` has
-/// been awaited, there as with workers, and its [`Lent`] guard is held
-/// until its event.
+/// been awaited, there as with workers (and [`Pipeline::scope`] always
+/// flushes and drains lent work before returning).
 ///
 /// Pipelines, and the other multithreaded calls made beside them, share
 /// the pool's workers. A worker looks for work among them in one order,
@@ -1103,37 +1087,34 @@ process_static! {
 /// though custom allocators that eagerly zero on allocation will fault
 /// those pages — plus its groups, piece nodes, slots, and completion
 /// buffers) at construction and frees all of it back to the allocator once
-/// the Pipeline and any surviving [`Room`]s have dropped. Completed
-/// [`Lent`] guards do not pin per-pipeline storage. Because freeing
+/// the Pipeline and any surviving [`Room`]s have dropped. Because freeing
 /// per-pipeline storage on drop makes repeated create/drop of equal limits
 /// slower than reusing one Pipeline, keep a Pipeline alive across requests
 /// (as `# Giving up a message` recommends) rather than creating and
 /// dropping one per short message.
 ///
 /// Only the worker-facing action ring (on pools with workers), waker slot, and
-/// monotonic completion lines (`PipeSlot`) are retained for reuse by later
-/// Pipelines:
+/// monotonic group completion lines (`PipeSlot`) are retained for reuse by
+/// later Pipelines:
 /// - **Multi-worker pools (`threads > 1`):** 24 bytes per action (at least
-///   1,024 actions = 24 KiB) plus 128-byte completion lines sized to the
-///   rounded power-of-two tier (`cap / 64` slot lines and
-///   `clamp(cap / 64, 4, 256)` group lines), where `cap` rounds up
-///   `actions` (`messages * 64` when `rooms == 0`, else
+///   1,024 actions = 24 KiB) plus up to 256 128-byte group completion lines
+///   (`clamp(cap / 64, 4, 256)`), where `cap` rounds up `actions`
+///   (`messages * 64` when `rooms == 0`, else
 ///   `messages * 64 + rooms + messages + 1 + clamp(messages, 4, 256)`).
 /// - **One-thread pools (`threads == 1`):** zero ticket slots are allocated or
-///   retained (`actions_len() == 0`), while waker and completion lines size to
-///   the power-of-two tier of `(messages * 64).max(1024)` (independent of
-///   `rooms`).
+///   retained (`actions_len() == 0`), while waker and group completion lines
+///   size to the power-of-two tier of `(messages * 64).max(1024)` (independent
+///   of `rooms`).
 ///
 /// Because slots round to powers of two and match exact-tier first then
-/// best-fit (`loan_completed.len() * 64 >= need`), ascending `Limits` keep
-/// retained power-of-two tier units (action-ring tickets on worker pools and
-/// `loan_completed` lines on all pools) below twice the largest tier per peak
-/// overlapping slot acquisition (counting concurrent constructors/destructors
-/// from cache lookup through return to the free list; `group_completed` caps
-/// at 256 lines per slot and fixed per-slot headers scale linearly with the
-/// number of distinct retained tiers), and varying `Limits.rooms` within a
-/// power-of-two tier reuses the same slot. As before, no call of this crate
-/// wipes freed memory or keys.
+/// best-fit (`slot.cap >= need`), ascending `Limits` keep retained
+/// power-of-two tier units (action-ring tickets on worker pools) below twice
+/// the largest tier per peak overlapping slot acquisition (counting concurrent
+/// constructors/destructors from cache lookup through return to the free list;
+/// `group_completed` caps at 256 lines per slot and fixed per-slot headers
+/// scale linearly with the number of distinct retained tiers), and varying
+/// `Limits.rooms` within a power-of-two tier reuses the same slot. As before,
+/// no call of this crate wipes freed memory or keys.
 ///
 /// # Giving up a message
 ///
@@ -1266,7 +1247,6 @@ pub struct Pipeline<T, B = (), P = OwnedBatch> {
     /// Count of registered split `Pipeline::batch` plans not yet reaped.
     /// When zero, `try_reap_one` skips `PipelineBufs::batch_plans`.
     batches_in_flight: u32,
-    next_loan_epoch: u64,
     next_group_epoch: u64,
     assigned_group_epoch: Box<[u64]>,
     seen_group_epoch: Box<[u64]>,
@@ -1297,8 +1277,9 @@ struct PipelineBufs {
 // do, which no borrow outlives soundly. An owner that borrows nothing
 // keeps its bytes for as long as the forgotten Pipeline holds it: for
 // good (BLAKE3 #417: a `&[u8]` was an owner, and safe code could free the
-// bytes under the workers). Borrowed bytes are [`Pipeline::lent`]'s, which
-// is unsafe for that reason.
+// bytes under the workers). Zero-copy borrowed bytes go through safe
+// [`Pipeline::scope`] / [`ScopedPipeline::lent`], which guarantees all
+// worker reads finish before the scope returns (or fail-stops on unwind).
 // `P: PipelineBatch`: crate-sealed `'static` move-stable prepared batches
 // passed to [`Pipeline::batch`] (`OwnedBatch` by default, or `Packed<16>`,
 // `Packed<32>`, `Packed<64>`) must likewise outlive any forgotten pipeline.
@@ -1547,7 +1528,7 @@ impl<T, B, P> Pipeline<T, B, P> {
             batch_plans,
         });
 
-        let (pipe_slot, next_group_epoch, next_loan_epoch) = PipeSlot::acquire(actions_cap, m);
+        let (pipe_slot, next_group_epoch) = PipeSlot::acquire(actions_cap, m);
         let storage = PipeStorage::alloc(pipe_slot, tree, m, limits.rooms, p_cap, g_cap);
         // A pool of one thread has no worker to take a published action,
         // and only this crate's block_on would run it: an outside executor
@@ -1587,7 +1568,6 @@ impl<T, B, P> Pipeline<T, B, P> {
             local_group_mode: SlotMode::Default,
             local_custom_slot: NONE,
             batches_in_flight: 0,
-            next_loan_epoch,
             next_group_epoch,
             assigned_group_epoch,
             seen_group_epoch,
@@ -1598,12 +1578,13 @@ impl<T, B, P> Pipeline<T, B, P> {
     /// Wait for a free message slot and open a [`Message`] in this pipeline's
     /// default [`Mode`].
     ///
-    /// `length_hint` is a scheduling hint (never part of the hash): when it
-    /// equals `Some(ROOM_LEN as u64)` (64 KiB), a single full-room `commit`
-    /// followed by `end` takes the direct one-shot group fast path (skipping
-    /// multi-room `PieceNode` bookkeeping and producer-side root merging) while
-    /// still promoting transparently to multi-room streaming if more rooms
-    /// arrive.
+    /// `length_hint` is a scheduling hint (never part of the hash): it passes
+    /// known stream length from the caller at `t = 0` (measured `-5.5%` on
+    /// native Zen 5 at `64 KiB` via the direct `OpenShort` one-shot fast path,
+    /// skipping multi-room `PieceNode` bookkeeping and producer-side root
+    /// merging while still promoting transparently to multi-room streaming if
+    /// more rooms arrive; see `docs/core-api.md` for why `length_hint` is
+    /// retained).
     ///
     /// # Panics
     ///
@@ -2032,36 +2013,66 @@ impl<T, B, P> Pipeline<T, B, P> {
         self.end_queue.push_back(u32::try_from(s).expect("slot fits u32"));
     }
 
-    /// Hash `bytes` in place on loan, returning a [`Lent`] guard.
+    /// Run a scoped synchronous block that may submit zero-copy borrowed
+    /// `&'env [u8]` slices via safe [`ScopedPipeline::lent`].
     ///
-    /// # Safety
-    /// The returned [`Lent`] guard must be dropped and never leaked
-    /// (`core::mem::forget`, `Box::leak`, a reference cycle, or a leaked
-    /// task holding it).
+    /// Every borrowed slice passed to [`ScopedPipeline::lent`] must outlive
+    /// this `scope` call. Before `scope` returns, it flushes any open short
+    /// group and waits until every worker task has finished reading the
+    /// borrowed buffers (finished [`Event::Hashed`] events remain queued for
+    /// [`Pipeline::next_event`]). If `f` unwinds after submitting a lent slice,
+    /// the process terminates immediately via crash-only `fail_stop` so no
+    /// worker can ever read freed memory.
     ///
-    /// # Panics
-    ///
-    /// If `message` is another Pipeline's, or has had a commit from a
-    /// Room already, even one of no bytes: a message's bytes come one way.
+    /// This follows the same lifetime-invariance soundness model as
+    /// [`std::thread::scope`]: zero `unsafe` is required at call sites, and
+    /// neither `core::mem::forget` nor `core::mem::swap` can bypass the drain.
+    #[inline]
+    pub fn scope<'env, R>(&mut self, f: impl for<'scope> FnOnce(&mut ScopedPipeline<'scope, 'env, T, B, P>) -> R) -> R {
+        let lent_active = core::sync::atomic::AtomicBool::new(false);
+        let _guard = AbortIfLent(&lent_active);
+        let mut sp = ScopedPipeline { pipe: self, lent_active: &lent_active, _scope: PhantomData, _env: PhantomData };
+        let ret = f(&mut sp);
+        if lent_active.load(Ordering::Relaxed) {
+            self.drain_lent_work();
+            lent_active.store(false, Ordering::Relaxed);
+        }
+        ret
+    }
+
+    fn drain_lent_work(&mut self) {
+        if self.open_group.is_some() {
+            self.publish_open();
+        }
+        if self.has_in_flight_work() {
+            block_on(core::future::poll_fn(|cx| {
+                self.poll_wait(cx, |p| (!p.has_in_flight_work()).then_some(()), |p| (!p.has_in_flight_work()).then_some(()), |_| {})
+            }));
+        }
+    }
+
     #[inline(always)]
-    pub unsafe fn lent<'a>(&mut self, message: Message, bytes: &'a [u8]) -> Lent<'a> {
+    fn submit_lent(&mut self, message: Message, bytes: &[u8], lent_active: &core::sync::atomic::AtomicBool) {
+        // Validation phase: precondition panics here happen before any worker
+        // or open group can observe `bytes.as_ptr()`, so ordinary panics unwind
+        // cleanly without tripping `AbortIfLent`.
         let s = message.take_for(self.id) as usize;
         self.require_uncommitted(s);
+
+        // Publication phase: arm `lent_active` BEFORE recording `bytes.as_ptr()`
+        // in any group or multi-piece descriptor so any subsequent panic
+        // terminates via crash-only `fail_stop` before unwinding past `'env`.
+        lent_active.store(true, Ordering::Relaxed);
         self.open_messages -= 1;
 
-        let (completed, epoch): (&'static AtomicU64, u64) = if bytes.len() <= TASK_LEN {
+        if bytes.len() <= TASK_LEN {
             let out = self.storage().hashes[s].get() as *mut u8;
             let (group, epoch) = self.push_member(s, bytes.as_ptr(), bytes.len(), out, NONE, None);
             self.slots[s].kind = SlotKind::WaitSingle { has_owner: false, group, epoch };
-            (&self.pipe_slot.group_completed[group as usize].0, epoch)
         } else {
-            let epoch = self.next_loan_epoch;
-            self.next_loan_epoch = epoch.checked_add(1).expect("Pipeline loan epoch counter exhausted");
-            self.submit_multi_slice(s, bytes.as_ptr(), bytes.len(), false, epoch);
-            (&self.pipe_slot.loan_completed[s].0, epoch)
-        };
+            self.submit_multi_slice(s, bytes.as_ptr(), bytes.len(), false);
+        }
         self.end_queue.push_back(u32::try_from(s).expect("slot fits u32"));
-        Lent { completed, epoch, _bytes: PhantomData }
     }
 
     /// Pull the next finished [`Event`], if one is ready.
@@ -2154,11 +2165,11 @@ impl<T, B, P> Pipeline<T, B, P> {
             self.slots[s].kind = SlotKind::WaitSingle { has_owner, group, epoch };
             return;
         }
-        self.submit_multi_slice(s, ptr, len, has_owner, 0);
+        self.submit_multi_slice(s, ptr, len, has_owner);
     }
 
     #[inline(never)]
-    fn submit_multi_slice(&mut self, s: usize, ptr: *const u8, len: usize, has_owner: bool, loan_epoch: u64) {
+    fn submit_multi_slice(&mut self, s: usize, ptr: *const u8, len: usize, has_owner: bool) {
         let mut piece_len = TASK_LEN;
         while len.div_ceil(piece_len) > MAX_SLOT_PIECES {
             piece_len *= 2;
@@ -2170,7 +2181,7 @@ impl<T, B, P> Pipeline<T, B, P> {
         // Sound: as `batch`'s, above.
         unsafe {
             *self.storage().multi[s].get() =
-                MultiDesc { input: ptr, pieces, kind: MultiKind::Slice { total_len: len, piece_level: level_of(piece_len as u64), loan_epoch } }
+                MultiDesc { input: ptr, pieces, kind: MultiKind::Slice { total_len: len, piece_level: level_of(piece_len as u64) } }
         };
         self.slots[s].kind = SlotKind::WaitMulti { has_owner };
         self.fill_multi_actions(s, pieces, |_| true);
@@ -2448,7 +2459,7 @@ impl<T, B, P> Pipeline<T, B, P> {
         let tag = self.slots[s].tag.take().expect("ended slot holds its tag");
         let kind = core::mem::replace(&mut self.slots[s].kind, SlotKind::Free);
         let event = match kind {
-            SlotKind::WaitAborted { .. } => Event::Aborted { tag, owner: None },
+            SlotKind::WaitAborted { .. } => Event::Aborted { tag },
             SlotKind::WaitSingle { has_owner, .. } | SlotKind::WaitMulti { has_owner } => {
                 // Sound: the slot's work is done (`ready`), so its hash has no
                 // writer; `has_owner` says the slot holds an owner, read out
@@ -2569,17 +2580,15 @@ impl<T, B, P> Drop for Pipeline<T, B, P> {
         }
         let release_holds = (room_count - survivors) + 1;
         let next_group_epoch = self.next_group_epoch;
-        let next_loan_epoch = self.next_loan_epoch;
         struct ReleaseStorage {
             storage: *mut PipeStorage,
             holds: usize,
             slot: &'static PipeSlot,
             next_group_epoch: u64,
-            next_loan_epoch: u64,
         }
         impl Drop for ReleaseStorage {
             fn drop(&mut self) {
-                PipeSlot::release(self.slot, self.next_group_epoch, self.next_loan_epoch);
+                PipeSlot::release(self.slot, self.next_group_epoch);
                 // Sound: `Pipeline::drop` verified zero outstanding worker work,
                 // returned local room credits, reserved `room_count` holds before
                 // stamping `ROOM_CLOSING_BIT`, and surrenders
@@ -2618,9 +2627,95 @@ impl<T, B, P> Drop for Pipeline<T, B, P> {
         // dropping the saved waker or one owner unwinds, every remaining owner
         // and batch still drops, `PipeSlot` returns to `FREE_PIPE_SLOTS`, and
         // `PipeStorage` is released cleanly.
-        let _release = ReleaseStorage { storage: storage_ptr, holds: release_holds, slot: pipe_slot, next_group_epoch, next_loan_epoch };
+        let _release = ReleaseStorage { storage: storage_ptr, holds: release_holds, slot: pipe_slot, next_group_epoch };
         let _drain = DrainPending(self);
         pipe_slot.waker.clear();
+    }
+}
+
+impl<T, B: AsRef<[u8]> + Send + 'static, P> ScopedPipeline<'_, '_, T, B, P> {
+    /// Forward to [`Pipeline::owned`].
+    #[inline(always)]
+    pub fn owned(&mut self, message: Message, owner: B) {
+        self.pipe.owned(message, owner);
+    }
+}
+
+impl<T, B, P: PipelineBatch> ScopedPipeline<'_, '_, T, B, P> {
+    /// Forward to [`Pipeline::batch`].
+    #[inline(always)]
+    pub fn batch(&mut self, message: Message, batch: P, digests: Box<[[u8; OUT_LEN]]>) {
+        self.pipe.batch(message, batch, digests);
+    }
+}
+
+impl<'scope, 'env, T, B, P> ScopedPipeline<'scope, 'env, T, B, P> {
+    /// Hash borrowed `bytes` in place with zero copies and zero `unsafe`.
+    ///
+    /// `bytes` must live for `'env` (outliving the enclosing [`Pipeline::scope`]);
+    /// `scope` drains all workers reading `bytes` before returning.
+    ///
+    /// # Panics
+    ///
+    /// If `message` is another Pipeline's, or has had a commit from a
+    /// [`Room`] already, even one of no bytes: a message's bytes come one way.
+    #[inline(always)]
+    pub fn lent(&mut self, message: Message, bytes: &'env [u8]) {
+        self.pipe.submit_lent(message, bytes, self.lent_active);
+    }
+
+    /// Open a nested scope for inner borrowed buffers.
+    #[inline]
+    pub fn scope<'inner, R>(&mut self, f: impl for<'s> FnOnce(&mut ScopedPipeline<'s, 'inner, T, B, P>) -> R) -> R {
+        self.pipe.scope(f)
+    }
+
+    /// Forward to [`Pipeline::message`].
+    #[inline(always)]
+    pub fn message(&mut self, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + '_ {
+        self.pipe.message(tag, length_hint)
+    }
+
+    /// Forward to [`Pipeline::message_with`].
+    #[inline(always)]
+    pub fn message_with<'p>(&'p mut self, mode: Mode<'_>, tag: T, length_hint: Option<u64>) -> impl Future<Output = Message> + use<'p, 'scope, 'env, T, B, P> {
+        self.pipe.message_with(mode, tag, length_hint)
+    }
+
+    /// Forward to [`Pipeline::room`].
+    #[inline(always)]
+    pub fn room(&mut self) -> impl Future<Output = Room> + '_ {
+        self.pipe.room()
+    }
+
+    /// Forward to [`Pipeline::commit`].
+    #[inline(always)]
+    pub fn commit(&mut self, message: &mut Message, room: &mut Room, written: usize) {
+        self.pipe.commit(message, room, written);
+    }
+
+    /// Forward to [`Pipeline::end`].
+    #[inline(always)]
+    pub fn end(&mut self, message: Message) {
+        self.pipe.end(message);
+    }
+
+    /// Forward to [`Pipeline::abort`].
+    #[inline(always)]
+    pub fn abort(&mut self, message: Message) {
+        self.pipe.abort(message);
+    }
+
+    /// Forward to [`Pipeline::next_event`].
+    #[inline(always)]
+    pub fn next_event(&mut self) -> Option<Event<T, B, P>> {
+        self.pipe.next_event()
+    }
+
+    /// Forward to [`Pipeline::ready`].
+    #[inline(always)]
+    pub fn ready(&mut self) -> impl Future<Output = ()> + '_ {
+        self.pipe.ready()
     }
 }
 
@@ -2919,43 +3014,56 @@ fn prepare_thread() {
 /// }
 /// ```
 ///
-/// A lent buffer cannot be freed while its [`Lent`] guard lives:
-/// ```compile_fail,E0505
-/// use blake3_servil_multithreaded::throughput::Pipeline;
-/// async fn bad(pipeline: &mut Pipeline<u64>) {
-///     let buffer = vec![0u8; 1024];
-///     let m = pipeline.message(1, None).await;
-///     let guard = unsafe { pipeline.lent(m, &buffer) };
-///     drop(buffer);
-///     pipeline.ready().await;
-///     drop(guard);
+/// A buffer created inside [`Pipeline::scope`] cannot be lent (it would drop
+/// before `scope`'s worker drain runs):
+/// ```compile_fail,E0597
+/// use blake3_servil_multithreaded::throughput::{Pipeline, block_on};
+/// fn bad(pipeline: &mut Pipeline<u64>) {
+///     pipeline.scope(|sp| {
+///         let buffer = vec![0u8; 1024];
+///         let m = block_on(sp.message(1, None));
+///         sp.lent(m, &buffer);
+///     });
 /// }
 /// ```
 ///
-/// nor mutated while its [`Lent`] guard lives:
+/// A lent buffer cannot be mutated inside its [`Pipeline::scope`]:
 /// ```compile_fail,E0502
-/// use blake3_servil_multithreaded::throughput::Pipeline;
-/// async fn bad(pipeline: &mut Pipeline<u64>) {
+/// use blake3_servil_multithreaded::throughput::{Pipeline, block_on};
+/// fn bad(pipeline: &mut Pipeline<u64>) {
 ///     let mut buffer = vec![0u8; 1024];
-///     let m = pipeline.message(1, None).await;
-///     let guard = unsafe { pipeline.lent(m, &buffer) };
-///     buffer[0] = 1;
-///     pipeline.ready().await;
-///     drop(guard);
+///     pipeline.scope(|sp| {
+///         let m = block_on(sp.message(1, None));
+///         sp.lent(m, &buffer);
+///         buffer[0] = 1;
+///     });
 /// }
 /// ```
 ///
-/// Held until the event exists, `lent` compiles and drops cleanly before the buffer:
+/// Two distinct [`ScopedPipeline`]s cannot be swapped (invariant `'scope`):
+/// ```compile_fail,E0521
+/// use blake3_servil_multithreaded::throughput::Pipeline;
+/// fn bad(p1: &mut Pipeline<u64>, p2: &mut Pipeline<u64>) {
+///     p1.scope(|sp1| {
+///         p2.scope(|sp2| {
+///             core::mem::swap(sp1, sp2);
+///         });
+///     });
+/// }
+/// ```
+///
+/// Borrowed from outside [`Pipeline::scope`], `lent` is 100% safe and `scope`
+/// drains all worker tasks before returning (preserving events for `next_event`):
 /// ```
 /// # blake3_servil_multithreaded::initialize_multithreaded(None);
 /// use blake3_servil_multithreaded::{Mode, convenience, throughput::{Event, Limits, Pipeline, block_on}};
 /// let mut pipeline: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
-/// block_on(async {
-///     let buffer = vec![9u8; 1 << 20];
-///     let m = pipeline.message(1u64, None).await;
-///     let _guard = unsafe { pipeline.lent(m, &buffer) };
-///     pipeline.ready().await;
+/// let buffer = vec![9u8; 1 << 20];
+/// pipeline.scope(|sp| {
+///     let m = block_on(sp.message(1u64, None));
+///     sp.lent(m, &buffer);
 /// });
+/// drop(buffer); // safe immediately: `scope` already drained every worker!
 /// match pipeline.next_event() {
 ///     Some(Event::Hashed { hash, .. }) => assert_eq!(hash, convenience::hash(&vec![9u8; 1 << 20])),
 ///     _ => panic!("expected Hashed"),

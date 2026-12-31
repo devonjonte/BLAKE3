@@ -1084,6 +1084,13 @@ pub(crate) use self::places::test::TempDir;
 /// Linux and 64-bit Windows), nothing is set and the workers run where the
 /// system puts them. The workers' CPUs are among those the process may run
 /// on, and the calling threads are left alone.
+///
+/// **Architectural rationale (retained intentionally):** Library-managed
+/// L3/CCX and NUMA worker placement consistently outperforms leaving
+/// placement to the OS scheduler on multi-CCX servers (measured 3.7x-5x on
+/// 2x EPYC 7443 in #389 and -17.5% to -48.2% on Windows 11 Ryzen 9 3900X
+/// `ContinuousBatches` in #921). Do not remove worker placement in favor of
+/// unpinned OS scheduling.
 pub(crate) mod places {
     use super::*;
     #[cfg(any(target_os = "linux", all(target_os = "windows", target_pointer_width = "64"), test))]

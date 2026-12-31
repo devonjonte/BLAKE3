@@ -31,7 +31,7 @@ release's measure of assurance.
 | Hazard | Protection | What the evidence does not establish |
 |---|---|---|
 | Wrong kernel output, out-of-bounds access, secret-dependent branch/address | proofs over assembled kernels under stated contracts; planted bad kernels rejected | correctness of all Rust callers, every toolchain's output, or the processor |
-| Worker reads state after its owner frees it | Worker-facing `PipeSlot` (`Source`, `WakerSlot`, and monotonic completion lines) lives for the process; per-Pipeline `PipeStorage` (`Rooms`, groups, pieces, slots) is freed after all dispatched work publishes completion, the Pipeline drops, and the last surviving `Room` drops (completed `Lent` guards observe the retained slot), with every `&PipeStorage` borrow ending before the worker's completion atomic | weak-memory execution and schedules outside Shuttle's SeqCst model |
+| Worker reads state after its owner frees it | Worker-facing `PipeSlot` (`Source`, `WakerSlot`, and monotonic group completion lines) lives for the process; per-Pipeline `PipeStorage` (`Rooms`, groups, pieces, slots) is freed after all dispatched work publishes completion, the Pipeline drops, and the last surviving `Room` drops (zero-copy borrowed slices go through safe `Pipeline::scope`, which drains workers before returning), with every `&PipeStorage` borrow ending before the worker's completion atomic | weak-memory execution and schedules outside Shuttle's SeqCst model |
 | A wait loses a wake or races on a waker | Shuttle checks the production finish/park/waker modules; `tools/check-waker-order.py` compiles Apple Arm64 wait-handshake probes (`WakerSlot`, `Park`, and `sme2_serve`'s announcement/fence paired with a synthetic Acquire load) and verifies their binary CFG fences against `RCpc` loads, rejecting unfenced controls | every possible schedule, or weak-memory paths outside those compiled probes (such as `sources::visible` inside `sme2_serve`) |
 | The Pipeline hands a result, a Room or a storage over too early, or loses a wake | Shuttle runs the whole of `pipeline.rs` against a stand-in pool; seventeen planted faults each make that model fail | schedules not tried, weak-memory execution, and the pool itself, which the model replaces |
 | An `unsafe` block rests on a reason no one wrote down | every `unsafe` block across all shipped crates (`version`, `core`, `threads`) and build scripts carries a `// Sound:` comment verified by `tools/unsafe_reasons.py` (0 undocumented blocks) | that each stated reason is true: they are read by people and by the audits, not proved |
@@ -779,11 +779,11 @@ each bug are in `git log`.
    owner could already have freed it. The worker-facing `PipeSlot`
    (action ring, waker slot, and monotonic completion lines) now lives
    for the process, while per-pipeline `PipeStorage` is freed once its
-   `Pipeline` and last surviving `Room` drop (`Lent` observes the
-   retained slot), with every `&PipeStorage` borrow ending before the
-   completion atomic and Shuttle checking atomic/`UnsafeCell`/`SlotRef`
-   wrapper entries against retired storage ranges. No release shipped
-   that Pipeline code.
+   `Pipeline` and last surviving `Room` drop (zero-copy borrowed slices
+   run inside safe `Pipeline::scope`), with every `&PipeStorage` borrow
+   ending before the completion atomic and Shuttle checking
+   atomic/`UnsafeCell`/`SlotRef` wrapper entries against retired storage
+   ranges. No release shipped that Pipeline code.
 10. **A final output error could exit successfully** (`b3sum`'s `main`).
     The buffered writer's final flush error was ignored; some check-output
     errors were ignored too. They are propagated now. `/dev/full` makes
@@ -910,23 +910,24 @@ python3 tools/pipeline_model_controls.py
 The Pipeline's model (`threads/tests/shuttle_pipeline.rs`) runs the
 whole of `pipeline.rs` with a stand-in for the pool: a queue of actions
 served by the model's worker threads. Its ten scenarios cover
-messages through Rooms, owned and lent messages (including a completed
-`Lent` dropped on another thread past its Pipeline's end), batches, an
-abort, one Pipeline after another reusing a `PipeSlot` while freeing its
-`PipeStorage`, a Room that outlives its Pipeline, a wait for a Room that
-another thread's drop ends, and a Pipeline with no place in the pool.
-Every digest is compared with the one-thread library's, a caller no one
-wakes is a deadlock, retired storages have their address ranges recorded
-and quarantined until run end so wrapper-mediated atomic, `UnsafeCell`,
-and `SlotRef` entries into a retired storage panic (targeted detection,
-not exhaustive raw-pointer checking), and each run ends with every
-registered `PipeStorage` retired and every `PipeSlot` back on its free
-list by identity. The second command plants seventeen faults in
-`pipeline.rs` one at a time (a result published before it is written, a
-wake left out, a Room given back while a worker reads it, a storage
-freed while held, a storage retirement omitted, a worker or `Room::drop`
-reading storage after its completion atomic, a reused `PipeSlot`
-dropping its saved group or loan epoch, and others) and requires the
+messages through Rooms, owned and scoped-lent messages (including
+`Pipeline::scope` flushing and draining un-polled lent slices before
+returning), batches, an abort, one Pipeline after another reusing a
+`PipeSlot` while freeing its `PipeStorage`, a Room that outlives its
+Pipeline, a wait for a Room that another thread's drop ends, and a
+Pipeline with no place in the pool. Every digest is compared with the
+one-thread library's, a caller no one wakes is a deadlock, retired
+storages have their address ranges recorded and quarantined until run
+end so wrapper-mediated atomic, `UnsafeCell`, and `SlotRef` entries into
+a retired storage panic (targeted detection, not exhaustive raw-pointer
+checking), and each run ends with every registered `PipeStorage` retired
+and every `PipeSlot` back on its free list by identity. The second
+command plants sixteen faults in `pipeline.rs` one at a time (a result
+published before it is written, a wake left out, a Room given back while
+a worker reads it, a storage freed while held, a storage retirement
+omitted, `Pipeline::scope` skipping its worker drain, a worker or
+`Room::drop` reading storage after its completion atomic, a reused
+`PipeSlot` dropping its saved group epoch, and others) and requires the
 model to fail for each. It plants them in a copy of the tree, in the
 build directory: the tree itself never holds a fault. What the model
 cannot see: Shuttle treats every atomic ordering as SeqCst; it tries

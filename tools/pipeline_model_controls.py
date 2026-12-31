@@ -147,15 +147,15 @@ FAULTS = [
         EXPECT_DEADLOCK,
     ),
     (
-        "a loan's event comes before the loan is marked complete",
-        "                    let (waker, done_ptr, loan_mark) = unsafe { &*st }.finish_multi_slot(slot, custom);\n                    if let Some((loan_completed, epoch)) = loan_mark {\n                        loan_completed.store(epoch, Ordering::Release);\n                    }\n                    finished(waker, || {\n                        // Sound: `done_ptr` points to `slot_done[slot]` inside `*st`,\n                        // live until this `SeqCst` swap completes.\n                        unsafe { (*done_ptr).swap(true, Ordering::SeqCst) };\n                    });",
-        "                    let (waker, done_ptr, loan_mark) = unsafe { &*st }.finish_multi_slot(slot, custom);\n                    finished(waker, || {\n                        unsafe { (*done_ptr).swap(true, Ordering::SeqCst) };\n                    });\n                    if let Some((loan_completed, epoch)) = loan_mark {\n                        loan_completed.store(epoch, Ordering::Release);\n                    }",
-        (Expect("stop", r"^fail-stop$"),),
+        "Pipeline::scope returns without draining in-flight lent work",
+        "        if lent_active.load(Ordering::Relaxed) {\n            self.drain_lent_work();\n            lent_active.store(false, Ordering::Relaxed);\n        }",
+        "        if lent_active.load(Ordering::Relaxed) {\n            lent_active.store(false, Ordering::Relaxed);\n        }",
+        (Expect("stop", r"^fail-stop$"), Expect("panic", r"message digest")),
     ),
     (
         "a batch's tasks are published done before the last has hashed",
         "                let tasks_left_ptr = unsafe { &*st }.run_multi_piece(slot, piece as usize, custom, use_sme2);",
-        "                let tasks_left_ptr = unsafe { &*st }.run_multi_piece(slot, piece as usize, custom, use_sme2);\n                let is_batch = matches!(unsafe { (*(&*st).multi[slot].get()).kind }, MultiKind::Batch { .. });\n                if is_batch && unsafe { (&*(&*st).multi[slot].get()).pieces } >= 2 {\n                    if unsafe { (*tasks_left_ptr).fetch_sub(1, Ordering::AcqRel) } == 2 {\n                        let (waker, done_ptr, _) = unsafe { &*st }.finish_multi_slot(slot, custom);\n                        finished(waker, || { unsafe { (*done_ptr).swap(true, Ordering::SeqCst) }; });\n                    }\n                    return;\n                }",
+        "                let tasks_left_ptr = unsafe { &*st }.run_multi_piece(slot, piece as usize, custom, use_sme2);\n                let is_batch = matches!(unsafe { (*(&*st).multi[slot].get()).kind }, MultiKind::Batch { .. });\n                if is_batch && unsafe { (&*(&*st).multi[slot].get()).pieces } >= 2 {\n                    if unsafe { (*tasks_left_ptr).fetch_sub(1, Ordering::AcqRel) } == 2 {\n                        let (waker, done_ptr) = unsafe { &*st }.finish_multi_slot(slot, custom);\n                        finished(waker, || { unsafe { (*done_ptr).swap(true, Ordering::SeqCst) }; });\n                    }\n                    return;\n                }",
         (Expect("panic", BATCH_DIGEST_MISMATCH_RE),),
     ),
     (
@@ -184,18 +184,9 @@ FAULTS = [
     ),
     (
         "a reused PipeSlot drops its saved group epoch",
-        "push(FreeSlot { slot, next_group_epoch,",
-        "push(FreeSlot { slot, next_group_epoch: 1,",
+        "push(FreeSlot { slot, next_group_epoch })",
+        "push(FreeSlot { slot, next_group_epoch: 1 })",
         (Expect("panic", r"^saved next_group_epoch must exceed completed group epoch$"),),
-    ),
-    (
-        "a reused PipeSlot drops its saved loan epoch",
-        "next_loan_epoch });",
-        "next_loan_epoch: 1 });",
-        (
-            Expect("panic", r"^reused PipeSlot must advance loan_completed epoch: prev=\d+ (?:next|got)=\d+$"),
-            Expect("panic", r"^saved next_loan_epoch must exceed completed loan epoch$"),
-        ),
     ),
     (
         "a non-last multi-piece worker reads storage after tasks_left decrement",

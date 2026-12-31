@@ -491,16 +491,21 @@ class ApiRunnerTests(unittest.TestCase):
     def test_update_reader_residual_binding_requires_an_unused_field(self):
         from stdio_check import bind_reader_residual
         op = "core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual"
-        start = "def wrappers.Hasher.update_reader\n"
+        start1 = "def wrappers.Hasher.update_reader\n"
+        start2 = "def wrappers.Hasher.update_reader_with_buf\n"
         call = (f"    let (r1, _) ←\n      {op}\n"
                 "        wrappers.Hasher (core.convert.FromSame core.io.error.Error) residual\n")
         before = f"def other := {op} Unit conv residual\n\n"
-        after = "    ok (r1, back)\n\n" + before
-        raw = before + start + call + after
-        self.assertEqual(bind_reader_residual(raw), before + start + call.replace(op, "fromResidualBorrow") + after)
-        for broken in (raw.replace("r1, _", "r1, used"), raw.replace("FromSame", "Other"),
-                       raw.replace(call, call * 2), raw + start, raw.replace(start, ""),
-                       raw.replace(call, "") + call, raw.replace(call, call + "    let _ := fromResidualBorrow\n")):
+        mid = "    ok (r1, back)\n\n"
+        after = "    ok (r1, back, buf1)\n\n" + before
+        raw = before + start1 + call + mid + start2 + call + after
+        want = (before + start1 + call.replace(op, "fromResidualBorrow") + mid
+                + start2 + call.replace(op, "fromResidualBorrow") + after)
+        self.assertEqual(bind_reader_residual(raw), want)
+        for broken in (raw.replace("r1, _", "r1, used", 1), raw.replace("FromSame", "Other", 1),
+                       raw.replace(call, call * 2, 1), raw + start1, raw.replace(start1, ""),
+                       raw.replace(start2, ""), raw.replace(call, "", 1) + call,
+                       raw.replace(call, call + "    let _ := fromResidualBorrow\n", 1)):
             with self.subTest(broken=broken), self.assertRaises(AssertionError):
                 bind_reader_residual(broken)
 
@@ -522,7 +527,7 @@ class ApiRunnerTests(unittest.TestCase):
 
     def test_stdio_profile_delta_catches_missing_checks_and_changed_operands(self):
         from stdio_check import check_profile_delta
-        common = 'massert a\nmassert b\n'
+        common = 'massert a\nmassert b\nmassert c\n'
         checked = common + ('i1 - filled\ni3 - filled\nfilled + n\nstart + filled\n'
                             'i3 * 4#usize\ni4 - 1#usize\ni8 + 1#usize\ni9 * 4096#usize\n'
                             'core.num.U64.MAX - i\ni1 + i2\n')

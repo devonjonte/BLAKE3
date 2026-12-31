@@ -44,13 +44,13 @@ and assumption ledger.
 | `hex` | `tools/verify/api/hex_check.py` | 12 | 14 | 16 |
 | `output` | `tools/verify/api/output_check.py` | 15 | 26 | 25 |
 | `core_complete` | `tools/verify/api/core_complete_check.py` | 31 | 70 | 37 |
-| `stdio` | `tools/verify/api/stdio_check.py` | 12 | 41 | 23 |
+| `stdio` | `tools/verify/api/stdio_check.py` | 13 | 44 | 23 |
 | `x86_scalar` | `tools/verify/api/x86_scalar_check.py` | 2 | 2 | 6 |
-| **Total (14 suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **472** | **285** |
+| **Total (14 suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **475** | **285** |
 
 ### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)
 
-Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **138/472** claims) under release machine-code checks (`--arm-chunk`, enabled in CI). The remaining **13** suites (**334/472** claims) carry suite-local `Runtime`/`Host` contracts not aggregated in `guarantee.FAMILY`:
+Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **138/475** claims) under release machine-code checks (`--arm-chunk`, enabled in CI). The remaining **13** suites (**337/475** claims) carry suite-local `Runtime`/`Host` contracts not aggregated in `guarantee.FAMILY`:
 
 | Classification | Count | Premises |
 | --- | ---: | --- |

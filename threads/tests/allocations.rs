@@ -682,14 +682,15 @@ fn pipeline_allocates_nothing_after_creation() {
                 }
             }
 
-            // 4. Lent short + multi-piece messages
-            for slice in [&lent_short[..], &lent_long[..]] {
-                let m = block_on(pipeline.message(400, None));
-                let guard = unsafe { pipeline.lent(m, slice) };
-                block_on(pipeline.ready());
-                drop(guard);
-                assert!(matches!(pipeline.next_event(), Some(Event::Hashed { .. })));
-            }
+            // 4. Lent short + multi-piece messages (via safe `Pipeline::scope`)
+            pipeline.scope(|sp| {
+                for slice in [&lent_short[..], &lent_long[..]] {
+                    let m = block_on(sp.message(400, None));
+                    sp.lent(m, slice);
+                    block_on(sp.ready());
+                    assert!(matches!(sp.next_event(), Some(Event::Hashed { .. })));
+                }
+            });
         }
     });
 
@@ -727,11 +728,11 @@ fn prepare_after_pooled_job_allocates_nothing() {
     assert_eq!(prep, Counts::default(), "already-sufficient pool scratch must not reallocate after pooled job: {prep:?}");
 }
 
-/// Dropping `Pipeline`s across varied `Limits.rooms`, with pending batches,
-/// surviving `Room`s, and surviving `Lent`s, must free every per-Pipeline
-/// `PipeStorage` allocation (including `Rooms`, `groups`, `pieces`, `slots`,
-/// and pending `Batch`/digest boxes) cleanly with zero leaked allocations
-/// beyond the reused `PipeSlot`.
+/// Dropping `Pipeline`s across varied `Limits.rooms`, with pending batches
+/// and surviving `Room`s, must free every per-Pipeline `PipeStorage`
+/// allocation (including `Rooms`, `groups`, `pieces`, `slots`, and pending
+/// `Batch`/digest boxes) cleanly with zero leaked allocations beyond the
+/// reused `PipeSlot`.
 #[test]
 fn dropping_pipeline_frees_storage_and_pending_batches_across_varied_limits() {
     use blake3_servil_multithreaded::throughput::{Limits, Pipeline, block_on};
@@ -756,10 +757,8 @@ fn dropping_pipeline_frees_storage_and_pending_batches_across_varied_limits() {
     assert_eq!(lifecycle.freed_bytes, lifecycle.bytes, "whole create->submit->drop window must free every allocated byte: {lifecycle:?}");
 
     // 2. Varying Limits.rooms (1..=40) reuses the single PipeSlot and frees every
-    //    PipeStorage / Rooms allocation immediately on drop (#465). Completed
-    //    `Lent` guards outliving their `Pipeline` pin zero `PipeStorage` bytes.
+    //    PipeStorage / Rooms allocation immediately on drop (#465).
     let loan_buf = [0x3Cu8; 64];
-    let mut surviving_lents = Vec::with_capacity(40);
     let varied = counts(|| {
         for rooms in 1..=40 {
             let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 2, rooms });
@@ -768,9 +767,10 @@ fn dropping_pipeline_frees_storage_and_pending_batches_across_varied_limits() {
             r.bytes_mut()[..64].fill(rooms as u8);
             p.commit(&mut m, &mut r, 64);
             p.end(m);
-            let m_lent = block_on(p.message(100 + rooms as u32, None));
-            // Sound: `loan_buf` outlives every guard in `surviving_lents`.
-            let guard = unsafe { p.lent(m_lent, &loan_buf) };
+            p.scope(|sp| {
+                let m_lent = block_on(sp.message(100 + rooms as u32, None));
+                sp.lent(m_lent, &loan_buf);
+            });
             let mut seen = 0;
             while seen < 2 {
                 match p.next_event() {
@@ -778,18 +778,15 @@ fn dropping_pipeline_frees_storage_and_pending_batches_across_varied_limits() {
                     None => block_on(p.ready()),
                 }
             }
-            // Let `r` and `guard` outlive `p`; dropping `r` frees `PipeStorage`
-            // immediately while `guard` remains alive.
+            // Let `r` outlive `p`; dropping `r` frees `PipeStorage` cleanly.
             drop(p);
             drop(r);
-            surviving_lents.push(guard);
         }
     });
-    drop(surviving_lents);
     assert!(varied.allocations > 0 && varied.bytes > 0, "expected PipeStorage allocations across varied limits");
     assert_eq!(varied.failed_allocations, 0, "varied Limits.rooms should see zero failed allocations: {varied:?}");
     assert_eq!(varied.deallocations, varied.allocations, "varied Limits.rooms must free every PipeStorage allocation cleanly: {varied:?}");
-    assert_eq!(varied.freed_bytes, varied.bytes, "varied Limits.rooms must free every PipeStorage byte while Lent guards survive: {varied:?}");
+    assert_eq!(varied.freed_bytes, varied.bytes, "varied Limits.rooms must free every PipeStorage byte: {varied:?}");
 }
 
 #[test]

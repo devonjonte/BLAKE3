@@ -45,17 +45,29 @@ use std::{
 
 // WALKED
 // Pipeline::new Pipeline::message Pipeline::message_with Pipeline::room Pipeline::commit Pipeline::end Pipeline::abort Pipeline::owned
-// Pipeline::lent Pipeline::batch Pipeline::next_event Pipeline::ready Pipeline::Drop Room::len Room::bytes_mut Room::as_mut_ptr Room::Drop Lent::Drop
-// Pipeline::Send Room::Send
+// Pipeline::scope Pipeline::batch Pipeline::next_event Pipeline::ready Pipeline::Drop Room::len Room::bytes_mut Room::as_mut_ptr Room::Drop
+// ScopedPipeline::lent Pipeline::Send Room::Send
 // NOT_WALKED
 // Room::Sync: A shared reference to a Room gives its length alone.
+// ScopedPipeline::scope: Thin forwarding wrapper to Pipeline::scope.
+// ScopedPipeline::message: Thin forwarding wrapper to Pipeline::message.
+// ScopedPipeline::message_with: Thin forwarding wrapper to Pipeline::message_with.
+// ScopedPipeline::room: Thin forwarding wrapper to Pipeline::room.
+// ScopedPipeline::commit: Thin forwarding wrapper to Pipeline::commit.
+// ScopedPipeline::end: Thin forwarding wrapper to Pipeline::end.
+// ScopedPipeline::abort: Thin forwarding wrapper to Pipeline::abort.
+// ScopedPipeline::owned: Thin forwarding wrapper to Pipeline::owned.
+// ScopedPipeline::batch: Thin forwarding wrapper to Pipeline::batch.
+// ScopedPipeline::next_event: Thin forwarding wrapper to Pipeline::next_event.
+// ScopedPipeline::ready: Thin forwarding wrapper to Pipeline::ready.
 // Message::Drop: Its panic has a unit test (contract_dropped_unfinished_message_panics, threads/src/pipeline.rs); legal steps drop no message.
 // END
 //
 // The drops walked here are the quiet ones: a Pipeline with nothing in
-// flight, a guard after its event. The stops (a Lent guard or a Pipeline
-// dropped while a worker reads) end the process, and have their test in
-// threads/src/pipeline.rs
+// flight, and scoped loans drained before `Pipeline::scope` returns. The
+// stops (a Pipeline dropped while a worker reads, or unwinding out of
+// `Pipeline::scope` after submitting a lent slice) end the process, and
+// have their test in threads/src/pipeline.rs
 // (active_loan_drop_and_active_pipeline_drop_abort_the_process), as each
 // refusal of a call has there (contract_*).
 
@@ -109,8 +121,8 @@ struct Open {
     bytes: Vec<u8>,
     sealed: bool,
 }
-enum Owed<'a> {
-    Hash(Vec<u8>, Option<Lent<'a>>, bool),
+enum Owed {
+    Hash(Vec<u8>, bool),
     Abort,
     Batch(usize),
 }
@@ -119,7 +131,7 @@ struct Walk<'a, 'g> {
     limits: Limits,
     open: Vec<Open>,
     rooms: Vec<(Room, usize)>,
-    owed: VecDeque<(usize, Owed<'a>)>,
+    owed: VecDeque<(usize, Owed)>,
     data: &'a [u8],
     next: usize,
     ready: bool,
@@ -165,15 +177,13 @@ impl<'a, 'g> Walk<'a, 'g> {
         self.ready = false;
         let (tag, owed) = self.owed.pop_front().expect("unexpected event");
         match (event, owed) {
-            (Event::Hashed { tag: t, hash, owner }, Owed::Hash(bytes, loan, owned)) => {
+            (Event::Hashed { tag: t, hash, owner }, Owed::Hash(bytes, owned)) => {
                 assert_eq!(t, tag);
                 self.g.add(hash.as_bytes());
                 assert_eq!(owner.as_deref(), owned.then_some(bytes.as_slice()));
-                drop(loan);
             }
-            (Event::Aborted { tag: t, owner }, Owed::Abort) => {
+            (Event::Aborted { tag: t }, Owed::Abort) => {
                 assert_eq!(t, tag);
-                assert!(owner.is_none());
             }
             (Event::Batch { tag: t, batch, digests }, Owed::Batch(expect_len)) => {
                 assert_eq!(t, tag);
@@ -234,7 +244,7 @@ impl<'a, 'g> Walk<'a, 'g> {
                 let owed = match s {
                     Step::End(_) => {
                         self.p.end(m);
-                        Owed::Hash(bytes, None, false)
+                        Owed::Hash(bytes, false)
                     }
                     Step::Abort(_) => {
                         self.p.abort(m);
@@ -242,12 +252,13 @@ impl<'a, 'g> Walk<'a, 'g> {
                     }
                     Step::Owned(_) => {
                         self.p.owned(m, data.to_vec());
-                        Owed::Hash(data.to_vec(), None, true)
+                        Owed::Hash(data.to_vec(), true)
                     }
                     Step::Loan(_) => {
-                        // Sound: data outlives the walk and the guard stays queued until its event.
-                        let guard = unsafe { self.p.lent(m, data) };
-                        Owed::Hash(data.to_vec(), Some(guard), false)
+                        self.p.scope(|sp| {
+                            sp.lent(m, data);
+                        });
+                        Owed::Hash(data.to_vec(), false)
                     }
                     Step::Batch(_) => {
                         let mut batch = OwnedBatch::new(73, 3);
@@ -279,13 +290,12 @@ impl<'a, 'g> Walk<'a, 'g> {
 /// and one through a Room where it has one.
 async fn without_owners(mode: Mode<'static>, limits: Limits, data: &[u8], g: &mut golden::Golden) {
     let mut p = Pipeline::<usize>::new(mode, limits);
-    let m = p.message(1, None).await;
-    // Sound: `data` outlives the Pipeline, and the guard is held until its event is taken.
-    let guard = unsafe { p.lent(m, &data[..1025]) };
-    p.ready().await;
+    p.scope(|sp| {
+        let m = block_on(sp.message(1, None));
+        sp.lent(m, &data[..1025]);
+    });
     let Some(Event::Hashed { tag: 1, hash, owner: None }) = p.next_event() else { panic!("the loan's event") };
     g.add(hash.as_bytes());
-    drop(guard);
     {
         let mut pb = Pipeline::<usize, (), blake3_servil_multithreaded::throughput::Packed<32>>::new(mode, Limits { messages: 1, rooms: 0 });
         let mb = pb.message(0, None).await;

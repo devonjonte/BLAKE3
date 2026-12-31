@@ -798,7 +798,7 @@ cached CPU-feature word) is still assumed. The batch kernels behind
 
 ## Owning batches, `std::io` adapters and streaming reads
 
-[stdio_check.py](stdio_check.py) checks **41 statements** and requires **36 definitions**
+[stdio_check.py](stdio_check.py) checks **44 statements** and requires **36 definitions**
 from the wrappers, model and C2SP. It extracts `threads/src/{block,io,wrappers}.rs`
 for `aarch64-apple-darwin` (1 MiB heap cap).
 
@@ -950,7 +950,7 @@ python3 -I -B tools/verify/api/output_controls.py "$HOME/tmp/controls-output"
 # Complete blake3-servil-core remaining public API (70 statements, 37 fault controls):
 python3 -I -B tools/verify/api/core_complete_check.py "$HOME/tmp/check-core-complete"
 python3 -I -B tools/verify/api/core_complete_controls.py "$HOME/tmp/controls-core-complete"
-# OwnedBatch, Packed<N>, std::io, streaming copy and seek (41 statements, 23 fault controls):
+# OwnedBatch, Packed<N>, std::io, streaming copy and seek (44 statements, 23 fault controls):
 python3 -I -B tools/verify/api/stdio_check.py "$HOME/tmp/check-stdio"
 python3 -I -B tools/verify/api/stdio_controls.py "$HOME/tmp/controls-stdio"
 ```

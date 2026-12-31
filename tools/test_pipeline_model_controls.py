@@ -114,8 +114,8 @@ def emit_expected_failure():
             "thread 'test' panicked at shuttle/src/runtime/execution.rs:1:1:\n"
             "deadlock! blocked tasks: [main-thread (task main-thread(0))]\n"
         ),
-        "a loan's event comes before the loan is marked complete": (
-            "shuttle_pipeline: a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly\n"
+        "Pipeline::scope returns without draining in-flight lent work": (
+            "shuttle_pipeline: lent_messages_are_complete_when_their_events_come\n"
             "blake3-servil: fail-stop\n"
         ),
         "a batch's tasks are published done before the last has hashed": (
@@ -147,11 +147,6 @@ def emit_expected_failure():
             "shuttle_pipeline: messages_through_rooms_complete_with_their_own_digests\n"
             "thread 'test' panicked at threads/tests/model/storages.rs:1:1:\n"
             "saved next_group_epoch must exceed completed group epoch\n"
-        ),
-        "a reused PipeSlot drops its saved loan epoch": (
-            "shuttle_pipeline: a_pipeline_after_another_reuses_its_slot_and_frees_storage_soundly\n"
-            "thread 'test' panicked at threads/src/pipeline.rs:3937:9:\n"
-            "reused PipeSlot must advance loan_completed epoch: prev=1 got=1\n"
         ),
         "a non-last multi-piece worker reads storage after tasks_left decrement": (
             "shuttle_pipeline: owned_messages_complete_and_wake_the_caller\n"

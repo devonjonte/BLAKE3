@@ -209,12 +209,13 @@
 //!
 //! - Two breaches, since worker threads may be reading memory that the
 //!   unwinding would free: a [`Pipeline`](throughput::Pipeline) dropped
-//!   while its messages are still being hashed, and a
-//!   [`Lent`](throughput::Lent) guard dropped while its message's hashing
-//!   has not finished. A server keeps both from happening when a client
-//!   goes away: see "Giving up a message" on the Pipeline. In a child
-//!   forked while such work was in flight, either drop ends the child
-//!   ([`initialize_multithreaded`]).
+//!   while its messages are still being hashed, and unwinding out of
+//!   [`Pipeline::scope`](throughput::Pipeline::scope) after submitting a
+//!   lent slice via [`ScopedPipeline::lent`](throughput::ScopedPipeline::lent).
+//!   A server keeps both from happening when a client goes away: see
+//!   "Giving up a message" on the Pipeline. In a child forked while such
+//!   work was in flight, dropping the Pipeline or unwinding out of `scope`
+//!   ends the child ([`initialize_multithreaded`]).
 //! - A worker thread that the system refuses to start, and a panic on a
 //!   worker thread, which speaks through the panic hook first
 //!   ([`initialize_multithreaded`] tells both).
@@ -466,9 +467,10 @@ pub(crate) fn ran(kind: Ran) {
 /// in the child: its calls panic the same way once one needs a worker, including
 /// while waiting for a free group or piece node when work was in flight at the
 /// fork. Nor is it to be dropped there with work in flight at the fork, which
-/// the child never sees finished: that drop, or the drop of a
-/// [`Lent`](throughput::Lent) guard for such work, stops the child (a child
-/// that leaves by `_exit` or `exec` drops neither).
+/// the child never sees finished: that drop, or unwinding out of
+/// [`Pipeline::scope`](throughput::Pipeline::scope) after submitting a
+/// lent slice, stops the child (a child that leaves by `_exit` or `exec`
+/// runs neither).
 ///
 /// Each thread that makes multithreaded calls keeps a little pool storage for
 /// them (its piece cut, its job record, and — for pooled tree calls — its
@@ -577,12 +579,44 @@ pub mod __private {
 /// The throughput API: the core's, the owning batch helpers, and the calls that use other cores.
 pub mod throughput {
     pub use crate::block::{Batch, Block, Blocks, OwnedBatch, Packed, PipelineBatch, Prepared};
-    pub use crate::pipeline::{Event, Lent, Limits, Message, Pipeline, ROOM_LEN, Room, block_on};
+    pub use crate::pipeline::{Event, Limits, Message, Pipeline, ROOM_LEN, Room, ScopedPipeline, block_on};
     pub use blake3_servil_core::throughput::{
         Compressor, Cv, LastCv, MerklePaths, TreeHasher, hash_blocks, hash_each, hash_many, hash_many_keyed_one, left_len, level_of,
     };
 
     use crate::{Hash, Hasher, Mode, OUT_LEN};
+
+    /// Hash a [`std::io::Read`] stream in `mode`, eligible to use the worker
+    /// pool when beneficial.
+    ///
+    /// When `length_hint` is `Some(n)` with `n >= 256 KiB` and worker threads
+    /// are available, streams `read(2)` directly through a right-sized
+    /// [`Pipeline`] (`4..=32` rooms) at `t = 0` so I/O overlaps with parallel
+    /// multi-core hashing. Smaller hinted streams (`< 256 KiB`) use the
+    /// single-threaded hinted reader path, while unhinted streams start on the
+    /// zero-alloc 8 KiB stack buffer and promote large inputs progressively via
+    /// [`update_multithreaded`]. `length_hint` is never trusted for correctness
+    /// (inaccurate hints still produce the exact BLAKE3 digest).
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`initialize_multithreaded`](crate::initialize_multithreaded)
+    /// has not been called or if the pool was invalidated by `fork()`. If
+    /// `reader.read` panics while pool workers are hashing an earlier buffer,
+    /// the process terminates immediately via crash-only `fail_stop` (never
+    /// leaving a worker reading freed storage).
+    ///
+    /// ```
+    /// # blake3_servil_multithreaded::initialize_multithreaded(None);
+    /// use blake3_servil_multithreaded::{Mode, convenience, throughput};
+    /// let data = vec![5u8; 512 * 1024];
+    /// let got = throughput::hash_reader_multithreaded(Mode::Plain, &data[..], Some(data.len() as u64)).unwrap();
+    /// assert_eq!(got, convenience::hash(&data));
+    /// ```
+    pub fn hash_reader_multithreaded(mode: Mode<'_>, reader: impl std::io::Read, length_hint: Option<u64>) -> std::io::Result<Hash> {
+        crate::lanes::require();
+        crate::io::hash_reader_mt(mode, reader, length_hint)
+    }
 
     /// Feed each piece to its [`Hasher`], hashing full staged groups together across hashers.
     #[inline]

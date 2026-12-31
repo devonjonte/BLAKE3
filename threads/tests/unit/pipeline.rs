@@ -59,14 +59,14 @@ fn aaa_unit_single_step_every_stage() {
     // Exact power-of-two boundary for actions_cap = m*64 + (rooms+m+1) + g_cap:
     // (248, 15) -> 15872 + 264 + 248 = 16384; (248, 16) -> 16385 -> 32768.
     // On a one-thread pool (e.g. `taskset -c 0`), ticket slots stay 0 while
-    // `loan_completed` sizes to `(messages * 64).next_power_of_two() / 64 = 256`.
+    // `cap / MAX_SLOT_PIECES` sizes to `(messages * 64).next_power_of_two() / 64 = 256`.
     let has_workers = crate::lanes::pool_has_workers();
     let p_cap_exact = Pipeline::<usize>::new(Mode::Plain, Limits { messages: 248, rooms: 15 });
     assert_eq!(p_cap_exact.storage().slot.get().source.actions_len(), if has_workers { 16384 } else { 0 });
-    assert_eq!(p_cap_exact.storage().slot.get().loan_completed.len(), 256);
+    assert_eq!(p_cap_exact.storage().slot.get().cap / MAX_SLOT_PIECES, 256);
     let p_cap_over = Pipeline::<usize>::new(Mode::Plain, Limits { messages: 248, rooms: 16 });
     assert_eq!(p_cap_over.storage().slot.get().source.actions_len(), if has_workers { 32768 } else { 0 });
-    assert_eq!(p_cap_over.storage().slot.get().loan_completed.len(), if has_workers { 512 } else { 256 });
+    assert_eq!(p_cap_over.storage().slot.get().cap / MAX_SLOT_PIECES, if has_workers { 512 } else { 256 });
     drop((p_cap_exact, p_cap_over));
 
     let mut p = Pipeline::<usize>::new(Mode::Plain, Limits { messages: 4, rooms: 2 });
@@ -286,10 +286,10 @@ fn rooms_owned_lent_and_modes_match_reference_across_boundaries() {
         let mut lent_pipe: Pipeline<_> = Pipeline::new(mode, Limits { messages: 2, rooms: 0 });
         for (idx, &len) in lens.iter().enumerate() {
             let slice = &input[..len];
-            let m = block_on(lent_pipe.message(idx, None));
-            let guard = unsafe { lent_pipe.lent(m, slice) };
-            block_on(lent_pipe.ready());
-            drop(guard);
+            lent_pipe.scope(|sp| {
+                let m = block_on(sp.message(idx, None));
+                sp.lent(m, slice);
+            });
             match lent_pipe.next_event() {
                 Some(Event::Hashed { tag, hash, owner: None }) => {
                     assert_eq!(tag, idx);
@@ -434,7 +434,7 @@ fn interleaved_messages_deliver_in_end_order_and_handle_aborts() {
         _ => panic!("expected B first"),
     }
     match &events[1] {
-        Event::Aborted { tag: "C", owner: None } => {}
+        Event::Aborted { tag: "C" } => {}
         _ => panic!("expected C aborted second"),
     }
     match &events[2] {
@@ -587,10 +587,10 @@ fn guard_pages_catch_any_underread_or_overread_on_owned_and_lent() {
             let gb = GuardedBytes::new(len, at_end);
             let want = convenience::hash(gb.as_ref());
 
-            let m = block_on(pipe.message(len, None));
-            let guard = unsafe { pipe.lent(m, gb.as_ref()) };
-            block_on(pipe.ready());
-            drop(guard);
+            pipe.scope(|sp| {
+                let m = block_on(sp.message(len, None));
+                sp.lent(m, gb.as_ref());
+            });
             match pipe.next_event() {
                 Some(Event::Hashed { hash, owner: None, .. }) => assert_eq!(hash, want, "lent len={len} at_end={at_end}"),
                 _ => panic!("expected Hashed"),
@@ -722,12 +722,12 @@ fn roomless_action_tier_boundary_64_vs_65() {
         crate::initialize_multithreaded(core::num::NonZeroUsize::new(2));
         let p64 = Pipeline::<usize>::new(Mode::Plain, Limits { messages: 64, rooms: 0 });
         assert_eq!(p64.storage().slot.get().source.actions_len(), 4096);
-        assert_eq!(p64.storage().slot.get().loan_completed.len(), 64);
+        assert_eq!(p64.storage().slot.get().cap / MAX_SLOT_PIECES, 64);
         assert!(p64.storage().pieces.is_empty());
         drop(p64);
         let p65 = Pipeline::<usize>::new(Mode::Plain, Limits { messages: 65, rooms: 0 });
         assert_eq!(p65.storage().slot.get().source.actions_len(), 8192);
-        assert_eq!(p65.storage().slot.get().loan_completed.len(), 128);
+        assert_eq!(p65.storage().slot.get().cap / MAX_SLOT_PIECES, 128);
         assert!(p65.storage().pieces.is_empty());
         return;
     }
@@ -823,9 +823,7 @@ fn a_room_held_through_its_last_credits_is_not_handed_out_again() {
 
 /// Multiple Rooms outliving their Pipeline hold `PipeStorage::holders`
 /// until the last surviving Room drops, then free `PipeStorage` cleanly
-/// while `PipeSlot` returns immediately on `Pipeline::drop`. Completed
-/// `Lent` guards read monotonic completion lines on `'static PipeSlot` and
-/// do not pin `PipeStorage` (#465, #494).
+/// while `PipeSlot` returns immediately on `Pipeline::drop` (#465, #494).
 #[test]
 fn surviving_rooms_and_lent_free_storage_after_pipeline_drop() {
     crate::initialize_multithreaded(None);
@@ -837,17 +835,17 @@ fn surviving_rooms_and_lent_free_storage_after_pipeline_drop() {
     let (r0, r1) = block_on(async { (pipe.room().await, pipe.room().await) });
     let (i0, i1) = (r0.index as usize, r1.index as usize);
     assert_eq!(r0.storage().holders.load(Ordering::SeqCst), 1, "live Rooms do not bump holders while Pipeline lives");
-    // Submit the long loan FIRST so it occupies slot 0 (`loan_completed[0]`),
-    // matching the slot used on reuse below.
-    let m_long = block_on(pipe.message(2, None));
-    let lent_long = unsafe { pipe.lent(m_long, &long) };
-    let m_short = block_on(pipe.message(1, None));
-    let lent_short = unsafe { pipe.lent(m_short, &short) };
-    assert_eq!(r0.storage().holders.load(Ordering::SeqCst), 1, "Lent guards do not bump PipeStorage::holders");
+    pipe.scope(|sp| {
+        let m_long = block_on(sp.message(2, None));
+        sp.lent(m_long, &long);
+        let m_short = block_on(sp.message(1, None));
+        sp.lent(m_short, &short);
+    });
+    assert_eq!(r0.storage().holders.load(Ordering::SeqCst), 1, "scoped loans do not bump PipeStorage::holders");
     let _ = drain_all(&mut pipe, 2);
     drop(pipe);
     // `PipeSlot` is already back in `FREE_PIPE_SLOTS` while `PipeStorage`
-    // stays alive for the two surviving `Room`s only (not `Lent` guards).
+    // stays alive for the two surviving `Room`s only.
     assert_eq!(LIVE_STORAGES.load(Ordering::Relaxed), live_before + 1);
     assert_eq!(r0.storage().holders.load(Ordering::SeqCst), 2, "only the two surviving Rooms hold PipeStorage");
     for i in 0..4 {
@@ -863,23 +861,16 @@ fn surviving_rooms_and_lent_free_storage_after_pipeline_drop() {
     for i in 0..4 {
         assert_eq!(next.storage().rooms.refs[i].load(Ordering::SeqCst), 0);
     }
-    // Reusing `PipeSlot` must advance multi-piece `loan_completed[0]`
-    // strictly beyond the prior Pipeline's nonzero completed loan epoch.
-    let prev_loan_done = next.pipe_slot.loan_completed[0].load(Ordering::Acquire);
-    assert_ne!(prev_loan_done, 0, "prior Pipeline must have completed a long loan on slot 0");
-    let m_next_long = block_on(next.message(3, None));
-    let lent_next_long = unsafe { next.lent(m_next_long, &long) };
+    next.scope(|sp| {
+        let m_next_long = block_on(sp.message(3, None));
+        sp.lent(m_next_long, &long);
+    });
     let _ = drain_all(&mut next, 1);
-    let next_loan_done = next.pipe_slot.loan_completed[0].load(Ordering::Acquire);
-    assert!(next_loan_done > prev_loan_done, "reused PipeSlot must advance loan_completed epoch: prev={prev_loan_done} next={next_loan_done}");
-    drop(lent_next_long);
     drop(next);
     drop(r0);
     assert_eq!(r1.storage().holders.load(Ordering::SeqCst), 1);
     drop(r1);
-    assert_eq!(LIVE_STORAGES.load(Ordering::Relaxed), live_before, "PipeStorage freed once last Room drops, even while Lent guards survive");
-    drop(lent_short);
-    drop(lent_long);
+    assert_eq!(LIVE_STORAGES.load(Ordering::Relaxed), live_before, "PipeStorage freed once last Room drops");
 }
 
 /// Creating and dropping Pipelines across 40 distinct `Limits.rooms` values
@@ -941,10 +932,6 @@ fn public_types_preserve_auto_traits() {
     fn assert_send<T: Send>() {}
     fn assert_sync<T: Sync>() {}
     fn assert_unpin<T: Unpin>() {}
-    fn assert_unwind<T: core::panic::UnwindSafe + core::panic::RefUnwindSafe>() {}
-    assert_send::<Lent<'_>>();
-    assert_sync::<Lent<'_>>();
-    assert_unwind::<Lent<'_>>();
     assert_send::<Room>();
     assert_sync::<Room>();
     assert_send::<Pipeline<u32>>();
@@ -953,8 +940,6 @@ fn public_types_preserve_auto_traits() {
     assert_send::<Message>();
     assert_sync::<Message>();
     assert_send::<Event<u32>>();
-    assert_eq!(core::mem::size_of::<Lent<'_>>(), 16);
-    assert_eq!(core::mem::size_of::<Option<Lent<'_>>>(), 16);
     assert_eq!(core::mem::size_of::<Room>(), 40);
     assert_eq!(core::mem::size_of::<Option<Room>>(), 40);
 }
@@ -1639,27 +1624,29 @@ fn active_loan_drop_and_active_pipeline_drop_abort_the_process() {
             assert_eq!(rc, 0, "prctl(PR_SET_DUMPABLE, 0) failed");
         }
         match which.as_str() {
-            "lent" => {
+            "scope_unwind_short" => {
                 let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                let m = block_on(p.message(1, None));
                 let data = [1u8; 8];
-                // Buffered locally in open_group (not dispatched); dropping
-                // Lent before hashing completes must abort the process.
-                let guard = unsafe { p.lent(m, &data) };
-                core::mem::forget(p);
-                drop(guard);
+                // Unwinding out of `Pipeline::scope` after submitting a lent slice
+                // must fail-stop immediately before unwinding past `data`.
+                let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                    p.scope(|sp| {
+                        let m = block_on(sp.message(1, None));
+                        sp.lent(m, &data);
+                        panic!("unwind after short lent");
+                    });
+                }));
             }
-            "lent_after_pipeline_drop" => {
+            "scope_unwind_multi" => {
                 let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-                let m = block_on(p.message(1, None));
-                let data = [1u8; 8];
-                // Buffered locally in open_group (not dispatched); even
-                // after Pipeline::drop frees PipeStorage, Lent still reads
-                // its completion line on the retained PipeSlot and aborts
-                // on drop because that epoch was never completed.
-                let guard = unsafe { p.lent(m, &data) };
-                drop(p);
-                drop(guard);
+                let data = vec![2u8; TASK_LEN * 2 + 13];
+                let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                    p.scope(|sp| {
+                        let m = block_on(sp.message(1, None));
+                        sp.lent(m, &data);
+                        panic!("unwind after multi lent");
+                    });
+                }));
             }
             "pipeline" => {
                 let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
@@ -1717,8 +1704,8 @@ fn active_loan_drop_and_active_pipeline_drop_abort_the_process() {
     }
 
     for (case, expected_stderr) in [
-        ("lent", Some("")),
-        ("lent_after_pipeline_drop", Some("")),
+        ("scope_unwind_short", Some("unwind after short lent")),
+        ("scope_unwind_multi", Some("unwind after multi lent")),
         ("waker_panics", Some("this waker panics")),
         ("pipeline", Some("")),
         ("pipeline_multi", Some("")),
@@ -1751,13 +1738,19 @@ fn active_loan_drop_and_active_pipeline_drop_abort_the_process() {
 fn active_loan_drop_aborts_on_windows() {
     const ENV: &str = "BLAKE3_PIPELINE_WIN_ABORT_CASE";
     if std::env::var_os(ENV).is_some() {
+        // Silence the test's own panic hook so stderr proves `fail_stop` itself
+        // writes zero bytes before terminating with `0xC000_0409`.
+        std::panic::set_hook(Box::new(|_| {}));
         crate::initialize_multithreaded(None);
         let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-        let m = block_on(p.message(1, None));
         let data = [1u8; 8];
-        let guard = unsafe { p.lent(m, &data) };
-        core::mem::forget(p);
-        drop(guard);
+        let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            p.scope(|sp| {
+                let m = block_on(sp.message(1, None));
+                sp.lent(m, &data);
+                panic!("unwind after lent on windows");
+            });
+        }));
         std::process::exit(0);
     }
     let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1834,7 +1827,7 @@ fn unit_internal_capacities_group_thresholds_aborts_and_drop_cleanup() {
     assert_eq!(slot_tier(16384), 4);
     assert_eq!(slot_tier(32768), 5);
     assert_eq!(p_small.storage().slot.get().source.actions_len(), if has_workers { 1024 } else { 0 });
-    assert_eq!(p_small.storage().slot.get().loan_completed.len(), 1024 / MAX_SLOT_PIECES);
+    assert_eq!(p_small.storage().slot.get().cap / MAX_SLOT_PIECES, 1024 / MAX_SLOT_PIECES);
     assert_eq!(p_small.storage().slot.get().group_completed.len(), 16);
     let slot_small = p_small.storage().slot.get() as *const PipeSlot as usize;
 
@@ -1846,11 +1839,11 @@ fn unit_internal_capacities_group_thresholds_aborts_and_drop_cleanup() {
     assert_eq!(p_mid.local_free_rooms.capacity(), 0, "roomless Pipeline allocates zero local_free_rooms");
     assert!(p_mid.storage().pieces.is_empty(), "roomless PipeStorage has zero PieceNodes");
     assert_eq!(p_mid.storage().slot.get().source.actions_len(), if has_workers { 2048 } else { 0 });
-    assert_eq!(p_mid.storage().slot.get().loan_completed.len(), 2048 / MAX_SLOT_PIECES);
+    assert_eq!(p_mid.storage().slot.get().cap / MAX_SLOT_PIECES, 2048 / MAX_SLOT_PIECES);
     let slot_mid = p_mid.storage().slot.get() as *const PipeSlot as usize;
     let p_big = Pipeline::<usize>::new(Mode::Plain, Limits { messages: 200, rooms: 1 });
     assert_eq!(p_big.storage().slot.get().source.actions_len(), if has_workers { 16384 } else { 0 });
-    assert_eq!(p_big.storage().slot.get().loan_completed.len(), 16384 / MAX_SLOT_PIECES);
+    assert_eq!(p_big.storage().slot.get().cap / MAX_SLOT_PIECES, 16384 / MAX_SLOT_PIECES);
     let slot_big = p_big.storage().slot.get() as *const PipeSlot as usize;
     assert_ne!(slot_big, slot_small);
     assert_ne!(slot_mid, slot_small);
@@ -1881,7 +1874,7 @@ fn unit_internal_capacities_group_thresholds_aborts_and_drop_cleanup() {
     let too_big_limits = if has_workers { Limits { messages: 248, rooms: 16 } } else { Limits { messages: 257, rooms: 0 } };
     let p_too_big = Pipeline::<usize>::new(Mode::Plain, too_big_limits);
     assert_eq!(p_too_big.storage().slot.get().source.actions_len(), if has_workers { 32768 } else { 0 });
-    assert_eq!(p_too_big.storage().slot.get().loan_completed.len(), 32768 / MAX_SLOT_PIECES);
+    assert_eq!(p_too_big.storage().slot.get().cap / MAX_SLOT_PIECES, 32768 / MAX_SLOT_PIECES);
     assert_ne!(p_too_big.storage().slot.get() as *const PipeSlot as usize, slot_big, "off-by-one larger request must not take 16384 slot");
     drop((p_too_big, p_best_fit));
     assert_eq!(LIVE_STORAGES.load(Ordering::Relaxed), live_before);
@@ -1933,7 +1926,7 @@ fn unit_internal_capacities_group_thresholds_aborts_and_drop_cleanup() {
     let mut p1: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
     let m_empty = block_on(p1.message(10usize, None));
     p1.abort(m_empty);
-    assert!(matches!(p1.next_event(), Some(Event::Aborted { tag: 10, owner: None })));
+    assert!(matches!(p1.next_event(), Some(Event::Aborted { tag: 10 })));
     let m_batch = block_on(p1.message(11usize, None));
     p1.batch(m_batch, OwnedBatch::new(64, 2), vec![[0u8; 32]; 2].into_boxed_slice());
     block_on(p1.ready());
@@ -1962,7 +1955,7 @@ fn unit_internal_capacities_group_thresholds_aborts_and_drop_cleanup() {
         Event::Hashed { tag: 1, hash, .. } => assert_eq!(*hash, convenience::hash(&[0xAA; CHUNK_LEN])),
         _ => panic!("expected ma Hashed"),
     }
-    assert!(matches!(fevs[1], Event::Aborted { tag: 2, owner: None }));
+    assert!(matches!(fevs[1], Event::Aborted { tag: 2 }));
 
     let mut p_thresh = Pipeline::<usize, Vec<u8>>::new(Mode::Plain, Limits { messages: 128, rooms: 0 });
     let m_sub = block_on(p_thresh.message(0, None));
@@ -2024,7 +2017,7 @@ fn unit_internal_capacities_group_thresholds_aborts_and_drop_cleanup() {
         p_ab.storage().pieces[pnode as usize].done.store(true, Ordering::SeqCst);
         assert!(p_ab.try_reap_one().is_none());
         p_ab.storage().slot.get().group_completed[0].store(pending_ep, Ordering::SeqCst);
-        assert!(matches!(p_ab.try_reap_one(), Some(Event::Aborted { tag: 77, owner: None })));
+        assert!(matches!(p_ab.try_reap_one(), Some(Event::Aborted { tag: 77 })));
     }
 }
 
@@ -2140,47 +2133,48 @@ fn per_message_modes_match_reference_across_all_paths() {
     let stream_long: Vec<u8> = (0..long_len).map(|j| ((j * 23 + 5) & 0xff) as u8).collect();
     let stream_short: Vec<u8> = (0..120).map(|j| ((j * 29 + 1) & 0xff) as u8).collect();
 
-    let m_owned = block_on(pipe.message_with(Mode::Keyed(&key_a), tag, Some(long_len as u64)));
-    expected.push((tag, ref_hash(Mode::Keyed(&key_a), &owned_long)));
-    pipe.owned(m_owned, owned_long);
-    tag += 1;
-
-    let m_lent = block_on(pipe.message_with(Mode::DeriveKey(&dk_b), tag, Some(long_len as u64)));
-    expected.push((tag, ref_hash(Mode::DeriveKey(&dk_b), &lent_long)));
-    let guard = unsafe { pipe.lent(m_lent, &lent_long) };
-    tag += 1;
-
-    let mut m_stream = block_on(pipe.message_with(Mode::DeriveKey(&dk_a), tag, Some(long_len as u64)));
-    expected.push((tag, ref_hash(Mode::DeriveKey(&dk_a), &stream_long)));
-    for chunk in stream_long.chunks(ROOM_LEN) {
-        let mut r = block_on(pipe.room());
-        r.bytes_mut()[..chunk.len()].copy_from_slice(chunk);
-        pipe.commit(&mut m_stream, &mut r, chunk.len());
-    }
-    pipe.end(m_stream);
-    tag += 1;
-
-    let mut m_short_room = block_on(pipe.message_with(Mode::Keyed(&key_b), tag, None));
-    expected.push((tag, ref_hash(Mode::Keyed(&key_b), &stream_short)));
-    {
-        let mut r = block_on(pipe.room());
-        r.bytes_mut()[..stream_short.len()].copy_from_slice(&stream_short);
-        pipe.commit(&mut m_short_room, &mut r, stream_short.len());
-    }
-    pipe.end(m_short_room);
-    tag += 1;
-
     let mut got = Vec::new();
-    while got.len() < expected.len() {
-        if let Some(ev) = pipe.next_event() {
-            if let Event::Hashed { tag: t, hash, .. } = ev {
-                got.push((t, *hash.as_bytes()));
-            }
-        } else {
-            block_on(pipe.ready());
+    pipe.scope(|sp| {
+        let m_owned = block_on(sp.message_with(Mode::Keyed(&key_a), tag, Some(long_len as u64)));
+        expected.push((tag, ref_hash(Mode::Keyed(&key_a), &owned_long)));
+        sp.owned(m_owned, owned_long);
+        tag += 1;
+
+        let m_lent = block_on(sp.message_with(Mode::DeriveKey(&dk_b), tag, Some(long_len as u64)));
+        expected.push((tag, ref_hash(Mode::DeriveKey(&dk_b), &lent_long)));
+        sp.lent(m_lent, &lent_long);
+        tag += 1;
+
+        let mut m_stream = block_on(sp.message_with(Mode::DeriveKey(&dk_a), tag, Some(long_len as u64)));
+        expected.push((tag, ref_hash(Mode::DeriveKey(&dk_a), &stream_long)));
+        for chunk in stream_long.chunks(ROOM_LEN) {
+            let mut r = block_on(sp.room());
+            r.bytes_mut()[..chunk.len()].copy_from_slice(chunk);
+            sp.commit(&mut m_stream, &mut r, chunk.len());
         }
-    }
-    drop(guard);
+        sp.end(m_stream);
+        tag += 1;
+
+        let mut m_short_room = block_on(sp.message_with(Mode::Keyed(&key_b), tag, None));
+        expected.push((tag, ref_hash(Mode::Keyed(&key_b), &stream_short)));
+        {
+            let mut r = block_on(sp.room());
+            r.bytes_mut()[..stream_short.len()].copy_from_slice(&stream_short);
+            sp.commit(&mut m_short_room, &mut r, stream_short.len());
+        }
+        sp.end(m_short_room);
+        tag += 1;
+
+        while got.len() < expected.len() {
+            if let Some(ev) = sp.next_event() {
+                if let Event::Hashed { tag: t, hash, .. } = ev {
+                    got.push((t, *hash.as_bytes()));
+                }
+            } else {
+                block_on(sp.ready());
+            }
+        }
+    });
     assert_eq!(got, expected);
 
     // 4. Short and multi-piece batches with per-message modes.
@@ -2355,7 +2349,7 @@ fn per_message_modes_match_reference_across_all_paths() {
     }
     assert_eq!(Arc::strong_count(&wake_arc), 1, "Dropping Pending MessageOpenFut must clear waker");
     p1.storage().slot.get().group_completed[0].store(pending_epoch, Ordering::SeqCst);
-    assert!(matches!(p1.try_reap_one(), Some(Event::Aborted { tag: 0, owner: None })));
+    assert!(matches!(p1.try_reap_one(), Some(Event::Aborted { tag: 0 })));
 }
 
 #[test]
@@ -2604,17 +2598,16 @@ fn one_thread_pool_pipeline_allocates_zero_worker_tickets() {
         let mut p = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 1024, rooms: 0 });
         assert!(p.source_slot.is_none(), "one-thread pool must not register a worker Source");
         assert_eq!(p.pipe_slot.source.actions_len(), 0, "one-thread pool must allocate zero ticket slots");
-        assert_eq!(p.pipe_slot.loan_completed.len(), 1024);
+        assert_eq!(p.pipe_slot.cap, 1024 * MAX_SLOT_PIECES);
         assert_eq!(p.pipe_slot.group_completed.len(), 256);
         let slot_ptr = p.pipe_slot as *const PipeSlot as usize;
         let made_after_p = PIPE_SLOTS_MADE.load(Ordering::Relaxed);
         // Prove the synchronous execution path hashes messages and recycles the slot.
         let msg = [0x5Au8; 64];
-        let m = block_on(p.message(7, None));
-        // Sound: `lent` is held across `ready()` and dropped only after completion.
-        let lent = unsafe { p.lent(m, &msg) };
-        block_on(p.ready());
-        drop(lent);
+        p.scope(|sp| {
+            let m = block_on(sp.message(7, None));
+            sp.lent(m, &msg);
+        });
         let mut g = crate::test::Golden::new("pipeline_one_thread_pool");
         match p.next_event() {
             Some(Event::Hashed { tag: 7, hash, .. }) => g.add(hash.as_bytes()),
@@ -2627,11 +2620,10 @@ fn one_thread_pool_pipeline_allocates_zero_worker_tickets() {
         assert_eq!(p2.pipe_slot.source.actions_len(), 0, "reused one-thread PipeSlot keeps zero ticket slots");
         // Exercise a multi-piece (> TASK_LEN) loan across the recycled slot.
         let big = vec![0xA5u8; 200_000];
-        let m2 = block_on(p2.message(9, None));
-        // Sound: `lent2` is held across `ready()` and dropped only after completion.
-        let lent2 = unsafe { p2.lent(m2, &big) };
-        block_on(p2.ready());
-        drop(lent2);
+        p2.scope(|sp| {
+            let m2 = block_on(sp.message(9, None));
+            sp.lent(m2, &big);
+        });
         match p2.next_event() {
             Some(Event::Hashed { tag: 9, hash, .. }) => g.add(hash.as_bytes()),
             _ => panic!("expected Hashed event for multi-piece loan"),
@@ -3510,7 +3502,7 @@ fn finish_multi_slot_dispatches_batch_and_slice_from_desc_kind() {
     crate::initialize_multithreaded(None);
     // Compile-time check that the redundant `is_batch` parameter is gone.
     let _: fn(&PipeStorage, usize, usize, bool, bool) -> *const AtomicUsize = PipeStorage::run_multi_piece;
-    let _: fn(&PipeStorage, usize, bool) -> (&'static WakerSlot, *const AtomicBool, Option<(&'static AtomicU64, u64)>) = PipeStorage::finish_multi_slot;
+    let _: fn(&PipeStorage, usize, bool) -> (&'static WakerSlot, *const AtomicBool) = PipeStorage::finish_multi_slot;
 
     let mut pipe = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 2, rooms: 0 });
     let slice_data: Vec<u8> = (0..512 * 1024).map(|i| (i * 31 + 7) as u8).collect();
@@ -3618,4 +3610,48 @@ fn prepared_is_queried_once_post_move_in_pipeline_batch() {
         _ => panic!("expected Event::Batch"),
     }
     assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn pipeline_scope_auto_drains_nested_and_unwinds_cleanly_before_lent() {
+    crate::initialize_multithreaded(None);
+    let mut pipe = Pipeline::<u32>::new(Mode::Plain, Limits { messages: 4, rooms: 0 });
+
+    // 1. Panic inside `scope` before calling `sp.lent` unwinds normally (does not fail-stop).
+    let unwound = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        pipe.scope(|_sp| panic!("safe unwind before lent"));
+    }));
+    assert!(unwound.is_err());
+
+    // 2. Un-polled short + multi-piece lent messages are flushed & drained before `scope`
+    //    returns, including nested inner scopes, while events remain queued for `next_event`.
+    let outer_short = vec![0x11u8; 73];
+    let outer_long = vec![0x22u8; TASK_LEN * 2 + 19];
+    let want_short = crate::convenience::hash(&outer_short);
+    let want_long = crate::convenience::hash(&outer_long);
+    let want_inner = pipe.scope(|sp| {
+        let m1 = block_on(sp.message(1, None));
+        sp.lent(m1, &outer_short);
+        let inner = vec![0x33u8; TASK_LEN + 55];
+        let wi = crate::convenience::hash(&inner);
+        sp.scope(|inner_sp| {
+            let m2 = block_on(inner_sp.message(2, None));
+            inner_sp.lent(m2, &inner);
+        });
+        drop(inner);
+        let m3 = block_on(sp.message(3, None));
+        sp.lent(m3, &outer_long);
+        wi
+    });
+    drop(outer_short);
+    drop(outer_long);
+    let evs = drain_all(&mut pipe, 3);
+    let got: Vec<(u32, Hash)> = evs
+        .into_iter()
+        .map(|ev| match ev {
+            Event::Hashed { tag, hash, owner: None } => (tag, hash),
+            _ => panic!("expected Event::Hashed"),
+        })
+        .collect();
+    assert_eq!(got, vec![(1, want_short), (2, want_inner), (3, want_long)]);
 }

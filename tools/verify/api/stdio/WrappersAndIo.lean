@@ -1024,4 +1024,180 @@ theorem hasher_update_reader_c2sp [rt : StdioRuntime] (hc : StdioContract rt)
     refine ⟨.Err e, fun _ => saved, out, ?_, rfl, rfl, hout, digest⟩
     rfl
 
+private theorem copy_with_buf_loop_done [StdioRuntime] {R : Type _} {inst : alloc.io.read.Read R}
+    {r : R} {h : wrappers.Hasher} {buf : Slice U8}
+    {out : core.result.Result Unit core.io.error.Error × wrappers.Hasher × Slice U8}
+    (hb : io.copy_with_buf_loop.body inst r h buf = ok (ControlFlow.done out)) :
+    io.copy_with_buf_loop inst r h buf = ok out := by
+  unfold io.copy_with_buf_loop; rw [loop.eq_1]; simp [hb]
+
+private theorem copy_with_buf_loop_cont [StdioRuntime] {R : Type _} {inst : alloc.io.read.Read R}
+    {r r' : R} {h h' : wrappers.Hasher} {buf buf' : Slice U8}
+    (hb : io.copy_with_buf_loop.body inst r h buf = ok (ControlFlow.cont (r', h', buf'))) :
+    io.copy_with_buf_loop inst r h buf = io.copy_with_buf_loop inst r' h' buf' := by
+  unfold io.copy_with_buf_loop; rw [loop.eq_1]; simp [hb]
+
+/-- **Theorem (`StdioVerify.io_copy_with_buf_empty_refuses`):** Passing an empty
+    scratch buffer to `io::copy_with_buf` panics immediately with `.assertionFailure`. -/
+theorem io_copy_with_buf_empty_refuses [StdioRuntime] {R : Type _} (inst : alloc.io.read.Read R)
+    (r : R) (h : wrappers.Hasher) (buf : Slice U8) (he : buf.val.length = 0) :
+    io.copy_with_buf inst r h buf = fail .assertionFailure := by
+  unfold io.copy_with_buf
+  simp [core.slice.Slice.is_empty, he, massert]
+
+private theorem copy_with_buf_loop_spec [rt : StdioRuntime] (hc : StdioContract rt)
+    {R : Type _} (inst : alloc.io.read.Read R) :
+    ∀ (fuel : Nat) (steps : List ReadStep), stepsMeasure steps = fuel →
+    ∀ (r : R) (h : wrappers.Hasher) (buf : Slice U8),
+      ReadModel inst r steps →
+      0 < buf.val.length →
+      h.poisoned = false →
+      (h.absorbed ++ streamBytes steps).length < 2 ^ 64 →
+      ∃ buf' : Slice U8,
+        io.copy_with_buf_loop inst r h buf =
+          ok (streamOutcome steps, { h with absorbed := h.absorbed ++ streamBytes steps }, buf') ∧
+        buf'.val.length = buf.val.length := by
+  intro fuel
+  induction fuel using Nat.strong_induction_on with
+  | ind fuel ih =>
+    intro steps hfuel r h buf hrm hpos hp hroom
+    obtain ⟨n, res, r', buf1, rest, hfill, hnb, hbl, _, hsb, hrm', _, hout⟩ :=
+      io_fill_exact inst r buf steps hrm
+    have hupd : ∃ h1,
+        (if n > 0#usize then
+          do
+            let s ← core.slice.index.Slice.index
+              (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) buf1 { «end» := n }
+            let (hu, ub) ← wrappers.Hasher.update h s
+            ok (ub hu)
+        else ok h) = ok h1 ∧
+        h1 = { h with absorbed := h.absorbed ++ buf1.val.take n.val } := by
+      by_cases hgt : 0 < n.val
+      · have hgt_u : n > 0#usize := (UScalar.lt_equiv ..).mpr hgt
+        obtain ⟨s, hs, hsv, _⟩ := Checked.succeeds
+          (core.slice.index.SliceIndexRangeToUsizeSlice.index.step_spec { «end» := n } buf1
+            (by change n.val ≤ buf1.val.length; omega))
+        have hs_val : s.val = buf1.val.take n.val := by
+          rw [hsv, list_slice_zero_eq_take]
+        have hroom1 : (h.absorbed ++ s.val).length < 2 ^ 64 := by
+          rw [hs_val, List.length_append]
+          rw [← hsb, List.length_append, List.length_append] at hroom
+          omega
+        obtain ⟨hu, ub, hup, hub⟩ := hc.hasher_update_ok h s hp hroom1
+        refine ⟨ub hu, ?_, ?_⟩
+        · simp [hgt_u, Slice.index_SliceIndexRangeToUsizeSliceInst, hs,
+                wrappers.Hasher.update, blake3_servil_core.incremental.Hasher.update, hup]
+        · rw [hub, hs_val]
+      · have hn0 : n = 0#usize := UScalar.eq_of_val_eq (by change n.val = 0; omega)
+        have hnot : ¬ (n > 0#usize) := by subst hn0; decide
+        refine ⟨h, by simp [hnot], ?_⟩
+        simp [hn0]
+    obtain ⟨h1, hupd_eq, hh1_eq⟩ := hupd
+    rcases hout with ⟨rfl, heq, ho, hdec⟩ | ⟨rfl, hlt, rfl, ho⟩ | ⟨e, rfl, rfl, ho⟩
+    · have hnot_lt : ¬ (n < Slice.len buf1) := by
+        intro hlt'
+        have := (UScalar.lt_equiv ..).mp hlt'
+        rw [Slice.len_val, Slice.length, hbl] at this; omega
+      have hb : io.copy_with_buf_loop.body inst r h buf = ok (.cont (r', h1, buf1)) := by
+        unfold io.copy_with_buf_loop.body
+        simp only [hfill, bind_ok, uncurry_apply_pair]
+        rw [hupd_eq, bind_ok]
+        simp [core.result.Result.Insts.CoreOpsTry.branch, hnot_lt]
+      have hlt_fuel : stepsMeasure rest < fuel := by rw [← hfuel]; exact hdec hpos
+      have hroom' : (h1.absorbed ++ streamBytes rest).length < 2 ^ 64 := by
+        rw [hh1_eq]; dsimp only
+        rw [List.append_assoc, hsb]; exact hroom
+      obtain ⟨buf2, hrec, hbl2⟩ := ih (stepsMeasure rest) hlt_fuel rest rfl r' h1 buf1
+        (hrm' rfl) (by omega) (by rw [hh1_eq]; exact hp) hroom'
+      refine ⟨buf2, ?_, by omega⟩
+      rw [copy_with_buf_loop_cont hb, hrec, hh1_eq]
+      simp [List.append_assoc, hsb, ho]
+    · have hlt_u : n < Slice.len buf1 :=
+        (UScalar.lt_equiv ..).mpr (by rw [Slice.len_val, Slice.length, hbl]; omega)
+      have hb : io.copy_with_buf_loop.body inst r h buf = ok (.done (.Ok (), h1, buf1)) := by
+        unfold io.copy_with_buf_loop.body
+        simp only [hfill, bind_ok, uncurry_apply_pair]
+        rw [hupd_eq, bind_ok]
+        simp [core.result.Result.Insts.CoreOpsTry.branch, hlt_u]
+      refine ⟨buf1, ?_, hbl⟩
+      rw [copy_with_buf_loop_done hb, hh1_eq, ho]
+      have hsb' : buf1.val.take n.val = streamBytes steps := by simpa [streamBytes] using hsb
+      rw [hsb']
+    · have hfr : core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame core.io.error.Error) (.Err e) = ok (.Err e) := by
+        simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+      have hb : io.copy_with_buf_loop.body inst r h buf = ok (.done (.Err e, h1, buf1)) := by
+        unfold io.copy_with_buf_loop.body
+        simp only [hfill, bind_ok, uncurry_apply_pair]
+        rw [hupd_eq, bind_ok]
+        simp [core.result.Result.Insts.CoreOpsTry.branch, hfr]
+      refine ⟨buf1, ?_, hbl⟩
+      rw [copy_with_buf_loop_done hb, hh1_eq, ho]
+      have hsb' : buf1.val.take n.val = streamBytes steps := by simpa [streamBytes] using hsb
+      rw [hsb']
+
+/-- **Theorem (`StdioVerify.io_copy_with_buf_exact`):** For any non-empty caller
+    buffer `buf`, `io::copy_with_buf` feeds every byte of `streamBytes steps`
+    in order before propagating `streamOutcome steps`, preserving `buf.len`. -/
+theorem io_copy_with_buf_exact [rt : StdioRuntime] (hc : StdioContract rt)
+    {R : Type _} (inst : alloc.io.read.Read R) (r : R) (h : wrappers.Hasher)
+    (buf : Slice U8) (steps : List ReadStep) (hrm : ReadModel inst r steps)
+    (hpos : 0 < buf.val.length) (hp : h.poisoned = false)
+    (hroom : (h.absorbed ++ streamBytes steps).length < 2 ^ 64) :
+    ∃ buf' : Slice U8,
+      io.copy_with_buf inst r h buf =
+        ok (streamOutcome steps, { h with absorbed := h.absorbed ++ streamBytes steps }, buf') ∧
+      buf'.val.length = buf.val.length := by
+  have hne : buf.val.length ≠ 0 := by omega
+  obtain ⟨buf', hloop, hbl⟩ := copy_with_buf_loop_spec hc inst (stepsMeasure steps) steps
+    rfl r h buf hrm hpos hp hroom
+  refine ⟨buf', ?_, hbl⟩
+  unfold io.copy_with_buf
+  simp [core.slice.Slice.is_empty, hne, massert, hloop]
+
+/-- **Theorem (`StdioVerify.hasher_update_reader_with_buf_c2sp`):** End-to-end
+    `Hasher::update_reader_with_buf` on a non-empty caller buffer absorbs the
+    exact delivered bytes (including bytes preceding a terminal I/O error) and
+    finalizes to the C2SP `Blake3.blake3` digest over `h.absorbed ++ streamBytes steps`. -/
+theorem hasher_update_reader_with_buf_c2sp [rt : StdioRuntime] (hc : StdioContract rt)
+    {R : Type _} (inst : alloc.io.read.Read R) (h : wrappers.Hasher) (r : R)
+    (buf : Slice U8) (steps : List ReadStep) (hrm : ReadModel inst r steps)
+    (hpos : 0 < buf.val.length) (hp : h.poisoned = false)
+    (hroom : (h.absorbed ++ streamBytes steps).length < 2 ^ 64) :
+    let saved := { h with absorbed := h.absorbed ++ streamBytes steps }
+    ∃ (res : core.result.Result wrappers.Hasher core.io.error.Error)
+      (back : core.result.Result wrappers.Hasher core.io.error.Error → wrappers.Hasher)
+      (buf' : Slice U8) (out : blake3_servil_core.Hash),
+      wrappers.Hasher.update_reader_with_buf inst h r buf = ok (res, back, buf') ∧
+      buf'.val.length = buf.val.length ∧
+      (match streamOutcome steps with
+       | .Ok _ => res = .Ok saved ∧ ∀ changed, back (.Ok changed) = changed
+       | .Err e => res = .Err e) ∧
+      back res = saved ∧ wrappers.Hasher.finalize (back res) = ok out ∧
+      bytes out.val = Blake3.blake3 (cvWords h.key) (u8ToWord h.flags)
+        (bytes (h.absorbed ++ streamBytes steps)) 32 := by
+  intro saved
+  let empty := Std.Array.to_slice (Std.Array.empty U8)
+  have he : empty.val = [] := rfl
+  obtain ⟨h0, back, initial, same⟩ := hc.hasher_update_ok h empty hp (by
+    rw [he, List.append_nil]; rw [List.length_append] at hroom; omega)
+  dsimp only [empty] at initial
+  rw [he, List.append_nil] at same
+  have unchanged : back h0 = h := same
+  obtain ⟨buf', run, hbl⟩ := io_copy_with_buf_exact hc inst r h buf steps hrm hpos hp hroom
+  obtain ⟨out, hout, digest⟩ := hc.hasher_finalize_exact saved hp
+  simp only [wrappers.Hasher.update_reader_with_buf, blake3_servil_core.incremental.Hasher.update,
+    Std.lift, bind_ok, initial, uncurry_apply_pair, unchanged, run]
+  cases streamOutcome steps with
+  | Ok _ =>
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
+    refine ⟨.Ok saved, (fun x => match x with | .Ok h' => h' | _ => saved),
+      buf', out, rfl, hbl, ⟨rfl, fun _ => rfl⟩, rfl, hout, digest⟩
+  | Err e =>
+    have residual : fromResidualBorrow wrappers.Hasher (core.convert.FromSame core.io.error.Error)
+        (.Err e) = ok (.Err e, ()) := by
+      simp [fromResidualBorrow, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, residual, bind_ok, uncurry_apply_pair]
+    refine ⟨.Err e, fun _ => saved, buf', out, rfl, hbl, rfl, rfl, hout, digest⟩
+
 end StdioVerify

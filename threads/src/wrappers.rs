@@ -239,10 +239,31 @@ impl Hasher {
     /// starts on an 8 KiB stack buffer and promotes progressively (`64 KiB`,
     /// up to `1 MiB` on AArch64). Every byte read is hashed before returning
     /// an error.
+    ///
+    /// For hashing many streams in a loop with zero per-stream allocation, use
+    /// [`Hasher::update_reader_with_buf`]. For single large streams (`>= 256 KiB`),
+    /// [`throughput::hash_reader_multithreaded`](crate::throughput::hash_reader_multithreaded)
+    /// overlaps `read(2)` with multi-core hashing.
     pub fn update_reader(&mut self, reader: impl std::io::Read, length_hint: Option<u64>) -> std::io::Result<&mut Self> {
         // Trigger core entry precondition checks before touching the reader, matching `update`.
         self.0.update(&[]);
         crate::io::copy_wide(reader, self, length_hint)?;
+        Ok(self)
+    }
+
+    /// As [`Hasher::update_reader`], reading through a caller-owned `buf` with
+    /// zero heap allocation.
+    ///
+    /// Ideal for hashing many streams or files in a loop: reuse one buffer
+    /// (e.g. `64 KiB`–`256 KiB` on x86-64, or `1 MiB` on AArch64 SME2) across
+    /// calls. Every byte read is hashed before returning an error.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `buf` is empty, or if [`crate::initialize`] has not been called.
+    pub fn update_reader_with_buf(&mut self, reader: impl std::io::Read, buf: &mut [u8]) -> std::io::Result<&mut Self> {
+        self.0.update(&[]);
+        crate::io::copy_with_buf(reader, self, buf)?;
         Ok(self)
     }
 
