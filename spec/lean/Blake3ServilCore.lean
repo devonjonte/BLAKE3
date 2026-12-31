@@ -289,10 +289,17 @@ def Mode.valid : Mode → Prop
   | .deriveKey _ => True
   | .deriveKeyWith ck => ck.size = KEY_LEN
 
+/-- Fixed input widths accepted by `Compressor::compress_many_at<N, OUT>`
+    in Rust (matching `tools/verify/api/Tweak.lean`: `16`, `32`, or `64` bytes). -/
+def TweakWidth (n : Nat) : Prop :=
+  n = 16 ∨ n = 32 ∨ n = 64
+
 /-- Soundness contract tying any `CoreApiImpl` to the normative C2SP BLAKE3
     specification in `Blake3ServilCore` across Rust's exact input domain:
-    - `m.valid`: `k.size = 32` for `Mode.keyed` / `Mode.deriveKeyWith`,
+    - `m.valid`: `k.size = 32` for `Mode.keyed` / `Mode.deriveKeyWith` (and
+      UTF-8 bytes for `Mode.deriveKey` in Rust's `&str` type),
     - `inp.size ≤ 64` for `Compressor` single-block operations,
+    - uniform `TweakWidth n` (`16`, `32`, or `64` bytes) for `compress_many_at`,
     - `steps < 2^32` (`u32`) and non-wrapping `u64` counters for iterated chains
       and Merkle paths (`auth.length ≤ 32`),
     - uniform message lengths `≤ MAX_MESSAGE_LEN` for `TreeHasher::hash_many`,
@@ -303,10 +310,10 @@ structure CoreApiContract (impl : CoreApiImpl) : Prop where
   compressAtTrunc16_spec : ∀ m own inp ctr, m.valid → inp.size ≤ BLOCK_LEN →
     impl.compressAtTrunc16 m own inp ctr = (Compressor.new m).compressAtTrunc16 inp ctr
   compressManyAt_spec : ∀ m own inps ctrs, m.valid →
-    inps.length = ctrs.length → (∀ x ∈ inps, x.size ≤ BLOCK_LEN) →
+    inps.length = ctrs.length → (∃ n, TweakWidth n ∧ ∀ x ∈ inps, x.size = n) →
     impl.compressManyAt m own inps ctrs = (Compressor.new m).compressManyAt inps ctrs
   compressManyAtTrunc16_spec : ∀ m own inps ctrs, m.valid →
-    inps.length = ctrs.length → (∀ x ∈ inps, x.size ≤ BLOCK_LEN) →
+    inps.length = ctrs.length → (∃ n, TweakWidth n ∧ ∀ x ∈ inps, x.size = n) →
     impl.compressManyAtTrunc16 m own inps ctrs = (Compressor.new m).compressManyAtTrunc16 inps ctrs
   compressChains16Trunc16_spec : ∀ m own init ctrs steps, m.valid →
     init.length = ctrs.length → (∀ x ∈ init, x.size = 16) →

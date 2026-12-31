@@ -224,13 +224,21 @@ def half_b(obj, gen_a, s1_a, groups=1):
             pbl.compare(e, [e.v[i][l] for i in range(8)], comp(h[l], lanes[l], 64 * K, counter + l, f_lane), f"lane {l} after pass K")
         c = comp(comp(hi, lanes[17], 128 * (K - 8), counter + 17, flags), lanes[17], 128 * (K - 8) + 64, counter + 17, flags | end if last else flags)
         pbl.compare(e, integer_state(e), c, "chunk 17 after pass K (its blocks 2K - 16 and 2K - 15)")
-        if not last and len(e.regions["out"].bytes) != len(mk.regions["out"].bytes):
-            raise Unproved("a pass of half B before pass 15 writes the output")
+        from z3 import eq as z3_eq
+        prev_out = mk.regions["out"].bytes
+        cur_out = e.regions["out"].bytes
+        if not last:
+            if cur_out.keys() != prev_out.keys() or any(not z3_eq(cur_out[o], v) for o, v in prev_out.items()):
+                raise Unproved("a pass of half B before pass 15 writes the output")
         if last:
             if not aarch64.holds(e, e.x[9] == 64):
                 raise Unproved("pass 15 did not clamp x9 to 64")
-            if len(e.regions["out"].bytes) != 32 + len(mk.regions["out"].bytes):
-                raise Unproved("pass 15 writes the output beyond chunk 17's chaining value")
+            if (
+                len(cur_out) != 32 + len(prev_out)
+                or not (prev_out.keys() <= cur_out.keys())
+                or any(not z3_eq(cur_out[o], v) for o, v in prev_out.items())
+            ):
+                raise Unproved("pass 15 writes the output beyond chunk 17's chaining value or overwrites chunk 16")
             got = stored(e, 32 * 17)
             if got is None:
                 raise Unproved("pass 15 leaves chunk 17's chaining value unstored")
@@ -302,14 +310,13 @@ def summary(gen_a, gen_b, entry, chains, chain16, chain17, lanes, key, group=lam
                 seen.add((w[0].decl().name(), j))
         if len(seen) != 256:
             raise Unproved("ZA tile 0 holds other than every SME2 chunk's block 0 entering the loop")
-        # Chunk 17's pointer and counter as pass 8 sets them (table entry
-        # 17, the counter saved at sp + 0xa8, plus 17), the pointer two
-        # blocks a pass on to pass 15's blocks 14 and 15.
+        # Post-loop summary state at EXIT: havoc all loop-modified general
+        # registers (explicitly including x7, x9, x27, x28, and INT), set v0..v7
+        # to the 16 SME2 chunk chaining values, and store chunk 16 and chunk 17
+        # chaining values at out + 32*16 and out + 32*17.
         out = m.load(sp + 0xb8, 8)
-        for r in xs:
+        for r in sorted(set(xs) | {7, 9, 27, 28} | set(INT)):
             m.x[r] = unknown(64)
-        m.x[7] = unknown(64)
-        m.x[9] = unknown(64)
         for r in range(32):
             m.v[r] = [chains(l, base)[r] for l in range(16)] if r < 8 else [unknown(32) for _ in range(16)]
         for row in range(len(m.za[0])):

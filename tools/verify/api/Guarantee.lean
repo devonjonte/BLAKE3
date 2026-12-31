@@ -9,22 +9,24 @@ import Short
 import Started
 
 /-! Lean-kernel-checked end-to-end public-API contract and explicit assumption ledger
-    for `blake3-servil-core` (AArch64 entry suite).
+    for `blake3-servil-core`'s AArch64 entry suite (`tools/verify/api/check.py`,
+    141 claims). The other 13 API proof suites carry suite-local `Runtime`/`Host`
+    contracts checked independently under `tools/verify/api/run.py --suite all`.
 
-    Every assumption required across all public-API proofs lives explicitly in one of
-    the four typed `Prop` structures below, checked directly by Lean's kernel
-    (`leanchecker` + `leanchecker-paranoid`, axioms restricted to
-    `[propext, Classical.choice, Quot.sound]`):
+    Every assumption required by the top-level theorems in this file lives
+    explicitly in one of the four typed `Prop` structures below, checked
+    directly by Lean's kernel (`leanchecker` + `leanchecker-paranoid`, axioms
+    restricted to `[propext, Classical.choice, Quot.sound]`):
 
     1. `CallerObligation` — the crate's stated caller contract (`initialize()` ran).
-    2. `StdAxioms`        — standard-library `AtomicBool` load/store reply axioms.
+    2. `StdAxioms`        — standard-library `AtomicBool` load/store reply hypotheses.
     3. `MachineChecked`   — the 5 kernel/shim premises mechanically checked against
                             compiled release machine code under `run.py --arm-chunk`.
     4. `OpenAssumptions`  — the remaining open kernel/dispatch premises not yet
                             mechanically discharged from compiled release machine code.
 
-    Any new assumption introduced anywhere in the sub-theorems fails to typecheck
-    here unless explicitly declared in one of these four structures.
+    Any new assumption introduced anywhere in the sub-theorems invoked here
+    fails to typecheck unless explicitly declared in one of these four structures.
 -/
 open Aeneas Aeneas.Std Result actual_api actual_api.throughput OneBlock Walk Checked
 open tree.PlatformKernels.Insts

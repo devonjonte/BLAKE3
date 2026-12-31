@@ -792,19 +792,31 @@ def render_markdown(data: dict) -> str:
             f'| `{row["suite"]}` | `{row["driver"]}` | {row["roots"]} | {row["claims"]} | {row["controls"]} |'
         )
     fams_lbl = ', '.join(f'`{f}`' for f in l2['active_guarantee_families'])
+    family_claims = sum(
+        row['claims'] for row in l2['suites']
+        if any(row['driver'].endswith('/' + f.split(' ')[0]) for f in l2['active_guarantee_families'])
+    )
+    other_suites = l2['total_suites'] - len(l2['active_guarantee_families'])
+    other_claims = l2['total_claims'] - family_claims
     lines.extend([
-        f'| **Total ({l2["total_suites"]} suites)** | `tools/verify/api/run.py --suite all` | — | **{l2["total_claims"]}** | **{l2["total_controls"]}** |',
+        f'| **Total ({l2["total_suites"]} suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **{l2["total_claims"]}** | **{l2["total_controls"]}** |',
         '',
         '### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)',
         '',
-        f'Expanded from active `guarantee.FAMILY` drivers ({fams_lbl}) under release machine-code checks supported by `run.py`:',
+        (
+            f'Expanded from active `guarantee.FAMILY` drivers ({fams_lbl}, '
+            f'**{family_claims}/{l2["total_claims"]}** claims) under release machine-code checks '
+            f'(`--arm-chunk`, enabled in CI). The remaining **{other_suites}** suites '
+            f'(**{other_claims}/{l2["total_claims"]}** claims) carry suite-local `Runtime`/`Host` '
+            'contracts not aggregated in `guarantee.FAMILY`:'
+        ),
         '',
         '| Classification | Count | Premises |',
         '| --- | ---: | --- |',
-        f'| Checked against release machine code | **{len(prem.get("checked", []))}** | {", ".join(f"`{p}`" for p in prem.get("checked", [])) or "—"} |',
+        f'| Checkable against release machine code (`--arm-chunk`, CI) | **{len(prem.get("checked", []))}** | {", ".join(f"`{p}`" for p in prem.get("checked", [])) or "—"} |',
         f'| Open assumptions (`assumed`) | **{len(prem.get("assumed", []))}** | {", ".join(f"`{p}`" for p in prem.get("assumed", [])) or "—"} |',
         f'| Caller obligations (`caller`) | **{len(prem.get("caller", []))}** | {", ".join(f"`{p}`" for p in prem.get("caller", [])) or "—"} |',
-        f'| Standard-library axioms (`std`) | **{len(prem.get("std", []))}** | {", ".join(f"`{p}`" for p in prem.get("std", [])) or "—"} |',
+        f'| Standard-library hypotheses (`std`) | **{len(prem.get("std", []))}** | {", ".join(f"`{p}`" for p in prem.get("std", [])) or "—"} |',
         '',
         '## Layer 3 — Z3 Assembly & Machine-Code Kernel Proofs',
         '',

@@ -3,7 +3,8 @@
 compression cores (#616) for Armv8-M Mainline and Armv8.1-M (Cortex-M33, M52,
 M55, M85; soft-float and hard-float ABIs).
 
-Three straight-line Thumb-2 functions (zero branches, strictly 4-byte aligned
+Three Thumb-2 functions (straight-line rounds; `compress16a` has two
+public-selector branches on `out == NULL`; strictly 4-byte aligned
 word loads except `unpack16` which uses byte-only `ldrb.w` — 100% safe under
 CCR.UNALIGN_TRP = 1):
 

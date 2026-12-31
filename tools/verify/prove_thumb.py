@@ -165,7 +165,6 @@ def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16
         return out_bytes
 
     cv4_init_bytes = pack_transposed([[cv_lanes[l][w] for l in range(4)] for w in range(8)])
-    cv4_bytes = cv4_init_bytes + [BitVecVal(0, 8)] * (16 * (out_words - 8))
     msg4_bytes = pack_transposed([[msg_lanes[l][w] for l in range(4)] for w in range(active_words)])
     meta4_bytes = pack_transposed([
         [Extract(31, 0, counters[l]) for l in range(4)],
@@ -175,12 +174,16 @@ def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16
     ])
 
     regions = {
-        "cv4": Region("cv4", 16 * out_words, True, lambda o: cv4_bytes[o] if o < len(cv4_init_bytes) else None, align=4),
+        "cv4": Region("cv4", 128, True, lambda o: cv4_init_bytes[o], align=4),
         "msg4": Region("msg4", 16 * active_words, False, lambda o: msg4_bytes[o], align=4),
         "meta4": Region("meta4", 64, False, lambda o: meta4_bytes[o], align=4),
         "stack": Region("stack", STACK, True, None, align=8),
         "return": Region("return", 0, False, None, align=4),
     }
+    if active_words == 16 and out_words == 16:
+        # Allocate a disjoint 128-byte `hi_out` region for `r3` so the proof
+        # verifies the general 4-argument ABI rather than aliasing `r3 == r0 + 128`.
+        regions["hi_out"] = Region("hi_out", 128, True, None, align=4)
     m = Machine(code, regions)
     sp0, saved_r = _seed_abi(m, tag)
     m.r["r3"] = BitVec(f"{tag}_r3_in", 32)
@@ -196,7 +199,7 @@ def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16
     m.r["r1"] = Ptr("msg4", 0)
     m.r["r2"] = Ptr("meta4", 0)
     if active_words == 16:
-        m.r["r3"] = Ptr("cv4", 128) if out_words == 16 else BitVecVal(0, 32)
+        m.r["r3"] = Ptr("hi_out", 0) if out_words == 16 else BitVecVal(0, 32)
 
     thumb.run(m, entry)
 
@@ -216,8 +219,13 @@ def prove_compress4_mve(obj, name="blake3_servil_compress4_mve", active_words=16
             ZeroExt(24, flags_list[l]),
         )[:out_words]
         for w in range(out_words):
-            off = 16 * w + 4 * l
-            got_w = Concat(*reversed([regions["cv4"].read_byte(off + b) for b in range(4)]))
+            if w < 8:
+                reg = regions["cv4"]
+                off = 16 * w + 4 * l
+            else:
+                reg = regions["hi_out"]
+                off = 16 * (w - 8) + 4 * l
+            got_w = Concat(*reversed([reg.read_byte(off + b) for b in range(4)]))
             if not same(got_w, want[w]):
                 raise Unproved(f"{tag} lane {l} output word {w} differs from BLAKE3 Lean specification")
     return len(code)

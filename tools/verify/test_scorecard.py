@@ -308,6 +308,24 @@ class ScorecardTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'no active guarantee.FAMILY'):
                     scorecard.collect_scorecard()
 
+    def test_rendered_scorecard_separates_guarantee_family_from_standalone_suites(self) -> None:
+        data = scorecard.collect_scorecard()
+        md = scorecard.render_markdown(data)
+        l2 = data['layer2']
+        family_claims = sum(
+            row['claims']
+            for row in l2['suites']
+            if any(row['driver'].endswith('/' + f.split(' ')[0]) for f in l2['active_guarantee_families'])
+        )
+        other_suites = l2['total_suites'] - len(l2['active_guarantee_families'])
+        other_claims = l2['total_claims'] - family_claims
+        self.assertGreater(family_claims, 0)
+        self.assertGreater(other_claims, 0)
+        self.assertIn(f'**{family_claims}/{l2["total_claims"]}** claims', md)
+        self.assertIn(f'remaining **{other_suites}** suites (**{other_claims}/{l2["total_claims"]}** claims)', md)
+        self.assertIn('`tools/verify/api/run.py --suite all --arm-chunk`', md)
+        self.assertIn('Standard-library hypotheses (`std`)', md)
+
 
 if __name__ == '__main__':
     unittest.main()

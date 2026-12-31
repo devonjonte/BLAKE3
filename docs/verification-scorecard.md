@@ -46,18 +46,18 @@ and assumption ledger.
 | `core_complete` | `tools/verify/api/core_complete_check.py` | 32 | 72 | 39 |
 | `stdio` | `tools/verify/api/stdio_check.py` | 12 | 41 | 23 |
 | `x86_scalar` | `tools/verify/api/x86_scalar_check.py` | 2 | 2 | 6 |
-| **Total (14 suites)** | `tools/verify/api/run.py --suite all` | — | **480** | **291** |
+| **Total (14 suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **480** | **291** |
 
 ### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)
 
-Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`) under release machine-code checks supported by `run.py`:
+Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **141/480** claims) under release machine-code checks (`--arm-chunk`, enabled in CI). The remaining **13** suites (**339/480** claims) carry suite-local `Runtime`/`Host` contracts not aggregated in `guarantee.FAMILY`:
 
 | Classification | Count | Premises |
 | --- | ---: | --- |
-| Checked against release machine code | **5** | `C1`, `C1u`, `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `OneBlock.Short` |
+| Checkable against release machine code (`--arm-chunk`, CI) | **5** | `C1`, `C1u`, `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `OneBlock.Short` |
 | Open assumptions (`assumed`) | **7** | `Dispatch.Laws`, `HashAll.Pairs`, `Serial.Prefetch`, `Tweak.Groups`, `Walk.Batches`, `Walk.Laws`, `pair result` |
 | Caller obligations (`caller`) | **1** | `Ready` |
-| Standard-library axioms (`std`) | **1** | `HashAll.Flag` |
+| Standard-library hypotheses (`std`) | **1** | `HashAll.Flag` |
 
 ## Layer 3 — Z3 Assembly & Machine-Code Kernel Proofs
 
