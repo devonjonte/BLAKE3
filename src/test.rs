@@ -1658,6 +1658,18 @@ fn test_hash_comparisons_and_formats() {
     assert!(a == *a.as_bytes() && a != *b.as_bytes());
     assert!(a == a.as_bytes()[..] && a != b.as_bytes()[..] && a != a.as_bytes()[..31]);
     assert_eq!(std::format!("{a:?}"), "Hash(\"17762fddd969a453925d65717ac3eea21320b66b54342fde15128d6caf21215f\")");
+    // Branchless Debug formatting must match exact lowercase hex across all 256 byte values.
+    for group in 0u8..8 {
+        let bytes: [u8; 32] = core::array::from_fn(|i| group * 32 + i as u8);
+        let h = crate::Hash::from_bytes(bytes);
+        let mut expected = std::string::String::from("Hash(\"");
+        for b in bytes {
+            use core::fmt::Write as _;
+            let _ = write!(&mut expected, "{b:02x}");
+        }
+        expected.push_str("\")");
+        assert_eq!(std::format!("{h:?}"), expected);
+    }
 }
 
 /// Every byte of a Hash counts in each of its comparisons: two that differ

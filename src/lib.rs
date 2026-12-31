@@ -510,10 +510,19 @@ impl PartialEq<[u8]> for Hash {
 
 impl fmt::Debug for Hash {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("Hash(\"")?;
-        for &b in &self.0 {
-            write!(f, "{b:02x}")?;
+        // Branchless constant-time nibble encoding into a stack buffer (no table
+        // lookup, no byte-dependent branches — a `Hash` may be a keyed tag or
+        // derived key).
+        let mut hex = [0u8; 2 * OUT_LEN];
+        for (i, &b) in self.0.iter().enumerate() {
+            let hi = b >> 4;
+            let lo = b & 0x0f;
+            hex[2 * i] = b'0' + hi + ((hi + 6) >> 4) * 39;
+            hex[2 * i + 1] = b'0' + lo + ((lo + 6) >> 4) * 39;
         }
+        let s = core::str::from_utf8(&hex).expect("branchless hex is valid UTF-8");
+        f.write_str("Hash(\"")?;
+        f.write_str(s)?;
         f.write_str("\")")
     }
 }

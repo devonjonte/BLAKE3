@@ -111,9 +111,11 @@ blake3-servil-core = { git = "https://github.com/servil-software-factory/BLAKE3"
 In a clone with the [release](https://github.com/servil-software-factory/BLAKE3/releases)
 tag, replace `TAG` with its full name. Use `git rev-parse 'TAG^{commit}'`
 for `rev` and the package version in `git show TAG:Cargo.toml`
-for `version`. The 40 hex digits after `+` in the crate
-version identify its parent, the code before the version stamp. The release
-tag uses a different hash: see [Checking what you downloaded](SECURITY.md#checking-what-you-downloaded).
+for `version` (note: Cargo ignores build metadata after `+` when matching
+version requirements, so `rev` pins the exact commit). The `+b3-` suffix
+in the crate version carries the 52-character base32 `git-bolt` BLAKE3
+digest of its parent commit; the release tag carries the digest of the
+tagged commit itself: see [Checking what you downloaded](SECURITY.md#checking-what-you-downloaded).
 
 `blake3_servil_core::BUILD_VERSION` (also re-exported as `blake3_servil_multithreaded::BUILD_VERSION`) reports the full version. Development builds
 include the commit, and builds with local changes also include the Git tree

@@ -90,13 +90,15 @@ pub fn hash_blocks(mode: Mode, input: Blocks<'_>) -> Hash {
 /// A borrowed `&[[u8; N]]` slice of 16-, 32-, or 64-byte messages is a batch
 /// too, hashed directly from contiguous caller memory on full SIMD groups with
 /// no copy into [`Block`]s (and `blake3-servil-multithreaded` provides heap-allocated
-/// 128-byte-aligned `Packed<N>` storage):
+/// 128-byte-aligned `Packed<N>` storage).
 ///
 /// On Apple M4/M6 or AArch64 SME2 hosts, this free function uses the shared
 /// SME2 unit when a batch reaches SME2 threshold (`>= 16` lanes). Latency-sensitive
 /// callers interleaving small (`16..=32`-lane) batches with scalar work should
 /// prefer [`TreeHasher::new(mode).on_this_core().hash_many(...)`](TreeHasher::on_this_core)
 /// to avoid SME2 mode-switch overhead.
+///
+/// Example using contiguous `&[[u8; 32]]` messages:
 ///
 /// ```
 /// # blake3_servil_core::initialize();
@@ -285,7 +287,10 @@ const fn last_max(first_chunk: u64) -> u64 {
 ///
 /// Equality compares the place and, in constant time, the bytes. `Debug`
 /// shows the place alone, so that a refusal's message carries no chaining
-/// value of a keyed tree.
+/// value of a keyed tree. Because `Cv` stores its encoded place in a
+/// non-zero integer, all-zero bytes are not a valid `Cv` representation
+/// (use `MaybeUninit<Cv>` for uninitialized storage, or `Option<Cv>`
+/// initialized to `None` for optional slots).
 ///
 /// # Trait implementations
 ///

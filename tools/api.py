@@ -328,11 +328,14 @@ def check_page(page_path, page, listed):
     and exact parity with rustdoc's generated listing."""
     import difflib
 
-    matches = list(re.finditer(r"(?m)^## Crate root\n\n", page))
-    if len(matches) != 1:
-        raise ValueError(f'{page_path}: expected one "## Crate root" heading, found {len(matches)}')
-    preamble = page[: matches[0].start()]
-    shown = page[matches[0].end() :]
+    headings = list(re.finditer(r"(?m)^## Crate root[ \t]*$", page))
+    if len(headings) != 1:
+        raise ValueError(f'{page_path}: expected one "## Crate root" heading, found {len(headings)}')
+    heading = headings[0]
+    if not page[heading.end() :].startswith("\n\n"):
+        raise ValueError(f'{page_path}: expected a blank line after "## Crate root"')
+    preamble = page[: heading.start()]
+    shown = page[heading.end() + 2 :]
     if re.search(r"(?m)^(### |```rust$)", preamble):
         raise ValueError(
             f'{page_path}: found generated API heading or rust code block before "## Crate root" '

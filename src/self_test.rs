@@ -304,10 +304,12 @@ fn compiled_features_present() {
     crate::platform::compiled_features_present();
 }
 
-/// Uncatchable crash-only termination: performs no diagnostic I/O, starts no
-/// threads, installs no signal handlers, and arms or disarms no timers.
+/// Crash-only termination (uncatchable by Rust unwinding): performs no
+/// diagnostic I/O, starts no threads, installs no signal handlers, and arms
+/// or disarms no timers.
 ///
-/// - Unix: calls `abort()` (`SIGABRT`).
+/// - Unix: calls `abort()` (`SIGABRT`; a host `SIGABRT` handler that does not
+///   return can still intercept it).
 /// - Windows: calls `TerminateProcess(GetCurrentProcess(), 0xC000_0409)`
 ///   (`STATUS_STACK_BUFFER_OVERRUN`, uncatchable by unwind/SEH), falling back
 ///   to a looping architectural trap.
@@ -421,7 +423,8 @@ impl Drop for Failed {
 /// concurrent `initialize()` call while another thread is still running the
 /// startup self-test violates the single-threaded startup-coordination contract
 /// and immediately `fail_stop()`s (`ConcurrentInit`), eliminating OS wait
-/// primitives and fork-mid-init state from `blake3-servil-core`.
+/// primitives and PID-tracked locks from `blake3-servil-core` (forking
+/// mid-initialization is likewise unsupported under the startup contract).
 #[cold]
 #[inline(never)]
 fn ensure_slow() {
@@ -586,7 +589,7 @@ mod test {
                 .args(["--exact", "self_test::test::test_detected_init_publication_and_concurrent_init_aborts_fail_stop", "--nocapture", "--test-threads", "1"])
                 .env(CHILD, mode)
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
                 .spawn()
                 .expect("spawn child");
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(if under_emulator!() { 30 } else { 10 });
@@ -614,7 +617,6 @@ mod test {
         assert_eq!(race_status.code(), Some(0xC000_0409u32 as i32), "concurrent uninitialized initialize() must fail-fast: {race_status:?}");
     }
 
-    /// `outputs` as `chain` takes it: the bytes written into its buffer.
     /// On an SME2 host, if the SME2 kernel declines during startup (e.g., due
     /// to an unexpected SVL or TPIDR2 state), public `initialize()`
     /// must downgrade the verified platform to `Platform::NEON` and keep it

@@ -1512,30 +1512,6 @@ fn a_wait_polled_once_by_a_block_on_inside_a_sleeping_one_keeps_its_waker() {
     drop(room);
 }
 
-/// An owner whose `as_ref` panics is dropped and its slot aborted, keeping
-/// the Pipeline usable.
-#[test]
-fn an_owner_whose_as_ref_panics_is_dropped() {
-    crate::initialize_multithreaded(None);
-    struct Owner {
-        _held: Arc<()>,
-    }
-    impl AsRef<[u8]> for Owner {
-        fn as_ref(&self) -> &[u8] {
-            panic!("an owner that cannot give its bytes")
-        }
-    }
-    let held = Arc::new(());
-    let mut p = Pipeline::<u32, Owner>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-    let message = block_on(p.message(7, None));
-    let owner = Owner { _held: Arc::clone(&held) };
-    let refused = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| p.owned(message, owner)));
-    assert!(refused.is_err());
-    assert_eq!(Arc::strong_count(&held), 1, "the owner was not dropped");
-    drop(p);
-    assert_eq!(Arc::strong_count(&held), 1);
-}
-
 #[test]
 fn a_block_on_that_took_no_wake_leaves_the_outer_one_none() {
     // The outer block_on's poll runs one that is ready at once: it
@@ -2548,151 +2524,73 @@ fn packed_batches_in_pipeline_match_reference() {
     assert_eq!(batch.len(), 600);
 }
 
-/// Panicking inside an owner's `AsRef::as_ref` drops the owner in place,
-/// aborts the slot cleanly, keeps `open_messages` exact, and lets the
-/// single-slot Pipeline keep serving subsequent messages (#465).
+/// Under the crate's crash-only contract, any post-write panic inside
+/// `Pipeline::owned` (`AsRef::as_ref`) or `Pipeline::batch` (`Prepared::as_part`
+/// or `assert_slots`) immediately terminates the process via `fail_stop()` even
+/// when wrapped in `catch_unwind`.
+#[cfg(any(unix, target_os = "windows"))]
 #[test]
-fn panicking_as_ref_aborts_slot_and_keeps_pipeline_usable() {
-    crate::initialize_multithreaded(None);
-    struct MaybePanicOwner {
-        bytes: [u8; 16],
-        drops: Arc<AtomicUsize>,
-        panic: bool,
-    }
-    impl AsRef<[u8]> for MaybePanicOwner {
-        fn as_ref(&self) -> &[u8] {
-            if self.panic {
-                panic!("deliberate as_ref panic");
+fn post_write_panics_in_owned_and_batch_abort_fail_stop() {
+    const ENV: &str = "BLAKE3_PIPELINE_POST_WRITE_ABORT_CASE";
+    if let Ok(case) = std::env::var(ENV) {
+        crate::initialize_multithreaded(None);
+        match case.as_str() {
+            "owned_as_ref" => {
+                struct PanicOwner;
+                impl AsRef<[u8]> for PanicOwner {
+                    fn as_ref(&self) -> &[u8] {
+                        panic!("deliberate as_ref panic")
+                    }
+                }
+                let mut p = Pipeline::<u32, PanicOwner>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
+                let m = block_on(p.message(1, None));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.owned(m, PanicOwner)));
             }
-            &self.bytes
+            "batch_as_part" => {
+                struct PanicBatch;
+                impl crate::throughput::Prepared for PanicBatch {
+                    fn as_part(&self) -> crate::throughput::Part<'_> {
+                        panic!("deliberate as_part panic")
+                    }
+                }
+                // Sound: test-only ZST that never yields a Part (always panics).
+                unsafe impl crate::block::sealed::PipelineBatch for PanicBatch {}
+                impl crate::block::PipelineBatch for PanicBatch {}
+                let mut p = Pipeline::<u32, Vec<u8>, PanicBatch>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
+                let m = block_on(p.message(1, None));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    p.batch(m, PanicBatch, std::vec![[0u8; 32]; 1].into_boxed_slice());
+                }));
+            }
+            "batch_assert_slots" => {
+                let mut p = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
+                let m = block_on(p.message(1, None));
+                let bad_batch = OwnedBatch::new(32, 4);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    p.batch(m, bad_batch, std::vec![[0u8; 32]; 3].into_boxed_slice());
+                }));
+            }
+            _ => unreachable!(),
         }
+        std::process::exit(0);
     }
-    impl Drop for MaybePanicOwner {
-        fn drop(&mut self) {
-            self.drops.fetch_add(1, Ordering::SeqCst);
+
+    for case in ["owned_as_ref", "batch_as_part", "batch_assert_slots"] {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "pipeline::test::post_write_panics_in_owned_and_batch_abort_fail_stop", "--nocapture"])
+            .env(ENV, case)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn child");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            assert_eq!(out.signal(), Some(6), "case {case} must fail-stop with SIGABRT: {out:?}");
         }
+        #[cfg(target_os = "windows")]
+        assert_eq!(out.code(), Some(0xC000_0409u32 as i32), "case {case} must fail-fast on Windows: {out:?}");
     }
-    let drops = Arc::new(AtomicUsize::new(0));
-    let mut p = Pipeline::<u32, MaybePanicOwner>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
-    let m1 = block_on(p.message(1, None));
-    let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-        p.owned(m1, MaybePanicOwner { bytes: [0xaa; 16], drops: Arc::clone(&drops), panic: true });
-    }));
-    assert!(res.is_err(), "panicking as_ref must unwind");
-    assert_eq!(drops.load(Ordering::SeqCst), 1, "owner must be dropped on as_ref unwind");
-    assert_eq!(p.open_messages, 0, "open_messages must reflect aborted slot");
-    block_on(p.ready());
-    assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 1, owner: None })), "aborted slot must yield Event::Aborted");
-
-    // Slot must be back on free_slots so a subsequent message succeeds without hanging.
-    let m2 = block_on(p.message(2, None));
-    p.owned(m2, MaybePanicOwner { bytes: [0x55; 16], drops: Arc::clone(&drops), panic: false });
-    let Event::Hashed { tag: 2, hash, owner } = drain_all(&mut p, 1).pop().unwrap() else {
-        panic!("expected Event::Hashed");
-    };
-    assert_eq!(hash, blake3_servil_core::convenience::hash(&[0x55; 16]));
-    drop(owner);
-    assert_eq!(drops.load(Ordering::SeqCst), 2);
-}
-
-/// Rejected `owned`, `lent`, and `batch` calls (bytes given two ways or
-/// mismatched batch digest count) abort the slot and release any Room
-/// credit so a 1-message / 1-room Pipeline stays usable after `catch_unwind` (#465).
-#[test]
-fn rejected_owned_lent_and_batch_abort_slot_and_release_room() {
-    crate::initialize_multithreaded(None);
-    let mut p = Pipeline::<u32, Vec<u8>>::new(Mode::Plain, Limits { messages: 1, rooms: 1 });
-
-    // 1. owned after Room commit releases room and aborts slot.
-    let mut m1 = block_on(p.message(1, None));
-    let mut r1 = block_on(p.room());
-    r1.bytes_mut()[..8].copy_from_slice(b"12345678");
-    p.commit(&mut m1, &mut r1, 8);
-    drop(r1);
-    let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-        p.owned(m1, vec![1, 2, 3]);
-    }));
-    assert!(res.is_err(), "owned after commit must panic");
-    block_on(p.ready());
-    assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 1, owner: None })));
-
-    // 2. lent after Room commit releases room and aborts slot.
-    let mut m2 = block_on(p.message(2, None));
-    let mut r2 = block_on(p.room());
-    r2.bytes_mut()[..4].copy_from_slice(b"abcd");
-    p.commit(&mut m2, &mut r2, 4);
-    drop(r2);
-    let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-        let _ = unsafe { p.lent(m2, b"efgh") };
-    }));
-    assert!(res.is_err(), "lent after commit must panic");
-    block_on(p.ready());
-    assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 2, owner: None })));
-
-    // 3. owned after whole-room OpenRooms commit releases room and aborts slot.
-    let mut m3 = block_on(p.message(3, None));
-    let mut r3 = block_on(p.room());
-    r3.bytes_mut().fill(0xab);
-    p.commit(&mut m3, &mut r3, ROOM_LEN);
-    drop(r3);
-    assert!(matches!(p.slots[m3.slot as usize].kind, SlotKind::OpenRooms { .. }));
-    let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-        p.owned(m3, vec![9, 8, 7]);
-    }));
-    assert!(res.is_err(), "owned after OpenRooms commit must panic");
-    block_on(p.ready());
-    assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 3, owner: None })));
-
-    // 4. lent after OpenShortDispatched (flushed short room) aborts cleanly.
-    let mut m4 = block_on(p.message(4, None));
-    let mut r4 = block_on(p.room());
-    r4.bytes_mut()[..12].copy_from_slice(b"short-in-flt");
-    p.commit(&mut m4, &mut r4, 12);
-    drop(r4);
-    p.flush_sealed_short_rooms();
-    assert!(matches!(p.slots[m4.slot as usize].kind, SlotKind::OpenShortDispatched { .. }));
-    let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-        let _ = unsafe { p.lent(m4, b"extra") };
-    }));
-    assert!(res.is_err(), "lent after OpenShortDispatched must panic");
-    block_on(p.ready());
-    assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 4, owner: None })));
-
-    // 5. batch with bytes given two ways (after Room commit) aborts cleanly.
-    let mut m5 = block_on(p.message(5, None));
-    let mut r5 = block_on(p.room());
-    r5.bytes_mut()[..4].copy_from_slice(b"room");
-    p.commit(&mut m5, &mut r5, 4);
-    drop(r5);
-    let batch_two_ways = OwnedBatch::new(1, 64);
-    let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-        p.batch(m5, batch_two_ways, vec![[0u8; 32]; 1].into_boxed_slice());
-    }));
-    assert!(res.is_err(), "batch after commit must panic");
-    block_on(p.ready());
-    assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 5, owner: None })));
-
-    // 6. batch with mismatched digest count aborts slot cleanly.
-    let m6 = block_on(p.message(6, None));
-    let bad_batch = OwnedBatch::new(2, 64);
-    let res = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-        p.batch(m6, bad_batch, vec![[0u8; 32]; 1].into_boxed_slice());
-    }));
-    assert!(res.is_err(), "batch with wrong digest len must panic");
-    block_on(p.ready());
-    assert!(matches!(p.next_event(), Some(Event::Aborted { tag: 6, owner: None })));
-
-    // 7. Both the single message slot and single room must now work end to end.
-    let mut m7 = block_on(p.message(7, None));
-    let mut r7 = block_on(p.room());
-    r7.bytes_mut()[..5].copy_from_slice(b"hello");
-    p.commit(&mut m7, &mut r7, 5);
-    drop(r7);
-    p.end(m7);
-    let Event::Hashed { tag: 7, hash, .. } = drain_all(&mut p, 1).pop().unwrap() else {
-        panic!("expected Event::Hashed");
-    };
-    assert_eq!(hash, blake3_servil_core::convenience::hash(b"hello"));
 }
 
 /// A one-thread pool allocates zero worker ticket slots and recycles its
@@ -3650,4 +3548,74 @@ fn finish_multi_slot_dispatches_batch_and_slice_from_desc_kind() {
         }
     }
     g_ms.check(0xf0a99bcbacbe259d);
+}
+
+/// `Pipeline::batch` must call `Prepared::as_part()` exactly once on the
+/// post-move value in `batches.slot(s)` (no TOCTOU double-call).
+#[cfg(not(shuttle))]
+#[test]
+fn prepared_is_queried_once_post_move_in_pipeline_batch() {
+    crate::initialize_multithreaded(None);
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingBatch {
+        calls: Arc<AtomicUsize>,
+        drops: Arc<AtomicUsize>,
+        seen_self_addr: Arc<AtomicUsize>,
+        inner: OwnedBatch,
+    }
+    impl Drop for CountingBatch {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    impl crate::throughput::Prepared for CountingBatch {
+        fn as_part(&self) -> crate::throughput::Part<'_> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.seen_self_addr.store(self as *const Self as usize, Ordering::SeqCst);
+            self.inner.as_part()
+        }
+    }
+    // Sound: test wrapper forwards directly to `OwnedBatch` whose heap buffer is
+    // immutable and address-stable across moves.
+    unsafe impl crate::block::sealed::PipelineBatch for CountingBatch {}
+    impl crate::block::PipelineBatch for CountingBatch {}
+
+    let mut big_msgs = std::vec::Vec::new();
+    let mut big = OwnedBatch::new(32, 16);
+    for i in 0..16usize {
+        let msg = [(i as u8).wrapping_mul(17).wrapping_add(3); 32];
+        big_msgs.push(msg);
+        big.message_mut(i).copy_from_slice(&msg);
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let seen_addr = Arc::new(AtomicUsize::new(0));
+
+    let mut pipe = Pipeline::<u32, Vec<u8>, CountingBatch>::new(Mode::Plain, Limits { messages: 1, rooms: 0 });
+    let expected_slot0_addr = pipe.batches.slot(0) as usize + core::mem::offset_of!((CountingBatch, Box<[[u8; 32]]>), 0);
+    let msg = block_on(pipe.message(1, None));
+    let stack_batch = CountingBatch { calls: Arc::clone(&calls), drops: Arc::clone(&drops), seen_self_addr: Arc::clone(&seen_addr), inner: big };
+    pipe.batch(msg, stack_batch, std::vec![[0u8; 32]; 16].into_boxed_slice());
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "Pipeline::batch must call Prepared::as_part() exactly once");
+    assert_eq!(seen_addr.load(Ordering::SeqCst), expected_slot0_addr, "as_part() must be invoked on the post-move destination slot 0");
+
+    let ev = loop {
+        if let Some(ev) = pipe.next_event() {
+            break ev;
+        }
+        block_on(pipe.ready());
+    };
+    match ev {
+        Event::Batch { tag: 1, batch, digests } => {
+            assert_eq!(digests.len(), 16);
+            for (i, d) in digests.iter().enumerate() {
+                assert_eq!(d, crate::convenience::hash(&big_msgs[i]).as_bytes(), "digest mismatch at {i}");
+            }
+            drop(batch);
+        }
+        _ => panic!("expected Event::Batch"),
+    }
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 }

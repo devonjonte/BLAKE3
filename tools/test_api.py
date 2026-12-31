@@ -78,6 +78,10 @@ class Contracts(unittest.TestCase):
             check_page("docs/core-api.md", "# Overview\n\n### Crate root\n\n" + listed, listed)
         with self.assertRaisesRegex(ValueError, "expected one"):
             check_page("docs/core-api.md", good + "\n## Crate root\n\n" + listed, listed)
+        with self.assertRaisesRegex(ValueError, "expected one"):
+            check_page("docs/core-api.md", "## Crate root\nProse without blank line.\n\n## Crate root\n\n" + listed, listed)
+        with self.assertRaisesRegex(ValueError, "expected a blank line"):
+            check_page("docs/core-api.md", "# Overview\n\n## Crate root\n" + listed, listed)
         with self.assertRaisesRegex(ValueError, "differs from the crate's"):
             check_page("docs/core-api.md", good + "extra\n", listed)
 

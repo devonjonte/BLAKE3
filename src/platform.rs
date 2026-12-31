@@ -204,7 +204,7 @@ pub(crate) enum InitClaim {
 
 /// Read the high-byte auxiliary cache bits (`bits 8..15`) of `DETECTED`
 /// without exposing the low platform byte.
-#[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 #[inline]
 fn high_bits() -> u16 {
     DETECTED.load(core::sync::atomic::Ordering::Relaxed) & 0xff00
@@ -212,9 +212,9 @@ fn high_bits() -> u16 {
 
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const AARCH64_APPLE_CORES: u16 = 1 << 8;
-#[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 const AARCH64_PROBED: u16 = 1 << 9;
-#[cfg(all(target_arch = "aarch64", any(target_vendor = "apple", target_os = "linux")))]
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 const AARCH64_SHA3_YES: u16 = 1 << 10;
 
 /// Cached AArch64 Apple-core flag populated eagerly during `initialize()`
@@ -222,7 +222,7 @@ const AARCH64_SHA3_YES: u16 = 1 << 10;
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub(crate) fn apple_cores_cached() -> bool {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(target_os = "macos")]
     {
         true
     }
@@ -249,7 +249,7 @@ pub(crate) fn sha3_cached() -> bool {
     {
         cfg!(target_feature = "sha3")
     }
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let hi = high_bits();
         // Debug-only: catches test callers reading cached feature bits before `initialize()`.
@@ -1185,7 +1185,7 @@ mod probe {
         }
         #[cfg(target_arch = "aarch64")]
         {
-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
                 let mut hi = AARCH64_PROBED;
                 #[cfg(target_os = "linux")]
@@ -1259,7 +1259,7 @@ mod probe {
         Some(((midr >> 24) & 0xff) as u8)
     }
 
-    #[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     fn sha3_uncached() -> bool {
         use core::ffi::c_void;
         let mut value: u32 = 0;

@@ -1156,18 +1156,16 @@ process_static! {
 /// thread's connections, not one a connection), and do not let a
 /// time-out or a cancelled task drop it mid-message.
 ///
-/// # Panics
+/// # Panics (crash-only contract)
 ///
-/// Each call says what it refuses. When `owned`, `lent`, or `batch` panics
-/// on a [`Message`] of this Pipeline (bytes given two ways, a batch of the
-/// wrong shape, or an owner's `as_ref` panicking), the rejected message's
-/// slot is aborted cleanly (releasing any Room credit, dropping any
-/// unwritten owner, and queuing [`Event::Aborted`]) so the Pipeline stays
-/// usable and later [`message`](Pipeline::message) calls do not hang.
+/// Each call says what it refuses. Consistent with the crate's crash-only
+/// contract (`catch_unwind` recovery is unsupported), any panic inside caller
+/// code (`AsRef::as_ref`, `Prepared::as_part`) or post-move validation
+/// (`assert_slots`) after `owned` or `batch` has moved into a raw slot
+/// terminates the process immediately via `fail_stop()` rather than unwinding
+/// into a half-initialized `Pipeline`.
 /// A `Message` given by value to another Pipeline is refused before that
-/// Pipeline touches its own slots (so the refusing Pipeline goes on as it
-/// was, while the other Pipeline's slot remains open with no `Message` left
-/// to name it, and that other Pipeline is good only for dropping).
+/// Pipeline touches its own slots.
 /// ([`commit`](Pipeline::commit) borrows its `Message`: after its panic
 /// the `Message` is still the program's, and its drop panics as any open
 /// Message's does, unless the thread is unwinding already.)
@@ -1345,6 +1343,19 @@ impl<T, B: 'static, P: PipelineBatch> Pipeline<T, B, P> {
     }
 }
 
+/// Crash-only fail-stop guard for post-write submission paths (`Pipeline::owned`,
+/// `Pipeline::batch`): if caller code (`AsRef::as_ref`, `Prepared::as_part`) or
+/// post-move validation (`assert_slots`) unwinds after writing into a raw slot,
+/// terminate immediately via `fail_stop()` rather than attempting `catch_unwind`
+/// recovery (Manual Ch. 3).
+struct FailStopOnUnwind;
+
+impl Drop for FailStopOnUnwind {
+    fn drop(&mut self) {
+        blake3_servil_core::__private::fail_stop()
+    }
+}
+
 impl<T, B: AsRef<[u8]> + 'static, P> Pipeline<T, B, P> {
     /// Hash `owner`'s bytes in place and return `owner` in the message's
     /// [`Event::Hashed`].
@@ -1363,38 +1374,14 @@ impl<T, B: AsRef<[u8]> + 'static, P> Pipeline<T, B, P> {
         // cannot move or be retagged by moving `Pipeline`, until the slot's
         // event reads it out or the Pipeline's drop drops it.
         let slot: *mut B = unsafe { (*self.owners.slot(s)).write(owner) };
-        let pipe: *mut Self = self;
-        // `as_ref` is the program's code. Until the slice is submitted
-        // nothing records that the slot holds an owner, so if `as_ref`
-        // unwinds, drop the owner in place and abort slot `s` cleanly so
-        // `open_messages` stays exact and the Pipeline remains usable (#465).
-        // The pointer fields (`pipe`, `slot`) are raw pointers: an owner may
-        // hold its bytes inside itself (`[u8; 8]`), and forgetting a guard
-        // holding `&mut` would retag it after the bytes' pointer was taken
-        // (Miri, November 20).
-        struct Unrecorded<T, B, P> {
-            pipe: *mut Pipeline<T, B, P>,
-            slot: *mut B,
-            s: usize,
-        }
-        impl<T, B, P> Drop for Unrecorded<T, B, P> {
-            fn drop(&mut self) {
-                // Sound: the owner was written just above and nothing else
-                // holds or records it; `self.pipe` points to this live
-                // Pipeline; this runs only while `as_ref` unwinds (the guard
-                // is forgotten once `as_ref` returns).
-                unsafe {
-                    core::ptr::drop_in_place(self.slot);
-                    (*self.pipe).abort_slot(self.s);
-                }
-            }
-        }
-        let unrecorded = Unrecorded { pipe, slot, s };
+        let guard = FailStopOnUnwind;
         // Sound: the owner just written, in its slot, read through a
-        // shared borrow; nothing else names it.
+        // shared borrow; nothing else names it. If `as_ref` panics,
+        // `FailStopOnUnwind` terminates fail-stop so no unwind can observe
+        // a half-initialized slot.
         let bytes: &[u8] = unsafe { &*slot }.as_ref();
         let (ptr, len) = (bytes.as_ptr(), bytes.len());
-        core::mem::forget(unrecorded);
+        core::mem::forget(guard);
         self.open_messages -= 1;
         self.submit_slice(s, ptr, len, true);
         self.end_queue.push_back(u32::try_from(s).expect("slot fits u32"));
@@ -1416,31 +1403,25 @@ impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
     pub fn batch(&mut self, message: Message, batch: P, digests: Box<[[u8; OUT_LEN]]>) {
         let s = message.take_for(self.id) as usize;
         self.require_uncommitted(s);
-        struct AbortSlotOnUnwind<'a, T, B, P> {
-            pipe: &'a mut Pipeline<T, B, P>,
-            s: usize,
-        }
-        impl<T, B, P> Drop for AbortSlotOnUnwind<'_, T, B, P> {
-            fn drop(&mut self) {
-                self.pipe.abort_slot(self.s);
-            }
-        }
-        let guard = AbortSlotOnUnwind { pipe: self, s };
-        let checked = batch.as_part();
-        crate::assert_slots(checked.bytes(), checked.message_len(), checked.slot(), digests.len());
-        core::mem::forget(guard);
-        self.open_messages -= 1;
-
         // Sound: the slot is open and holds no batch (require_uncommitted); the
         // batch and digests stay in the move-insensitive raw slot until its
         // event reads them out or the Pipeline's drop drops them.
         let hold = unsafe { (*self.batches.slot(s)).write((batch, digests)) };
+        let guard = FailStopOnUnwind;
+        // Single `as_part()` call on the post-move value in `batches.slot(s)`:
+        // closes any TOCTOU window and guarantees valid post-move provenance.
+        // Any panic in `as_part()` or `assert_slots` trips `FailStopOnUnwind`.
         let part = hold.0.as_part();
         let msg_len = part.message_len();
         let slot_len = part.slot();
-        let bytes = part.bytes();
+        let bytes_ptr = part.bytes().as_ptr();
+        let bytes_len = part.bytes().len();
         let count = hold.1.len();
+        crate::assert_slots(part.bytes(), msg_len, slot_len, count);
         let digests_ptr = hold.1.as_mut_ptr();
+        core::mem::forget(guard);
+        self.open_messages -= 1;
+
         let work_slot = slot_len.max(crate::BLOCK_LEN);
         let work_bytes = count.saturating_mul(work_slot);
 
@@ -1448,7 +1429,7 @@ impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
             self.storage().slot_done[s].store(true, Ordering::Relaxed);
             self.slots[s].kind = SlotKind::WaitBatch { group: NONE, epoch: 0 };
         } else if work_bytes < TASK_LEN {
-            let (group, epoch) = self.push_member(s, bytes.as_ptr(), bytes.len(), digests_ptr as *mut u8, NONE, Some((msg_len, slot_len)));
+            let (group, epoch) = self.push_member(s, bytes_ptr, bytes_len, digests_ptr as *mut u8, NONE, Some((msg_len, slot_len)));
             self.slots[s].kind = SlotKind::WaitBatch { group, epoch };
         } else {
             self.slots[s].kind = SlotKind::WaitBatch { group: NONE, epoch: 0 };
@@ -1463,7 +1444,7 @@ impl<T, B, P: PipelineBatch> Pipeline<T, B, P> {
             // description is the owner's to write before the dispatch below.
             unsafe {
                 *self.storage().multi[s].get() =
-                    MultiDesc { input: bytes.as_ptr(), pieces, kind: MultiKind::Batch { message_len: msg_len, slot_len, per_part, count, digests } }
+                    MultiDesc { input: bytes_ptr, pieces, kind: MultiKind::Batch { message_len: msg_len, slot_len, per_part, count, digests } }
             };
             self.fill_multi_actions(s, pieces, |p| {
                 let first = p.saturating_mul(per_part);
@@ -2138,7 +2119,6 @@ impl<T, B, P> Pipeline<T, B, P> {
         match self.slots[s].kind {
             SlotKind::OpenEmpty { .. } => {}
             SlotKind::OpenShort { .. } | SlotKind::OpenShortDispatched { .. } | SlotKind::OpenRooms { .. } => {
-                self.abort_slot(s);
                 panic!("bytes given two ways: Message already has committed room bytes")
             }
             _ => unreachable!("Message token refers to a non-open slot"),

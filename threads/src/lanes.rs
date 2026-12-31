@@ -970,9 +970,6 @@ fn cut_items_vec(items: &[&[u8]], threads: usize) -> Vec<Piece> {
     pieces
 }
 
-/// The chaining value of the subtree covering `pieces` (in offset order,
-/// tiling one subtree): the piece's own value for one piece, else the
-/// parent of its two halves, cut at the subtree's left-subtree boundary.
 /// The pool: threads - 1 workers (the calling thread hashes too) taking from the registered sources
 /// ([`sources`]), the SME2 thread beside them where the CPU has SME2, and
 /// the record of which workers are parked.
@@ -1863,12 +1860,8 @@ pub(crate) mod places {
         0
     }
 
-    /// Read the machine's caches and give each of the `workers` workers
-    /// a place: the first worker's work, once it has started the others
-    /// (two files a CPU, 2 ms on a machine of 96). Each worker moves to
-    /// its place when it next finds nothing to do (`take`), and every
-    /// parked worker is woken once so that it does; until the places are
-    /// set, wakes and jobs are as on a machine without them.
+    /// Build the Linux SMT physical-core map from `/sys/devices/system/cpu`
+    /// so copying `Pipeline` producers can avoid waking their own SMT sibling.
     #[cfg(target_os = "linux")]
     fn read_smt() -> Option<Smt> {
         #[cfg(test)]
@@ -3505,6 +3498,10 @@ impl Pool {
                         placed = places::take(me);
                     }
                     let woke = self.park.park_unless(me, || stays_avoiding(placed, me, skipped_src));
+                    // Clear the deferral core tag on wake so this worker is not
+                    // permanently blacklisted from SMT-avoidance wakeups after
+                    // migrating to another physical core.
+                    self.worker_cores[me].store(places::NO_CORE, Ordering::Relaxed);
                     skipped_src.release_sibling_slot(me);
                     if woke {
                         self.park.pay_owed();
@@ -3869,8 +3866,10 @@ pub(crate) mod sources {
                     let pc = self.producer_core.load(Ordering::Relaxed);
                     if pc != places::NO_CORE {
                         let cores = &pool.worker_cores;
-                        let all_asleep = pool.park.parked_count() == pool.workers();
-                        if !pool.park.wake_one_filtered(false, all_asleep, |w| cores[w].load(Ordering::Relaxed) != pc) && all_asleep {
+                        // Prefer a parked worker off the producer's physical core,
+                        // but always fall back to an unconditional wake so
+                        // `wake_for_waiting` upholds its progress guarantee.
+                        if !pool.park.wake_one_filtered(false, true, |w| cores[w].load(Ordering::Relaxed) != pc) {
                             pool.park.wake_one();
                         }
                         return;
@@ -4017,29 +4016,7 @@ pub(crate) mod sources {
         cursor: u32,
     }
 
-    /// Run one item from any source: whether there was one. The walk
-    /// begins at slot 0 every time, so a worker serves the lowest
-    /// registered source until it holds no item, then the next: each call
-    /// gets the whole pool and finishes soon, and its caller submits the
-    /// next; the shares two callers get are fair because a job's pieces
-    /// are claimed in microseconds and the next job is published later
-    /// (pool_fairness: 1.0-1.1, #213, #215). Serving the sources in turn
-    /// instead cost the shared cells 6-16% on an i7-12700K (lent 1 MiB
-    /// +15.6% in every one of 64 pairs; #241): each call then waits for
-    /// the other's pieces before its last one finishes. When two or more
-    /// wait and a worker is parked, this one wakes the next first (the
-    /// chain).
-    ///
-    /// That argument is of calls that end. A Pipeline that streams
-    /// publishes its next item before its last is taken, so a source in a
-    /// higher slot could wait behind it for as long as it streamed (a
-    /// 1 MiB message of a second Pipeline, waited for under an executor
-    /// that sleeps: from 9 ms to 8 s on a Ryzen 7 7700X, where alone it
-    /// took 50 us; an audit's measurement of November 19). So after every [`TURN`] items a worker
-    /// takes one in turn: that walk begins where its last such walk ended,
-    /// and goes round. One source alone is served as before, and several
-    /// each get a share of every worker that their slot does not decide
-    /// (the same message then took about 1 ms).
+    /// Outcome of one Linux worker poll (`run_one_for`).
     #[cfg(target_os = "linux")]
     pub(crate) enum Step {
         Ran,
