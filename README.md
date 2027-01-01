@@ -81,22 +81,56 @@ of one thread asked for by number,
 `initialize_multithreaded(NonZeroUsize::new(1))`, has no workers, so it
 reads no topology and binds nothing.)
 
-## How it is checked
+## Formal verification
 
-BLAKE3-Servil is built by AIs under Zooko's direction and checked by formal proofs, causal tests, and pre-registered multi-family AI security audits ([`audits/v0.22.0/`](audits/v0.22.0/), [`audits/v0.22.0-addendum/`](audits/v0.22.0-addendum/), and [`QUALITY.md`](QUALITY.md)):
+You can replay the proofs for BLAKE3-Servil’s Rust API and assembled machine code on your own machine. No containers needed.
 
-- **Assembly kernels:** Z3 checks assembled machine code against our Lean 4 formalization of the [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3) across AArch64 (NEON/hybrid and SME2), x86-64 (SSE4.1, AVX2, AVX-512, and AMD Zen 5), Arm Cortex-M (Thumb-2 and Helium MVE), and RISC-V 64 (RV64I scalar and RVV `Zve32x`/optional `Zvkb` across VLEN 128, 256, 512, and parametric VLEN >= 512 for every crate-callable `vl`). For the inputs and preconditions stated by each harness, the proofs check functional equivalence, buffer bounds, calling-convention preservation, and secret-independent control flow and memory addresses.
-- **Rust interfaces:** Lean 4 proofs (`tools/verify/api/run.py`; live coverage in [`docs/verification-scorecard.md`](docs/verification-scorecard.md)) check `blake3-servil-core`'s public Rust entry points and `blake3-servil-multithreaded`'s `std::io`, owning-batch, and lane/wire/fold wrappers in both `dev` and `release` builds; the multithreaded thread pool and `Pipeline` concurrency layer are tested separately under Shuttle and planted-fault controls.
-- **Reproduce locally (no containers):** From a checkout, run `python3 tools/verify/local.py --doctor` to inspect local prerequisites without running proofs, then run `python3 tools/verify/local.py --profile fast`. See [Run the formal proofs locally](QUALITY.md#run-the-formal-proofs-locally) for setup, full-proof commands, and timings, and [What we check, and where each check stops](QUALITY.md#what-we-check-and-where-each-check-stops) for boundaries and assumptions.
-- **Causal Testing and planted-fault controls:** every landing verifies red→green
-  test causality (`cargo-causal`) alongside cross-family AI semantic
-  fault planting and handcrafted fault controls for the concurrency model,
-  assembly proof harnesses, and dependency policy.
-- Digests are checked against the published [C2SP BLAKE3](https://c2sp.org/BLAKE3) test vectors and fixed golden vectors (`tests/common/golden.rs`), and each process checks its active hardware paths before its first hash.
-- Memory use is checked with guard pages that catch a kernel reading one byte too far.
+**AI systems wrote BLAKE3-Servil under Zooko’s direction.** Several families of AI models conducted pre-registered security audits. See the [v0.22.0 audits](audits/v0.22.0/), [addendum](audits/v0.22.0-addendum/), and [quality checks](QUALITY.md).
 
-Details: [`QUALITY.md`](QUALITY.md). The practices every Servil Software Factory project is
-to share: [the Factory's page](https://github.com/servil-software-factory).
+### Run the proofs locally
+
+Run all commands from the repository root.
+
+**1. Check your setup.** This command reports what’s installed without running any proofs:
+
+```sh
+python3 tools/verify/local.py --doctor
+```
+
+You’ll need Python 3.12 or later with `z3-solver>=4.15` in a virtual environment. On macOS, run `brew install coreutils` for GNU `timeout`. Then install the pinned Lean 4.36.0 toolchain:
+
+```sh
+python3 tools/verify/api/run.py --bootstrap-only
+```
+
+**2. Run a quick check.** This checks the formal specification and the verification tools. **It does not replay the Rust API or assembly proofs.**
+
+```sh
+python3 tools/verify/local.py --profile fast
+```
+
+**3. Replay the Rust API proofs:**
+
+```sh
+python3 tools/verify/local.py --profile api
+```
+
+**4. Replay the assembly proofs:**
+
+```sh
+python3 tools/verify/local.py --profile kernels
+```
+
+The full assembly suite requires Linux with at least 24 GiB of RAM. On macOS or a Linux machine with 16 GiB, you can run a subset. See [Run the formal proofs locally](QUALITY.md#run-the-formal-proofs-locally) for setup, commands, and timings.
+
+### What the proofs cover
+
+- **Machine code:** Z3 checks the assembled code against our Lean 4 version of the [BLAKE3 specification](https://c2sp.org/BLAKE3). Under the conditions stated for each proof, the code produces the specified output, stays within buffer bounds, and follows the calling convention. Secrets do not affect which branches it takes or which memory addresses it accesses.
+- **Rust API:** Lean 4 checks the public API of `blake3-servil-core` and the I/O and batch wrappers in `blake3-servil-multithreaded`, in both `dev` and `release` builds. See the [proof coverage scorecard](docs/verification-scorecard.md).
+
+**The worker pool and streaming `Pipeline` are tested, not formally proved.** We use Shuttle to test concurrent execution and deliberately introduce faults to check that the tests catch them.
+
+See [What we check, and where each check stops](QUALITY.md#what-we-check-and-where-each-check-stops) for the assumptions and limits of each check.
 
 ## Using it
 
