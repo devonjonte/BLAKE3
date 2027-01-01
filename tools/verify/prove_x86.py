@@ -77,7 +77,7 @@ class Setup:
         if isinstance(so, Image):
             # An isolated, relocation-free kernel in a Cargo archive. The
             # machine cannot run into an adjacent routine or read its data.
-            syms, img, code = so
+            syms, img, code = so.symbols, so.text, so.code
             self.entry = syms[entry]
             assert self.entry == min(code) == min(img)
         else:
