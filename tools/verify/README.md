@@ -190,8 +190,9 @@ including the cases with start and end zero and with distinct start/end flags.
 Both Arm variants and both x86-64 chunk-root kernels use [the same 16
 programs](c1.py) for the prefix offsets, last block, lengths and flags in
 the reference calculation. The [Arm64 macOS](api/README.md#checking-the-arm64-macos-chunk-call)
-and [x86-64 Linux and macOS](api/README.md#one-chunk-on-x86-64) API checks
-relate these programs in Lean to the bytes the Rust callers need.
+API check relates these programs in Lean to the bytes the Rust callers need
+(on x86-64, the pure-Rust scalar core is proved by `x86_scalar`, while the
+older `--x86-chunk` suite was retired per `#748`/`#764`).
 
 **Induction** (`induction.py`): two successive arrivals at a loop's head are
 generalized into one state at a symbolic iteration K (positions equal in
@@ -243,10 +244,9 @@ and Zen 5 rolled-scalar kernels, and the wide kernels):
   (`c/blake3_chunk_root_x86-64_unix.S`) at 0 to 15 whole blocks before
   the last. The last block is a separate 64-byte input. Both its length
   byte and the flags byte are arbitrary, even with CHUNK_START already
-  set. The [Rust caller proof](api/README.md#one-chunk-on-x86-64) checks
-  the last-block selection and length. `--x86-chunk` checks the kernels
-  from a Cargo archive and also tests the one-block pointer alias. Padding
-  and the FFI shim are still contracts.
+  set (the earlier `--x86-chunk` archive harness was retired per `#748`/`#764`;
+  the Zen 5 rolled-scalar kernel below is proved directly in `prove_x86.py`,
+  and the pure-Rust x86-64 scalar core is proved in Lean 4 by `x86_scalar`).
   From four blocks its output masks are selects whose condition the
   path's lengths settle; the normal form takes such a select as the arm
   it selects;

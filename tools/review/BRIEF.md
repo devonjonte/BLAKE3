@@ -11,10 +11,11 @@ You are an independent reviewer. Work alone; do not look for or read other revie
 ## What is in front of you
 
 - The checkout in the current directory is BLAKE3-Servil, a Rust and assembly implementation of the BLAKE3
-  hash function: the core crate at the root (`src/`, single-threaded, `std`), the thread library in
-  `threads/` (a pool, the multithreaded calls, the `Pipeline`), the C
-  interface in `capi/`, tools and proofs in `tools/` (the `b3sum` CLI lives in
-  `servil-software-factory/b3sum`). It is detached at the commit under review:
+  hash function: the core crate at the root (`src/`, single-threaded, strictly `#![no_std]`, zero `alloc`),
+  the thread library in `threads/` (`blake3-servil-multithreaded`: a pool, the multithreaded calls, the
+  `Pipeline`), and tools and proofs in `tools/` (the `b3sum` CLI lives in `servil-software-factory/b3sum`,
+  and the deprecated/experimental C API wrapper lives in `servil-software-factory/blake3-servil-c`). It is
+  detached at the commit under review:
   `@SHA@`.
 - The change is @COMMITS@ on top of `@BASE@` (the branch `next`, where every change lands):
   `@SHOW@`. The same difference is in `audit-scratch/change.diff`, the message in
@@ -34,7 +35,7 @@ You are an independent reviewer. Work alone; do not look for or read other revie
   review" at the end says how to reach the build host.
   - A test of your own: a small crate under `audit-scratch/` that depends on the crates by path (from
     `audit-scratch/NAME/`, `../..` is the core crate `blake3-servil-core` and `../../threads` the thread
-    library `blake3-servil`), or a test file copied there and changed. Fixed golden test vectors live in
+    library `blake3-servil-multithreaded`), or a test file copied there and changed. Fixed golden test vectors live in
     `test_vectors/test_vectors.json` and `tests/common/golden.rs`.
   - To plant a fault, copy the checkout and change the copy; leave the checkout as it is.
   - Code under `cfg(target_arch = ...)` for a machine you cannot build for neither compiles nor runs for

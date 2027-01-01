@@ -34,7 +34,7 @@ not the code in a particular executable.
 | Target | Serial entrance (`Serial.Lower`) | Additional obligations |
 | --- | --- | --- |
 | [Arm64 macOS](Route.lean) | Successful detection and turn acquisition, ordinary in-place compression, ordinary separate-output chunk compression and four batch laws. | `convenience` needs successful cold prefetch only at 1,025 through 65,535 bytes. The [hot path](#whole-messages-on-aarch64) uses different scalar and two-child calls. |
-| [x86-64 Linux and macOS](x86/Route.lean) | Detection, `C1` for x86, two batch methods and [two lower calls](#one-chunk-on-x86-64) for single chunks. | No extra calls for the hot path. The turn returns the selected platform unchanged. No prefetch service. |
+| x86-64 scalar core (`x86_scalar`) | Pure-Rust x86-64 scalar compression core (`x86_scalar_check.py`). | Older x86-64 entry/chunk suites (`x86-linux`, `x86-macos`, `--x86-chunk`) were retired per `#748`/`#764` (see historical note below). |
 
 On Arm64 macOS the [short serial proofs](Short.lean) need just successful
 platform detection and the ordinary scalar chunk worker (`ChunkKernel.Calls
@@ -179,7 +179,7 @@ leaves the match, so the pinned Aeneas translates Charon's output as it
 is. The driver checks Charon's local source bytes against the original
 snapshot. Earlier versions of this suite rewrote the LLBC of three helpers
 before translation and proved the rewrite order-preserving; that program
-and its Lean modules are gone, and with them the trust in its JSON reader.
+and its Lean modules are gone, and with them any reliance on its JSON reader.
 
 ## Whole messages on AArch64
 
@@ -256,9 +256,9 @@ theorem whose own statement names a public Rust function and a C2SP
 definition. Under each it lists the premises the driver declares, with
 bundles such as `Serial.Lower` expanded, in four groups:
 
-- **checked against the release machine code**: the chunk-kernel and
-  one-block-kernel premises and x86-64 `pad_block`, and only when
-  `--arm-chunk` or `--x86-chunk` ran in the same command. That check is the
+- **checked against the release machine code**: the AArch64 chunk-kernel and
+  one-block-kernel premises (`C1`, `C1u`, `ChunkKernel.Calls`, `OneBlock.Short`),
+  only when `--arm-chunk` ran in the same command. That check is the
   Z3 tool, outside Lean.
 - **the caller's obligation**: `initialize()` has returned and published a
   platform. That is the crate's documented contract. `Launch.first` and
@@ -373,7 +373,7 @@ arbitrary. `--guarantee` lists this bundle as `Serial.Lower after startup`
 and expands it without `Ready`.
 
 This does not make the worker contracts true. It removes startup from the
-list of things a caller of `hash` has to take on trust.
+list of unproved assumptions a caller of `hash` relies on.
 
 ## Checking the Arm64 macOS chunk call
 
@@ -622,42 +622,16 @@ separately; the repetition does not call it. No read of `none` supplies a byte.
   calculation to C2SP `chunkNode`. `realized` witnesses consistency, not
   native correctness.
 
-**Checking your release library.** With `z3-solver` installed as for the
-[Arm check](#checking-the-arm64-macos-chunk-call), run:
-
-```sh
-python3 tools/verify/api/run.py --suite x86-linux --x86-chunk --out-dir ../x86-proof
-```
-
-Use `x86-macos` instead of `x86-linux` to check Intel macOS. The [checker](chunk_call.py)
-exposes `pad_block` and all three `Platform` `call` shims in a separate
-`-Ccodegen-units=1` release object and proves them in [x86.py](../x86.py) + Z3:
-`pad_block` for every length 0 through 64 (exact copy, zero pad, strict `[0, n)`
-source bounds, return pointer, stack and callee-saved registers), and `call` for
-`SSE41`/`AVX2` (`sse41_chunk_root`) and `AVX512` (`avx512_chunk_root`) across
-valid symbolic bounds (SysV 16-byte stack alignment, exact `packed` argument,
-32-byte output copy, arbitrary upper bits of `u8` arguments) plus both
-out-of-bounds panic paths (`prefix.len() >= 16` and `last_len > 64`). It also
-reads the SSE4.1 and AVX-512 instructions from the just-built core archive.
-For **each** entry it checks all 16 counts, plus the count-zero prefix
-where the input pointer equals the last-block pointer. Symbolic inputs
-include every byte of both blocks and key, the full flags byte (even with
-`CHUNK_START` set) and all values of the length byte. The [instruction
-prover](../prove_x86.py) uses the same steps as the Arm proofs, with
-counter zero, start byte 1 and end byte 10. The checker matches the row
-digest to the release proof and checks each worker's row. The reusable
-`.rlib` and `.rmeta` pairs are in `../x86-proof/x86-linux/release/lib/`.
-The two-vector client runs only on a matching host. On other hosts it
-is cross-compiled to an object, not executed.
-
-Trust the disassembly, instruction model, row printer, symbolic comparison,
+**Historical note (retired per `#748`/`#764`).** Earlier releases checked x86-64
+release archives via `--suite x86-linux --x86-chunk`. That driver has been retired
+in favor of the Z3-proved Zen 5 rolled-scalar assembly (`prove_x86.py`) and the
+active `x86_scalar` Lean 4 suite (`x86_scalar_check.py`). The historical design
+relied on the disassembly, instruction model, row printer, symbolic comparison,
 translation to Z3, valid buffer assumptions, and correspondence between the
 `-Ccodegen-units=1` probe object and inlined callers in the archive. The
 [binding checks](block.py) pin the shims, short-load helper, trace hook,
 extern declarations, assembly and proof inputs for review. Memory layout,
 inlining/compilation of the caller, and final link remain outside the proof.
-The source proof does not cover `pair::parent` or the incremental stage,
-which also use `pad_block`.
 
 ### One-block compression kernels
 
@@ -866,7 +840,7 @@ for `aarch64-apple-darwin` (1 MiB heap cap).
   and `api.llbc`, and checks the Rust source bytes and profile. The opaque
   constructor returns a supplied error token; no proof of its allocation,
   internal representation or display. The adapter, `TryFrom<i128>` model,
-  JSON reader and compiler chain are trusted, not proved by Lean.
+  JSON reader and compiler chain are outside Lean's proof boundary.
 * [stdio_controls.py](stdio_controls.py) plants 23 faults, including truncating
   the line count, omitting the write, skipping the initial empty update in
   release, swallowing a read error, rolling back bytes already delivered,
@@ -885,12 +859,11 @@ Aeneas/Charon and keeps them, the prelude and a clean Cargo cache under
 `~/.cache/blake3-servil-api-verify`.
 
 ```sh
-python3 tools/verify/api/run.py                     # one target per driver, dev + release
-python3 tools/verify/api/run.py --suite all-targets # also check x86_64-apple-darwin (108 + 35)
-python3 tools/verify/api/run.py --arm-chunk --x86-chunk  # also verify the release kernels (CI, requires Z3)
-python3 tools/verify/api/run.py --suite aarch64     # includes all-length TreeHasher::hash
-python3 tools/verify/api/run.py --suite stdio       # only owning batches and I/O
-python3 tools/verify/api/run.py --controls          # also run every fault control (weekly CI)
+python3 tools/verify/api/run.py --suite all              # all 14 suites (475 claims), dev + release
+python3 tools/verify/api/run.py --suite all --arm-chunk  # also verify the release Arm64 kernels (CI, requires Z3)
+python3 tools/verify/api/run.py --suite aarch64          # AArch64 entry suite (138 claims, incl. TreeHasher::hash)
+python3 tools/verify/api/run.py --suite stdio            # owning batches and std::io adapters (44 claims)
+python3 tools/verify/api/run.py --suite all --controls   # also run all 285 fault controls (weekly CI)
 ```
 
 ### Manual driver invocation (bring your own toolchain)
@@ -906,14 +879,6 @@ mkdir -p "$HOME/tmp"
 # AArch64 (138 statements, 68 fault controls):
 python3 -I -B tools/verify/api/check.py "$HOME/tmp/check-aarch64"
 python3 -I -B tools/verify/api/controls.py "$HOME/tmp/controls-aarch64"
-# x86-64 Linux & Intel macOS, controls on the Linux extraction (108 statements each, 40 fault controls):
-python3 -I -B tools/verify/api/x86_check.py "$HOME/tmp/check-x86-linux" x86_64-unknown-linux-gnu
-python3 -I -B tools/verify/api/x86_check.py "$HOME/tmp/check-x86-macos" x86_64-apple-darwin
-python3 -I -B tools/verify/api/x86_controls.py "$HOME/tmp/controls-x86"
-# Streaming ChunkState, Output, Merkle helpers, and seekable XOF OutputReader (35 statements each, 14 fault controls):
-python3 -I -B tools/verify/api/stream_check.py "$HOME/tmp/check-stream-linux" x86_64-unknown-linux-gnu
-python3 -I -B tools/verify/api/stream_check.py "$HOME/tmp/check-stream-macos" x86_64-apple-darwin
-python3 -I -B tools/verify/api/stream_controls.py "$HOME/tmp/controls-stream"
 # Incremental Hasher state machine, push/fill, Hash, and convenience::hash (16 statements, 6 fault controls):
 python3 -I -B tools/verify/api/hasher_check.py "$HOME/tmp/check-hasher"
 python3 -I -B tools/verify/api/hasher_controls.py "$HOME/tmp/controls-hasher"
@@ -932,7 +897,7 @@ python3 -I -B tools/verify/api/inc_controls.py "$HOME/tmp/controls-inc"
 # Public TreeHasher, last_max, left_len, and convenience::hash_xof (29 statements, 17 fault controls):
 python3 -I -B tools/verify/api/tree_check.py "$HOME/tmp/check-tree"
 python3 -I -B tools/verify/api/tree_controls.py "$HOME/tmp/controls-tree"
-# Zero-axiom Batch/Part/Prepared slot layout (#458), many::assert_slots (#419), SME2 batch-sizing, and u32 counter-wrap soundness guards (32 statements, 19 fault controls):
+# Zero-axiom Batch/Prepared slot layout (#458), many::assert_slots (#419), SME2 batch-sizing, and u32 counter-wrap soundness guards (32 statements, 19 fault controls):
 python3 -I -B tools/verify/api/batch_check.py "$HOME/tmp/check-batch"
 python3 -I -B tools/verify/api/batch_controls.py "$HOME/tmp/controls-batch"
 # Counter-range segmentation, AArch64 sequential ladder, and Compressor::compress_counter_range (7 statements, 13 fault controls):

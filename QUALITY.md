@@ -55,7 +55,7 @@ Before choosing a kernel command, check your host limits:
 # Preview exact shell-quoted commands before running anything:
 python3 tools/verify/local.py --list --profile api
 
-# Replay existing Rust-to-C2SP Lean 4 API proofs (dev + release + assumption ledger + Arm64 handoff):
+# Replay all 14 Rust-to-C2SP Lean 4 API proof suites (100% of `blake3-servil-core`, dev + release + assumption ledger + Arm64 handoff):
 python3 tools/verify/local.py --profile api --jobs 4
 
 # Replay assembly-kernel proofs (single fast ISA, Linux 16 GiB non-wide x86, or macOS subset):
@@ -70,13 +70,13 @@ python3 tools/verify/local.py --profile full --jobs 4 --log-dir "$HOME/tmp/blake
 | Profile | What a successful run checks | Additional tools (beyond Python 3.12+) | Typical wall-clock |
 |---|---|---|---|
 | `fast` | Lean 4 specs, Lean→Z3 spec sync, `unsafe`/`debug_assert!` audit, crash-only MIR Drop audit, verifier self-tests | `z3-solver >= 4.15` (venv), Lean 4 + `leanexport` + `leanchecker-paranoid`, `rustup` (with standard targets or `--install-targets`) | ~1.5 min (Apple M6) |
-| `api` | Existing Rust API proofs for covered `blake3-servil-core` entry points and `std::io` adapters (`dev` + `release`), assumption ledger (`--guarantee`), and Arm64 release machine-code handoff (`--arm-chunk`) | `rustup`, `cargo`, `curl`, `zstd`, GNU `timeout -k`, `z3-solver >= 4.15` in a venv (supported hosts: Linux x86-64/arm64, Apple Silicon macOS) | ~6–15 min (warm cache) |
+| `api` | All 14 Rust-to-C2SP Lean 4 API proof suites covering 100% (`89/89`) of `blake3-servil-core`'s public API and `blake3-servil-multithreaded`'s `std::io`, owning-batch, and lane/wire/fold wrappers (475 claims, 285 planted controls, `dev` + `release`), assumption ledger (`--guarantee`), and Arm64 release machine-code handoff (`--arm-chunk`) | `rustup`, `cargo`, `curl`, `zstd`, GNU `timeout -k`, `z3-solver >= 4.15` in a venv (supported hosts: Linux x86-64/arm64, Apple Silicon macOS) | ~6–15 min (warm cache) |
 | `kernels` | Assembled machine code vs. the Lean 4 BLAKE3 formalization across AArch64, x86-64, Cortex-M, and covered RISC-V shapes | `z3-solver >= 4.15`, Clang/LLVM >= 17 (`llvm-objdump`, `ld.lld`); Linux + >= 24 GiB RAM for full matrix | 7.5 s (`thumb`) to ~45 min (full) |
 | `full` | `fast` → `api` → `kernels` in strict serial order | Union of the above | ~1 hour |
 
 **No silent skips:** `local.py` fails closed in `--doctor` if any prerequisite for the requested profile is missing rather than silently dropping checks. Any reduced-coverage opt-out (`--no-mir`, `--no-arm-chunk`, `--x86-no-wide`, `--x86-representative`, `--sme2-fast`, `--darwin-kernels`) must be passed explicitly and is printed as `OMITTED:` in the final summary and `summary.json`. Pass `--log-dir <new-dir>` (must not exist yet and must be outside the repository checkout) to archive per-step logs. A zero exit status means every planned step succeeded; exit 1 means a prerequisite or proof failed; exit 2 means invalid flags or log-dir path.
 
-The [quality manual](docs/quality-manual.md#proofs) and [`tools/verify/api/README.md`](tools/verify/api/README.md) list every underlying script, exact case count, pinned toolchain version, assumption, and planted-fault control (including `tools/verify/api/run.py --controls` and `--require-closed`, which fails while any open premise remains in the assumption ledger).
+The [live verification scorecard](docs/verification-scorecard.md), the [quality manual](docs/quality-manual.md#proofs), and [`tools/verify/api/README.md`](tools/verify/api/README.md) list every underlying script, exact claim and case count, pinned toolchain version, assumption, and planted-fault control (including `tools/verify/api/run.py --controls` and `--require-closed`, which fails while any open premise remains in the assumption ledger).
 
 ## What we check, and where each check stops
 
@@ -90,7 +90,7 @@ The [quality manual](docs/quality-manual.md#proofs) and [`tools/verify/api/READM
 | Supply chain | The shipped libraries have no third-party runtime or build dependencies. Even constant-time comparison is our own, in [`src/ct.rs`](src/ct.rs). | The Rust compiler, the system C library, and development tools. |
 | Correctness & security audits | Every change gets an independent AI review from a different model family; before each release, multiple independent model families run [simplicity](https://github.com/servil-software-factory/.github/blob/main/manual/simplicity-audit-prompt.md) and [pre-registered security audits](https://github.com/servil-software-factory/.github/blob/main/manual/07-preregistered-audits.md) with prompts and raw transcripts published. | What the models notice with those prompts; audits work alongside tests and proofs. |
 
-The assembly proofs cover kernels used on Linux and Windows x86-64, macOS and Linux AArch64, and bare-metal targets sharing those kernels; we tune the primary desktop and server targets on dedicated hardware. RISC-V 64 (RV64I and covered RVV VLEN 128/256 shapes) and Arm Cortex-M (Thumb-2 and Helium MVE) kernels meet the same Z3 formal-check and CI/QEMU correctness bar, without dedicated-hardware tuning.
+The assembly proofs cover kernels used across Tier 1 targets (Linux and Windows x86-64, macOS and Linux AArch64, and bare-metal targets sharing those kernels, all tuned on dedicated hardware) and Tier 2 targets sharing those kernels (Intel macOS, Windows AArch64, and FreeBSD, OpenBSD, and NetBSD — including execute-only `.text` / XOM-safe `.rodata` schedules across all AArch64 kernels for OpenBSD/arm64). Tier 2 RISC-V 64 (RV64I and covered RVV VLEN 128/256 shapes) and bare-metal Arm Cortex-M (Thumb-2 and Helium MVE) kernels meet the same Z3 formal-check and CI/QEMU correctness bar, without dedicated-hardware tuning.
 
 ## Audits you can read
 
@@ -100,7 +100,9 @@ The question matters as much as the model. Across fourteen audits of one release
 
 A separate [simplicity audit](https://github.com/servil-software-factory/.github/blob/main/manual/simplicity-audit-prompt.md) looks only for things to delete.
 
-- [Published audits: plans, prompts, transcripts, and reports](https://github.com/servil-software-factory/BLAKE3/tree/next/audits)
+- [Live formal-verification scorecard (`docs/verification-scorecard.md`)](docs/verification-scorecard.md)
+- [`v0.22.0` pre-registered 3-family security audit (`audits/v0.22.0/REPORT.md`, 54 runs)](audits/v0.22.0/REPORT.md) and [`v0.22.0-addendum` (`audits/v0.22.0-addendum/REPORT.md`, 12 runs)](audits/v0.22.0-addendum/REPORT.md)
+- [All published audits: plans, prompts, transcripts, and reports](https://github.com/servil-software-factory/BLAKE3/tree/next/audits)
 - [Pre-registered audits and their fixes](https://github.com/servil-software-factory/BLAKE3/issues?q=in%3Atitle+%22pre-registered%22)
 - [All audit issues](https://github.com/servil-software-factory/BLAKE3/issues?q=in%3Atitle+audit)
 - [Simplicity audits](https://github.com/servil-software-factory/BLAKE3/issues?q=in%3Atitle+simplicity)

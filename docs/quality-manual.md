@@ -1,7 +1,8 @@
 # The quality manual: every check, and how to run it
 
 This manual is for experts and maintainers: it lists every step we have
-taken to make blake3-servil compute correct digests and stay
+taken to make BLAKE3-Servil (`blake3-servil-core` and
+`blake3-servil-multithreaded`) compute correct digests and stay
 memory-safe, with the command that reproduces it, what it rests on, the
 bugs it found, and what formal verification we have tried. For the
 overview, read [QUALITY.md](../QUALITY.md) first; for the organization-wide
@@ -39,7 +40,7 @@ release's measure of assurance.
 | File name replaced after the file is opened | every path in `b3sum` (`servil-software-factory/b3sum`) hashes the file already open; direct reads reopen that descriptor through procfs | a coherent snapshot against concurrent writes to that inode: a file changed while it is hashed can give the hash of bytes it never held (`servil-software-factory/b3sum`, #443) |
 | Incomplete output, or empty verification input, reported as success | output errors propagated; each checkfile must contain a line, and each invalid line fails | complete directory verification or authentication of the expected digests |
 | A tree built from parts that are not BLAKE3's subtrees, or joined in the wrong place, gives a hash that is no BLAKE3 hash | `TreeHasher` names a whole subtree by level and index and types the message's last subtree apart (`Cv`, `LastCv`); each value carries its place, and every join and the root compare places and the message's length in every build. `tests/tree_shape.rs`: 4,032 trees equal official BLAKE3, each wrong shape refused; within 16 chunks, every pairing of values (9,889) is taken if and only if a rule written apart from the library's makes the two children of one parent; three examples must fail to compile, each for its named reason | that the bytes handed over are the message's bytes at the place named; a place a program gives a stored value itself (`Cv::at`) |
-| A `b3sum` protection lost in a later change | `tools/b3sum_controls.py` in [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum) takes eleven of them out one at a time in CI; the test for each must fail | protections it does not list |
+| A `b3sum` protection lost in a later change | `tools/b3sum_controls.py` in [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum) takes twenty of them out one at a time in CI; the test for each must fail | protections it does not list |
 
 The rows from the Pipeline's model on are additions for 0.10.0. The I/O
 ones change production behavior; their fault controls are described below.
@@ -469,9 +470,11 @@ AVX2, and AVX-512 entries), which hashes an input of one chunk or less to its
 root in one call, is proved for every input: 0 to 15 whole blocks before
 the last, every last-block length byte and every flags byte, even with
 CHUNK_START already set (`prove_x86.py chunk_root`, 48 cases across 3 ISAs,
-plus 3 `root32` 32-byte-input entries). The
-[Rust caller proof](../tools/verify/api/README.md#one-chunk-on-x86-64)
-checks the split and true length above the native shims. BLAKE3-Servil's wide AVX-512 kernels (`c/blake3_avx512_32.S`: k32
+plus 3 `root32` 32-byte-input entries). The pure-Rust x86-64 scalar core
+is proved in Lean 4 (`x86_scalar`, `tools/verify/api/x86_scalar_check.py`)
+and the Zen 5 rolled-scalar + `vpermd` assembly kernel
+(`c/blake3_zen5_scalar_x86-64_unix.S`) is proved in Z3 (`prove_x86.py`);
+the older `--x86-chunk` suite was retired per `#748`/`#764`. BLAKE3-Servil's wide AVX-512 kernels (`c/blake3_avx512_32.S`: k32
 and p32, 32 inputs with incrementing or fixed counters, and p16, 16
 inputs) are proved for every input byte, key, counter, flags and last
 length, at every block count from 1 to 16 and every entry alignment
@@ -510,10 +513,13 @@ cases; `vl = 2`, other VLEN-256 values, and VLEN ≥ 512 remain unproved at the
 Z3 layer. Open at the kernel layer: counts or shapes outside each harness's
 stated contract.
 
-Above the assembly kernels, covered Rust entry points in `blake3-servil-core`
-and the `std::io` / owning-batch wrappers in `blake3-servil-multithreaded` (`threads/`)
-are verified by the **Rust-to-C2SP Lean 4 API proof suites** under
-`tools/verify/api/` (see [`tools/verify/api/README.md`](../tools/verify/api/README.md)),
+Above the assembly kernels, **100% (`89/89`)** of `blake3-servil-core`'s
+public Rust API (enforced by CI) and `blake3-servil-multithreaded`'s
+`std::io`, owning-batch, and lane/wire/fold wrappers (`threads/`)
+are verified by the **14 Rust-to-C2SP Lean 4 API proof suites** (475 proved
+claims, 285 planted-fault controls; live inventory in
+[`docs/verification-scorecard.md`](verification-scorecard.md) and
+[`tools/verify/api/README.md`](../tools/verify/api/README.md)),
 using Charon `0.1.341` + Aeneas `nightly-2026.12.12-b89ab1e` + Rust
 `nightly-2026-11-25` + Lean `4.36.0` in both `dev` and `release` profiles with
 dual independent kernel replay (`leanchecker` and `leanchecker-paranoid`) and
@@ -665,9 +671,9 @@ python3 tools/verify/lean/emit.py            # Z3 compress.json & Generic.lean m
 python3 tools/unsafe_reasons.py              # Sound:/Debug-only: rationale audit
 python3 -I -B tools/verify/check_mir_drops.py --group standard  # crash-only MIR Drop audit (Sme2Turn & Failed only)
 
-# Layer 2 — Rust-to-C2SP Lean 4 API proofs (dev + release + dual kernel replay):
+# Layer 2 — Rust-to-C2SP Lean 4 API proofs (14 suites, 475 claims, dev + release + dual kernel replay):
 python3 -I -B tools/verify/api/run.py --suite all --jobs 4 --arm-chunk --guarantee
-# Optional 226 planted Rust fault controls (hours): add --controls
+# Optional 285 planted Rust fault controls (hours): add --controls
 
 # Layer 3 — Z3 symbolic assembly & machine-code kernel proofs:
 python3 tools/verify/prove_hybrid.py         # AArch64 NEON/hybrid (579 cases; Linux ELF)
@@ -1124,7 +1130,7 @@ BLAKE3-Servil's concrete checks and measured numbers:
 
 ## Open items and platform coverage
 
-Pre-registered multi-family AI security audits cover the v0.21.0 release ([`audits/v0.21.0/`](../audits/v0.21.0/) and [`audits/v0.21.0-addendum/`](../audits/v0.21.0-addendum/)).
+Pre-registered multi-family AI security audits cover the v0.22.0 release ([`audits/v0.22.0/`](../audits/v0.22.0/) and [`audits/v0.22.0-addendum/`](../audits/v0.22.0-addendum/), 66 runs across Anthropic, Google, and OpenAI; prior v0.21.0 audits remain archived under [`audits/v0.21.0/`](../audits/v0.21.0/) and [`audits/v0.21.0-addendum/`](../audits/v0.21.0-addendum/)).
 The test suites run on Apple M6 Macs under macOS, on an AmpereOne VM
 under Linux, on x86-64 servers (AMD Zen 3 and Zen 5, Intel Ice Lake),
 and on CI's hosted machines. Under Linux we do not currently have a

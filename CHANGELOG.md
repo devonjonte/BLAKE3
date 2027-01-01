@@ -36,7 +36,7 @@ Pre-1.0 breaking API refinements and crate rename are listed under
     redundant `Batch::{as_part, blocks, message_blocks}` accessors.
 - **Eager `initialize()`, crash-only zero-I/O fail-stop, and hex removal (`f4cbe087`, `373af052`, `d284d95e`, `e64171cf`):**
   - Removed hex encoding/decoding helpers (`Hash::to_hex`, `Hash::from_hex`,
-    `HexError`; use standard hex crates or `Display`/`Debug`).
+    `HexError`; use standard hex crates or `Debug`).
   - Enforced eager `initialize()` (or `initialize_multithreaded(...)`) before
     hashing or constructing prepared hashers; removed lazy startup probes,
     stderr fail-stop I/O, and OS watchdogs across all platforms (`abort()` on

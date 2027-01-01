@@ -1,6 +1,6 @@
 # Standalone Lean 4 API Specification for `blake3-servil-core`
 
-This directory contains a standalone, Mathlib-free, Aeneas-free Lean 4 specification of the public cryptographic API of `blake3-servil-core` (`0.21.0+`), built directly on [`c2sp/BLAKE3/Blake3.lean`](../../c2sp/BLAKE3/Blake3.lean).
+This directory contains a standalone, Mathlib-free, Aeneas-free Lean 4 specification of the public cryptographic API of `blake3-servil-core` (`0.22.0`), built directly on [`c2sp/BLAKE3/Blake3.lean`](../../c2sp/BLAKE3/Blake3.lean).
 
 ## Purpose (#371)
 
@@ -18,7 +18,7 @@ Downstream formally verified Rust crates (such as `blincs-verified`, `git-bolt`,
 | File | Role |
 |---|---|
 | `Blake3ServilCore.lean` | Normative Lean 4 specification anchored to `c2sp/BLAKE3/Blake3.lean` + downstream `CoreApiContract` |
-| `Theorems.lean` | 25+ machine-checked theorems including single-block XOF equivalence (`compressAt_eq_xof_for_counter_lt_2_58`), chain composition, streaming chunk-partition invariance, `.on_this_core()` transparency, and `spec_satisfies_contract` |
+| `Theorems.lean` | 26 machine-checked theorems including single-block XOF equivalence (`compressAt_eq_xof_for_counter_lt_2_58`), direct C2SP key-derivation composition (`treeHasher_deriveKey_eq_c2sp`), chain composition, streaming chunk-partition invariance, `.on_this_core()` transparency, and `spec_satisfies_contract` |
 | `AxiomCheck.lean` | Strict axiom audit (`[propext, Classical.choice, Quot.sound]` only; zero `sorryAx`, zero `Lean.ofReduceBool`) |
 | `Tests.lean` | Executable conformance runner verifying exact `23` official lengths (`n <= 4096`) x 3 modes in `test_vectors/test_vectors.json` plus all `Compressor`, `TreeHasher`, `Hasher`, and `OutputReader` helpers |
 | `check.py` | Fail-closed checker (`lean -DwarningAsError=true` + `leanchecker` + exact claim inventory axiom audit + mandatory `leanexport`/`leanchecker-paranoid` replay + `Tests.lean`) |

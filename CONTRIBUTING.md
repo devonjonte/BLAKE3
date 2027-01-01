@@ -340,7 +340,7 @@ found complete. A candidate lands once:
   Mini M6 that runs timing jobs alone), over every cell (`--cells all`:
   about twenty-five minutes there, queued **after** fast gates and Rule 2
   review pass so superseded drafts never waste timing-host hours).
-  Changes outside benchmarked library code (`capi/`, tests,
+  Changes outside benchmarked library code (tests,
   tools, CI, docs) do not require `cells` in `tools/land.py`. The Mac
   check is a job queued through the shared exchange
   (`tools/runner/README.md`, "Running a job"), and
@@ -467,7 +467,7 @@ it takes and ticks each step:
    run `python3 tools/release_publish.py COMMIT --previous PREV_TAG`
    (dry-run first, then `--execute`) to verify `tools/release-check.py`,
    fast-forward `main`, push the `git-bolt` digest-bound tag
-   (`vX.Y.Z+blake3-<64-hex>`), publish all three library crates in
+   (`vX.Y.Z+b3-<52-base32>`), publish all three library crates in
    topological order from the dry-run's staged checkout, verify crates.io
    byte-for-byte (`tools/release_artifacts.py TAG --published`), and
    create/publish the immutable GitHub Release. What it enforces:
@@ -476,16 +476,14 @@ it takes and ticks each step:
      at the first that fails: `blake3-servil-version` (`version/`),
      `blake3-servil-core` (the repository root), `blake3-servil-multithreaded`
      (`threads/`). The command-line tool (`b3sums`) is released from
-     [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum). Each is `cargo publish --locked --no-verify` with the
+     [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum)
+     (and the deprecated/experimental C wrapper lives separately in
+     `servil-software-factory/blake3-servil-c`, not supported). Each is `cargo publish --locked --no-verify` with the
      dry-run's `--manifest-path` and `--target-dir` and the one `-p` name.
      (`--frozen` cannot publish: it forbids the request to the registry,
      as 0.10.0's first attempt found. The dry-run has built each package,
      and `python3 tools/release_artifacts.py TAG --published` then holds
-     what crates.io serves to the commit.) The C package has
-     `publish = false` and ships as libraries;
-   - no archive of the C library: its build is not reproducible, so a
-     published one could not be checked against the source as the other
-     artifacts are. Users build it (`capi/README.md`);
+     what crates.io serves to the commit.);
    - the GitHub release, its text the CHANGELOG entry: made as a draft,
      every file attached, then published. Published, its files and its
      tag are frozen (the repository's immutable releases), so nothing is
