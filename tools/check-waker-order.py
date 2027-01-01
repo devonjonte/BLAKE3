@@ -65,7 +65,25 @@ mod park_sync {
     #[inline(always)] pub fn seq_fence() { fence(Ordering::SeqCst); }
 }
 mod park;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+mod sme2_park;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+struct ProbeSource {
+    has_tasks: bool,
+    published: AtomicUsize,
+    claimed: AtomicUsize,
+}
+
+impl sme2_park::SourceWait for ProbeSource {
+    #[inline(always)] fn carries_tasks(&self) -> bool { self.has_tasks }
+    #[inline(always)] fn published(&self) -> &AtomicUsize { &self.published }
+    #[inline(always)] fn claimed(&self) -> &AtomicUsize { &self.claimed }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) static SME2_PARK: sme2_park::Sme2Park = sme2_park::Sme2Park::new();
+#[unsafe(no_mangle)]
+pub(crate) static REGISTRY: sme2_park::SlotRegistry<ProbeSource> = sme2_park::SlotRegistry::new();
 
 #[unsafe(no_mangle)]
 pub(crate) fn register_then_recheck(
@@ -83,9 +101,8 @@ pub(crate) fn park_then_recheck(park: &park::Park, worker: usize, published: &At
 }
 
 #[unsafe(no_mangle)]
-pub(crate) fn sme2_then_recheck(flag: &AtomicBool, published: &AtomicUsize) -> bool {
-    // SME2_ADVERTISEMENT
-    published.load(Ordering::Acquire) != 0
+pub(crate) fn sme2_then_recheck() -> bool {
+    SME2_PARK.announce_then_recheck(&REGISTRY)
 }
 """
 
@@ -100,6 +117,7 @@ class CheckResult(NamedTuple):
     verdict: Verdict
     detail: str
     missing_fence_after_announce: bool = False
+    rcpc_count: int = 0
 
 
 class Symbol(NamedTuple):
@@ -727,7 +745,7 @@ def check_cfg(obj_bytes, function, announce):
         return CheckResult(Verdict.UNORDERED, unord_ann, missing_fence_after_announce=True)
     if unord_unann is not None:
         return CheckResult(Verdict.UNORDERED, unord_unann, missing_fence_after_announce=False)
-    return CheckResult(Verdict.ORDERED, f"{len(seen_rcpc)} reachable RCpc load(s) ordered")
+    return CheckResult(Verdict.ORDERED, f"{len(seen_rcpc)} reachable RCpc load(s) ordered", rcpc_count=len(seen_rcpc))
 
 
 def verify_function(fenced_obj, unfenced_obj, function, announce):
@@ -747,39 +765,28 @@ def verify_function(fenced_obj, unfenced_obj, function, announce):
 
 def main():
     src = Path(__file__).resolve().parents[1] / "threads/src"
-    sources = {name: (src / name).read_text() for name in ("aligned.rs", "waker.rs", "park.rs")}
-    # Reuse the actual SME2 announcement; compile only this prelude, not
-    # the hardware-dependent worker loop (which needs the Apple SDK).
-    lanes = (src / "lanes.rs").read_text()
-    advertisement = re.search(
-        r"(SME2_PARKED\.store\(true, Ordering::SeqCst\);\s+"
-        r"core::sync::atomic::fence\(Ordering::SeqCst\);)\s+if sources::visible\(true\)",
-        lanes,
-    )
-    if advertisement is None:
-        raise SystemExit("sleep ordering: SME2 must order its announcement before the work re-check")
-    probe = PROBE.replace("// SME2_ADVERTISEMENT", advertisement[1].replace("SME2_PARKED", "flag"))
+    sources = {name: (src / name).read_text() for name in ("aligned.rs", "waker.rs", "park.rs", "sme2_park.rs")}
     paths = {
-        "waker.rs": [("register_then_recheck", "stlr")],
-        "park.rs": [("park_then_recheck", "ldsetal")],
-        "probe.rs": [("sme2_then_recheck", "stlrb")],
+        "waker.rs": [("register_then_recheck", "stlr", "seq_fence();")],
+        "park.rs": [("park_then_recheck", "ldsetal", "seq_fence();")],
+        "sme2_park.rs": [("sme2_then_recheck", "stlrb", "fence(Ordering::SeqCst);")],
     }
     with tempfile.TemporaryDirectory(prefix="sleep-order-") as tmp:
         directory = Path(tmp)
-        sources["probe.rs"] = probe
+        sources["probe.rs"] = PROBE
         obj = compile_probe(sources, directory)
         for name, checks in paths.items():
-            if name in ("park.rs", "waker.rs"):
-                fence = "seq_fence();"
-            else:
-                fence = "core::sync::atomic::fence(Ordering::SeqCst);"
-            if sources[name].count(fence) != 1:
-                raise SystemExit(f"sleep ordering: expected one SeqCst fence in {name}")
-            unfenced = compile_probe({**sources, name: sources[name].replace(fence, "")}, directory)
-            for function, announce in checks:
-                verify_function(obj, unfenced, function, announce)
+            for function, announce, fence in checks:
+                if sources[name].count(fence) != 1:
+                    raise SystemExit(f"sleep ordering: expected one SeqCst fence in {name}")
+                unfenced = compile_probe({**sources, name: sources[name].replace(fence, "")}, directory)
+                pos, _ = verify_function(obj, unfenced, function, announce)
+                if function == "sme2_then_recheck" and pos.rcpc_count < 3:
+                    raise SystemExit(
+                        f"sleep ordering: expected >= 3 reachable RCpc loads in sme2_park::SlotRegistry::visible, got {pos.detail}"
+                    )
                 print(
-                    f"sleep ordering: {function} binary CFG-ordered ({announce}/dmb ish/RCpc); "
+                    f"sleep ordering: {function} binary CFG-ordered ({announce}/dmb ish/RCpc; {pos.detail}); "
                     f"unfenced control has syntactic path missing dmb ish"
                 )
 

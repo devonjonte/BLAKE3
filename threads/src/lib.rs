@@ -328,6 +328,7 @@ mod lanes;
 mod park;
 mod pipeline;
 mod pipeline_wire;
+mod sme2_park;
 mod waker;
 
 #[cfg(test)]

@@ -933,6 +933,27 @@ class CheckWakerOrderBinaryTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 cwo.verify_function(pos, neg, "f", "stlr")
 
+    def test_check_cfg_reports_structured_rcpc_count(self):
+        # Structured `rcpc_count` tracks distinct reachable ordered RCpc loads
+        # (host-independent Mach-O test; `tools/check-waker-order.py` enforces
+        # `pos.rcpc_count >= 3` on compiled `threads/src/sme2_park.rs`).
+        three_loads = build_macho_arm64(
+            [STLRB_W8_X0, DMB_ISH, LDAPR_X8_X0, LDAPR_X8_X0, LDAPR_X8_X0, RET],
+            [("_f", 0)],
+        )
+        res = cwo.check_cfg(three_loads, "f", "stlrb")
+        self.assertEqual(res.verdict, Verdict.ORDERED)
+        self.assertEqual(res.rcpc_count, 3)
+
+        unfenced = build_macho_arm64(
+            [STLRB_W8_X0, LDAPR_X8_X0, LDAPR_X8_X0, LDAPR_X8_X0, RET],
+            [("_f", 0)],
+        )
+        pos, neg = cwo.verify_function(three_loads, unfenced, "f", "stlrb")
+        self.assertEqual(pos.rcpc_count, 3)
+        self.assertEqual(neg.verdict, Verdict.UNORDERED)
+        self.assertEqual(neg.rcpc_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

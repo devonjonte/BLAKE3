@@ -106,7 +106,9 @@ use crate::throughput::{Cv as ChainingValue, LastCv, TreeHasher, level_of};
 use crate::{CHUNK_LEN, Hash};
 #[cfg(test)]
 use crate::{Hasher, KEY_LEN};
-use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// Inputs below this length are hashed on the calling thread. Every call
@@ -3534,7 +3536,7 @@ fn forked() -> ! {
 /// for tests: the SME2 thread's start, its name freed as it begins, fell
 /// inside a test's allocation window when only the workers were waited for).
 pub(crate) fn all_workers_parked() -> bool {
-    POOL.get().is_some_and(|pool| at_rest(pool.park.parked_count(), pool.workers(), pool.sme2, SME2_PARKED.load(Ordering::SeqCst)))
+    POOL.get().is_some_and(|pool| at_rest(pool.park.parked_count(), pool.workers(), pool.sme2, SME2_PARK.is_parked()))
 }
 
 /// Every one of the pool's threads parked: its workers, and its SME2
@@ -3797,10 +3799,10 @@ pub(crate) mod sources {
 
     /// Sources registered at once. A stream or a job that finds none free
     /// is hashed on its own thread.
-    pub(super) const SLOTS: usize = 64;
+    #[cfg(test)]
+    pub(super) const SLOTS: usize = crate::sme2_park::SLOTS;
 
-    static REGISTERED: [AtomicPtr<Source>; SLOTS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; SLOTS];
-    static ACTIVE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static REGISTRY: crate::sme2_park::SlotRegistry<Source> = crate::sme2_park::SlotRegistry::new();
     /// Pipelines open: workers spin a while for more work only when some are.
     static OPEN: Aligned128<AtomicUsize> = Aligned128(AtomicUsize::new(0));
 
@@ -3904,15 +3906,11 @@ pub(crate) mod sources {
 
         /// Register for the workers: the slot, or None when all are taken.
         pub(crate) fn register(&'static self) -> Option<usize> {
-            let ptr = self as *const Source as *mut Source;
-            let slot = (0..SLOTS).find(|&i| REGISTERED[i].compare_exchange(core::ptr::null_mut(), ptr, Ordering::SeqCst, Ordering::Relaxed).is_ok())?;
-            ACTIVE.fetch_or(1 << slot, Ordering::SeqCst);
-            Some(slot)
+            REGISTRY.register(self)
         }
 
         pub(crate) fn unregister(slot: usize) {
-            ACTIVE.fetch_and(!(1 << slot), Ordering::SeqCst);
-            REGISTERED[slot].store(core::ptr::null_mut(), Ordering::SeqCst);
+            REGISTRY.unregister(slot);
         }
 
         /// Record whether the publishing `Pipeline` thread is currently copying
@@ -4095,7 +4093,7 @@ pub(crate) mod sources {
         }
 
         fn waiting(&self) -> usize {
-            self.finish.published.load(Ordering::Acquire).saturating_sub(self.claimed.load(Ordering::Acquire))
+            crate::sme2_park::SourceWait::waiting(self)
         }
 
         /// Wake a parked worker for a task this stream has published that no
@@ -4138,13 +4136,13 @@ pub(crate) mod sources {
         /// (tests).
         #[cfg(test)]
         pub(crate) fn active(slot: usize) -> bool {
-            ACTIVE.load(Ordering::SeqCst) & (1 << slot) != 0
+            REGISTRY.is_active(slot)
         }
 
         /// Whether `slot` holds a source's pointer (tests).
         #[cfg(test)]
         pub(crate) fn registered(slot: usize) -> bool {
-            !REGISTERED[slot].load(Ordering::SeqCst).is_null()
+            REGISTRY.is_registered(slot)
         }
 
         /// Count `n` of the caller's job's pieces finished (their outputs
@@ -4238,25 +4236,32 @@ pub(crate) mod sources {
         OPEN.load(Ordering::Relaxed) > 0
     }
 
+    impl crate::sme2_park::SourceWait for Source {
+        #[inline(always)]
+        fn carries_tasks(&self) -> bool {
+            !self.actions.is_empty()
+        }
+
+        #[inline(always)]
+        fn published(&self) -> &AtomicUsize {
+            &self.finish.published.0
+        }
+
+        #[inline(always)]
+        fn claimed(&self) -> &AtomicUsize {
+            &self.claimed.0
+        }
+    }
+
     /// The first registered source for which `f` says yes.
     fn find(f: impl FnMut(&'static Source) -> bool) -> bool {
-        find_from(0, f).is_some()
+        REGISTRY.find(f)
     }
 
     /// The slot of the first registered source for which `f` says yes, in
     /// a walk of the slots from `start` up and then of those below it.
-    fn find_from(start: usize, mut f: impl FnMut(&'static Source) -> bool) -> Option<usize> {
-        let mut active = ACTIVE.load(Ordering::SeqCst).rotate_right(u32::try_from(start).expect("start fits in u32"));
-        while active != 0 {
-            let slot = (active.trailing_zeros() as usize + start) % SLOTS;
-            active &= active - 1;
-            let ptr = REGISTERED[slot].load(Ordering::Acquire);
-            // Sound: sources are never freed (they are recycled).
-            if !ptr.is_null() && f(unsafe { &*ptr }) {
-                return Some(slot);
-            }
-        }
-        None
+    fn find_from(start: usize, f: impl FnMut(&'static Source) -> bool) -> Option<usize> {
+        REGISTRY.find_from(start, f)
     }
 
     /// The items a worker takes lowest slot first before it takes one in
@@ -4529,7 +4534,7 @@ pub(crate) mod sources {
 
     /// Whether any source has work waiting (`streams`: any stream or pipeline).
     pub(crate) fn visible(streams: bool) -> bool {
-        find(|source| (!streams || source.carries_tasks()) && source.waiting() > 0)
+        REGISTRY.visible(streams)
     }
 
     /// Like [`visible(false)`], ignoring only `skipped_src` while `me` holds
@@ -5126,7 +5131,7 @@ fn sme2_main() {
 }
 
 fn sme2_serve() -> ! {
-    assert!(SME2_THREAD.set(std::thread::current()).is_ok(), "one SME2 thread");
+    SME2_PARK.set_thread(std::thread::current());
     loop {
         if let Some(item) = sources::take_stream_item() {
             match item {
@@ -5140,28 +5145,15 @@ fn sme2_serve() -> ! {
             continue;
         }
         // Park as a worker does: the flag, one more look, the token.
-        SME2_PARKED.store(true, Ordering::SeqCst);
-        core::sync::atomic::fence(Ordering::SeqCst);
-        if sources::visible(true) {
-            SME2_PARKED.store(false, Ordering::SeqCst);
-            continue;
-        }
-        while SME2_PARKED.load(Ordering::SeqCst) {
-            std::thread::park();
-        }
+        SME2_PARK.park_unless_visible(&sources::REGISTRY);
     }
 }
 
 /// The SME2 thread, and whether it is parked: every publish wakes it first.
-static SME2_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
-static SME2_PARKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static SME2_PARK: crate::sme2_park::Sme2Park = crate::sme2_park::Sme2Park::new();
 
 fn wake_sme2() {
-    if SME2_PARKED.swap(false, Ordering::SeqCst) {
-        if let Some(thread) = SME2_THREAD.get() {
-            thread.unpark();
-        }
-    }
+    SME2_PARK.wake();
 }
 
 /// For tests that must reach the pool: the call this thread made since

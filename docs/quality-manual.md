@@ -33,7 +33,7 @@ release's measure of assurance.
 |---|---|---|
 | Wrong kernel output, out-of-bounds access, secret-dependent branch/address | proofs over assembled kernels under stated contracts; planted bad kernels rejected | correctness of all Rust callers, every toolchain's output, or the processor |
 | Worker reads state after its owner frees it | Worker-facing `PipeSlot` (`Source`, `WakerSlot`, and monotonic group completion lines) lives for the process; per-Pipeline `PipeStorage` (`Rooms`, groups, pieces, slots) is freed after all dispatched work publishes completion, the Pipeline drops, and the last surviving `Room` drops (zero-copy borrowed slices go through safe `Pipeline::scope`, which drains workers before returning), with every `&PipeStorage` borrow ending before the worker's completion atomic | weak-memory execution and schedules outside Shuttle's SeqCst model |
-| A wait loses a wake or races on a waker | Shuttle checks the production finish/park/waker modules; `tools/check-waker-order.py` compiles Apple Arm64 wait-handshake probes (`WakerSlot`, `Park`, and `sme2_serve`'s announcement/fence paired with a synthetic Acquire load) and verifies their binary CFG fences against `RCpc` loads, rejecting unfenced controls | every possible schedule, or weak-memory paths outside those compiled probes (such as `sources::visible` inside `sme2_serve`) |
+| A wait loses a wake or races on a waker | Shuttle checks the production finish/park/waker modules; `tools/check-waker-order.py` compiles the standalone Apple Arm64 wait-handshake modules (`WakerSlot`, `Park`, and `Sme2Park::announce_then_recheck` + `SlotRegistry::visible(true)` directly from `threads/src/sme2_park.rs`) and verifies every reachable `RCpc` load on their binary CFG is separated by `dmb ish`, rejecting unfenced controls | every possible schedule, or weak-memory paths outside those compiled wait handshakes |
 | The Pipeline hands a result, a Room or a storage over too early, or loses a wake | Shuttle runs the whole of `pipeline.rs` against a stand-in pool; seventeen planted faults each make that model fail | schedules not tried, weak-memory execution, and the pool itself, which the model replaces |
 | An `unsafe` block rests on a reason no one wrote down | every `unsafe` block across all shipped crates (`version`, `core`, `threads`) and build scripts carries a `// Sound:` comment verified by `tools/unsafe_reasons.py` (0 undocumented blocks) | that each stated reason is true: they are read by people and by the audits, not proved |
 | Kernel still writes an I/O buffer after error recovery frees it | failed `io_uring_enter` aborts before recovery or unwind; a ring dropped with reads in flight aborts; a panic in `b3sum` (`servil-software-factory/b3sum`) aborts | every other lifetime or cancellation path |
@@ -515,8 +515,8 @@ kernel layer: counts or shapes outside each harness's stated contract.
 Above the assembly kernels, **100% (`92/92`)** of `blake3-servil-core`'s
 public Rust API (enforced by CI) and `blake3-servil-multithreaded`'s
 `std::io`, owning-batch, and lane/wire/fold wrappers (`threads/`)
-are verified by the **14 Rust-to-C2SP Lean 4 API proof suites** (481 proved
-claims, 288 planted-fault controls; live inventory in
+are verified by the **14 Rust-to-C2SP Lean 4 API proof suites** (485 proved
+claims, 292 planted-fault controls; live inventory in
 [`docs/verification-scorecard.md`](verification-scorecard.md) and
 [`tools/verify/api/README.md`](../tools/verify/api/README.md)),
 using Charon `0.1.341` + Aeneas `nightly-2026.12.12-b89ab1e` + Rust
@@ -670,9 +670,9 @@ python3 tools/verify/lean/emit.py            # Z3 compress.json & Generic.lean m
 python3 tools/unsafe_reasons.py              # Sound:/Debug-only: rationale audit
 python3 -I -B tools/verify/check_mir_drops.py --group standard  # crash-only MIR Drop audit (Sme2Turn & Failed only)
 
-# Layer 2 — Rust-to-C2SP Lean 4 API proofs (14 suites, 481 claims, dev + release + dual kernel replay):
+# Layer 2 — Rust-to-C2SP Lean 4 API proofs (14 suites, 485 claims, dev + release + dual kernel replay):
 python3 -I -B tools/verify/api/run.py --suite all --jobs 4 --arm-chunk --guarantee
-# Optional 288 planted Rust fault controls (hours): add --controls
+# Optional 292 planted Rust fault controls (hours): add --controls
 
 # Layer 3 — Z3 symbolic assembly & machine-code kernel proofs:
 python3 tools/verify/prove_hybrid.py         # AArch64 NEON/hybrid (579 cases; Linux ELF)
