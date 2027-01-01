@@ -130,19 +130,53 @@ def detect_ram_gib() -> float | None:
     return None
 
 
+def _is_elan_proxy_dir(d: Path) -> bool:
+    if (d / 'elan').is_file():
+        return True
+    try:
+        return (d / 'lean').resolve().name == 'elan'
+    except OSError:
+        return False
+
+
+def _elan_binary_for(d: Path) -> Path | None:
+    if (d / 'elan').is_file():
+        return d / 'elan'
+    try:
+        resolved = (d / 'lean').resolve()
+        if resolved.name == 'elan' and resolved.is_file():
+            return resolved
+    except OSError:
+        pass
+    return None
+
+
 def find_lean_bins() -> tuple[Path | None, Path | None]:
     """Return `(lean_bin_dir, replay_bin_dir)` where `lean_bin_dir` has `lean`+`lake`
     and `replay_bin_dir` has `leanexport`+`leanchecker-paranoid` (needed by `spec/lean/check.py`)."""
     candidates: list[Path] = []
+    elan_candidates: list[Path] = []
     which_lean = shutil.which('lean')
     if which_lean:
-        candidates.append(Path(which_lean).resolve().parent)
-    elan_home = Path(os.environ.get('ELAN_HOME', Path.home() / '.elan'))
-    candidates.append(elan_home / 'bin')
+        which_dir = Path(which_lean).resolve().parent
+        if _is_elan_proxy_dir(which_dir):
+            elan_candidates.append(which_dir)
+        else:
+            # Respect explicit custom non-`elan` Lean toolchains prepended to PATH.
+            candidates.append(which_dir)
+    # Prefer our offline cached Lean 4.36.0 bundle ahead of `elan` proxies so `--doctor`
+    # and proof runs never stall checking or downloading toolchains over the network.
     api_cache = Path.home() / '.cache' / 'blake3-servil-api-verify'
     if api_cache.is_dir():
-        for p in sorted(api_cache.glob('lean-*/bin'), reverse=True):
-            candidates.append(p)
+        cached = sorted(
+            api_cache.glob('lean-*/bin'),
+            key=lambda p: (_parse_version_tuple(p.parent.name) or (), p.parent.name),
+            reverse=True,
+        )
+        candidates.extend(cached)
+    candidates.extend(elan_candidates)
+    elan_home = Path(os.environ.get('ELAN_HOME', Path.home() / '.elan'))
+    candidates.append(elan_home / 'bin')
 
     lean_dir = next((d for d in candidates if (d / 'lean').is_file() and (d / 'lake').is_file()), None)
     replay_candidates = list(candidates)
@@ -229,29 +263,54 @@ def _probe_gnu_timeout() -> str | None:
     return None
 
 
-def probe_environment() -> dict:
+def _probe_lean_version(lean_dir: Path) -> str | None:
+    """Return Lean's first `--version` line without triggering an `elan` download."""
+    if _is_elan_proxy_dir(lean_dir):
+        elan = _elan_binary_for(lean_dir)
+        if elan is not None:
+            rc_e, out_e = _run_probe([str(elan), 'toolchain', 'list'], timeout=5)
+            if rc_e == 0:
+                lines = [ln.strip() for ln in out_e.splitlines() if ln.strip()]
+                if not lines or any('no installed toolchains' in ln.lower() for ln in lines):
+                    return None
+                has_active = bool(os.environ.get('ELAN_TOOLCHAIN')) or any('(default)' in ln or '(override)' in ln for ln in lines)
+                if not has_active:
+                    return None
+    rc_l, out_l = _run_probe([str(lean_dir / 'lean'), '--version'], timeout=5)
+    return out_l.splitlines()[0] if rc_l == 0 and out_l else None
+
+
+def probe_environment(*, progress: bool = False) -> dict:
     """Inspect local toolchains, Python/Z3 versions, LLVM/Clang, GNU timeout, QEMU, and RAM."""
+    def tick() -> None:
+        if progress:
+            print('.', end='', file=sys.stderr, flush=True)
+
+    if progress:
+        print('Checking local environment', end='', file=sys.stderr, flush=True)
+
     os_name = platform.system()
     arch = platform.machine()
     hb_llvm = _find_homebrew_llvm_bins()
+    tick()
     llvm_extra = find_rustup_llvm_bins()
+    tick()
     lean_dir, replay_dir = find_lean_bins()
 
     rc_z3, out_z3 = _run_probe([sys.executable, '-c', 'import z3; print(z3.get_version_string())'])
     z3_ver = out_z3.splitlines()[-1].strip() if rc_z3 == 0 and out_z3 else None
     z3_tuple = _parse_version_tuple(z3_ver) if z3_ver else None
     z3_ok = bool(z3_tuple is not None and z3_tuple >= MIN_Z3_VERSION)
+    tick()
 
     rc_z3_iso, out_z3_iso = _run_probe([sys.executable, '-I', '-c', 'import z3; print(z3.get_version_string())'])
     z3_iso_ver = out_z3_iso.splitlines()[-1].strip() if rc_z3_iso == 0 and out_z3_iso else None
     z3_iso_tuple = _parse_version_tuple(z3_iso_ver) if z3_iso_ver else None
     z3_isolated_ok = bool(z3_iso_tuple is not None and z3_iso_tuple >= MIN_Z3_VERSION)
+    tick()
 
-    lean_ver = None
-    if lean_dir is not None:
-        rc_l, out_l = _run_probe([str(lean_dir / 'lean'), '--version'])
-        if rc_l == 0:
-            lean_ver = out_l.splitlines()[0]
+    lean_ver = _probe_lean_version(lean_dir) if lean_dir is not None else None
+    tick()
 
     clang_path = _find_tool(('clang-21', 'clang-20', 'clang-19', 'clang-18', 'clang-17', 'clang'), hb_llvm, prepend=True)
     clang_ver = None
@@ -270,6 +329,7 @@ def probe_environment() -> dict:
                 clang_major = vt[0]
         if not clang_is_lean_bundled:
             clang_targets = _probe_clang_targets(clang_path)
+    tick()
 
     objdump_path = _find_tool(('llvm-objdump-19', 'llvm-objdump-18', 'llvm-objdump-17', 'llvm-objdump'), hb_llvm + llvm_extra)
     # Match `x86.tool('ld.lld')`: versioned or unversioned `ld.lld` (never bare `lld`).
@@ -285,9 +345,14 @@ def probe_environment() -> dict:
         if rc_t == 0:
             installed_t = {ln.strip() for ln in out_t.splitlines() if ln.strip()}
             missing_mir_targets = [t for t in STANDARD_MIR_TARGETS if t not in installed_t]
+    tick()
 
     qemu_riscv = os.environ.get('RISCV_QEMU') or shutil.which('qemu-riscv64')
     qemu_arm = os.environ.get('THUMB_QEMU') or shutil.which('qemu-system-arm')
+    gnu_timeout = _probe_gnu_timeout()
+    tick()
+    if progress:
+        print(' done.', file=sys.stderr, flush=True)
 
     return {
         'host': {
@@ -323,7 +388,7 @@ def probe_environment() -> dict:
             'missing_mir_targets': missing_mir_targets,
         },
         'api_tools': {
-            'gnu_timeout': _probe_gnu_timeout(),
+            'gnu_timeout': gnu_timeout,
             'curl': shutil.which('curl'),
             'zstd': shutil.which('zstd'),
         },
@@ -858,7 +923,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--continue-on-error', action='store_true', help='run remaining steps after a failure and print full summary')
     args = parser.parse_args(argv)
 
-    env_info = probe_environment()
+    env_info = probe_environment(progress=not args.json)
     flag_errs = _validate_flag_combinations(args, host_os=env_info['host']['os'])
     if flag_errs:
         for e in flag_errs:

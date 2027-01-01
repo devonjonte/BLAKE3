@@ -231,5 +231,87 @@ class LocalFormalVerifyTests(unittest.TestCase):
             self.assertEqual((summary['planned'], summary['executed'], summary['passed'], summary['skips']), (1, 1, 1, ['note']))
 
 
+    def test_find_lean_bins_prefers_cache_over_elan_respects_custom_path_and_progress(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td).resolve()
+            elan_bin = fake_home / '.elan' / 'bin'
+            custom_bin = fake_home / 'custom-lean' / 'bin'
+            cache_old = fake_home / '.cache' / 'blake3-servil-api-verify' / 'lean-4.9.0' / 'bin'
+            cache_new = fake_home / '.cache' / 'blake3-servil-api-verify' / 'lean-4.36.0' / 'bin'
+            for d in (elan_bin, custom_bin, cache_old, cache_new):
+                d.mkdir(parents=True)
+                (d / 'lean').write_text('#!/bin/sh\n', encoding='utf-8')
+                (d / 'lake').write_text('#!/bin/sh\n', encoding='utf-8')
+            (elan_bin / 'elan').write_text('#!/bin/sh\n', encoding='utf-8')
+            (cache_new / 'leanexport').write_text('#!/bin/sh\n', encoding='utf-8')
+            (cache_new / 'leanchecker-paranoid').write_text('#!/bin/sh\n', encoding='utf-8')
+
+            # 1. When PATH points to an `elan` proxy, prefer our offline cached bundle (and version-sort 4.36.0 > 4.9.0).
+            with patch.object(verify_local.Path, 'home', return_value=fake_home), \
+                    patch.dict(os.environ, {'ELAN_HOME': str(fake_home / '.elan')}), \
+                    patch.object(verify_local.shutil, 'which', side_effect=lambda name, **kw: str(elan_bin / 'lean') if name == 'lean' else None):
+                lean_dir, replay_dir = verify_local.find_lean_bins()
+            self.assertEqual(lean_dir, cache_new)
+            self.assertEqual(replay_dir, cache_new)
+
+            # 2. When PATH points to an explicit custom non-`elan` Lean toolchain, respect it ahead of the cache.
+            with patch.object(verify_local.Path, 'home', return_value=fake_home), \
+                    patch.dict(os.environ, {'ELAN_HOME': str(fake_home / '.elan')}), \
+                    patch.object(verify_local.shutil, 'which', side_effect=lambda name, **kw: str(custom_bin / 'lean') if name == 'lean' else None):
+                lean_custom, replay_custom = verify_local.find_lean_bins()
+            self.assertEqual(lean_custom, custom_bin)
+            self.assertEqual(replay_custom, cache_new)
+
+            # 3. An `elan` proxy with no installed toolchains must not invoke `lean --version` (avoids network stall).
+            calls: list[list[str]] = []
+            def fake_probe_empty(cmd: list[str], **_kw) -> tuple[int, str]:
+                calls.append(cmd)
+                if cmd[0].endswith('elan'):
+                    return 0, 'no installed toolchains'
+                raise AssertionError(f'unexpected proxy lean invocation: {cmd}')
+            with patch.object(verify_local, '_run_probe', side_effect=fake_probe_empty):
+                self.assertIsNone(verify_local._probe_lean_version(elan_bin))
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0][0].endswith('elan'))
+
+            # 4. An `elan` proxy WITH an installed default toolchain invokes `lean --version` and returns its version.
+            def fake_probe_installed(cmd: list[str], **_kw) -> tuple[int, str]:
+                if cmd[0].endswith('elan'):
+                    return 0, 'leanprover/lean4:v4.36.0 (default)\n'
+                if cmd[0].endswith('lean'):
+                    return 0, 'Lean (version 4.36.0, arm64)\n'
+                raise AssertionError(f'unexpected cmd: {cmd}')
+            with patch.object(verify_local, '_run_probe', side_effect=fake_probe_installed):
+                self.assertEqual(verify_local._probe_lean_version(elan_bin), 'Lean (version 4.36.0, arm64)')
+                self.assertEqual(verify_local._probe_lean_version(custom_bin), 'Lean (version 4.36.0, arm64)')
+
+        # 5. Progress dots appear on stderr when progress=True, stay silent when progress=False,
+        #    and `main(['--doctor'/'--list', '--json'])` keeps stdout valid JSON and stderr completely empty.
+        with patch.object(verify_local, 'find_rustup_llvm_bins', return_value=[]), \
+                patch.object(verify_local, 'find_lean_bins', return_value=(None, None)), \
+                patch.object(verify_local, '_find_tool', return_value=None), \
+                patch.object(verify_local, '_probe_gnu_timeout', return_value=None), \
+                patch.object(verify_local, '_run_probe', return_value=(1, '')):
+            err_on = StringIO()
+            with redirect_stderr(err_on):
+                verify_local.probe_environment(progress=True)
+            self.assertIn('Checking local environment', err_on.getvalue())
+            self.assertIn('...', err_on.getvalue())
+            self.assertIn('done.', err_on.getvalue())
+
+            err_off = StringIO()
+            with redirect_stderr(err_off):
+                verify_local.probe_environment(progress=False)
+            self.assertEqual(err_off.getvalue(), '')
+
+            for argv in (['--doctor', '--json'], ['--list', '--json']):
+                out_j, err_j = StringIO(), StringIO()
+                with redirect_stdout(out_j), redirect_stderr(err_j):
+                    verify_local.main(argv)
+                self.assertEqual(err_j.getvalue(), '', argv)
+                parsed = json.loads(out_j.getvalue())
+                self.assertEqual(parsed['profile'], 'fast')
+
+
 if __name__ == '__main__':
     unittest.main()
