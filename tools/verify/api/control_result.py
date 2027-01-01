@@ -2,8 +2,12 @@
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
+
+_API_DIR = str(Path(__file__).resolve().parent)
+if _API_DIR not in sys.path:
+    sys.path.insert(0, _API_DIR)
+import proc
 
 if not __debug__:
     raise SystemExit('Proof controls require Python assertions; do not use -O')
@@ -111,8 +115,9 @@ def check_mutation(driver, folder, name, file, old, new, profile, module, timeou
     work = folder / 'check'
     log = folder / 'run.log'
     with log.open('xb') as out:
-        result = subprocess.run(['timeout', '-k', '3s', f'{timeout}s', sys.executable, '-I', '-B', '-u',
-                                 copy / 'tools/verify/api' / driver, work], timeout=timeout + 10, stdout=out, stderr=out)
+        result = proc.run_bounded([sys.executable, '-I', '-B', '-u',
+                                   copy / 'tools/verify/api' / driver, work],
+                                  timeout=timeout, kill_after=3.0, stdout=out, stderr=out)
     return driver_failure(folder, name, profile, module, result.returncode)
 
 

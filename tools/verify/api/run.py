@@ -191,37 +191,11 @@ def extract_zstd_tar(archive: Path, dest: Path) -> None:
             raise RuntimeError(f"zstd decompression failed for {archive.name}")
 
 
-def ensure_gnu_timeout(shim_dir: Path, base_path: str) -> Path | None:
-    def supports_k(cmd: str) -> bool:
-        try:
-            r = subprocess.run([cmd, "-k", "1s", "5s", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return r.returncode == 0
-        except OSError:
-            return False
-
-    timeout_bin = shutil.which("timeout", path=base_path)
-    if timeout_bin and supports_k(timeout_bin):
-        return None
-    gtimeout = shutil.which("gtimeout", path=base_path)
-    if gtimeout and supports_k(gtimeout):
-        shim_dir.mkdir(parents=True, exist_ok=True)
-        link = shim_dir / "timeout"
-        if link.is_symlink() or link.exists():
-            link.unlink()
-        link.symlink_to(gtimeout)
-        return shim_dir
-    raise RuntimeError(
-        "GNU `timeout -k` is required by the proof drivers "
-        "(on macOS, install via `brew install coreutils`)."
-    )
-
-
 def proof_env(
     base_env: dict[str, str],
     aeneas_dir: Path,
     lean_bin: Path,
     cargo_home: Path,
-    extra_bin: Path | None = None,
 ) -> dict[str, str]:
     env: dict[str, str] = {}
     for k, v in base_env.items():
@@ -235,8 +209,6 @@ def proof_env(
     env["LEANBIN"] = str(lean_bin.resolve())
     env["CARGO_HOME"] = str(cargo_home.resolve())
     prefix = [str(aeneas_dir.resolve()), str(lean_bin.resolve())]
-    if extra_bin is not None:
-        prefix.append(str(extra_bin.resolve()))
     old_path = env.get("PATH", "")
     env["PATH"] = os.pathsep.join(prefix + ([old_path] if old_path else []))
     return env
@@ -551,9 +523,8 @@ def main(argv: list[str] | None = None) -> int:
     aeneas_dir = ensure_aeneas(tc_dir, lean_bin, *archives["aeneas"])
     cargo_home = tc_dir / "cargo-home"
     ensure_cargo_cache(cargo_home)
-    extra_bin = ensure_gnu_timeout(tc_dir / "bin", os.environ.get("PATH", ""))
 
-    env = proof_env(os.environ, aeneas_dir, lean_bin, cargo_home, extra_bin=extra_bin)
+    env = proof_env(os.environ, aeneas_dir, lean_bin, cargo_home)
     if args.bootstrap_only:
         print(f"[bootstrap] ready in {tc_dir}")
         return 0

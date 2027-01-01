@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / 'tools' / 'verify' / 'api'
 SUITE_DIR = API / 'x86_scalar'
 sys.path.insert(0, str(API))
+import proc
 import certificate
 
 RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
@@ -68,9 +69,9 @@ open Aeneas Aeneas.Std Result x86_scalar_api X86Scalar Checked
 
 
 def run(cmd, *, cwd=None, env=None, out=None, timeout=180):
-    p = subprocess.run(
-        ['timeout', '-k', '2s', f'{timeout}s', *cmd],
-        cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    p = proc.run_bounded(
+        cmd,
+        timeout=timeout, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     if out is not None:
         out.write_text(p.stdout)
@@ -218,9 +219,9 @@ def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env:
     if replay:
         ndjson = w / 'proof.ndjson'
         with ndjson.open('wb') as fh:
-            p = subprocess.run(
-                ['timeout', '-k', '2s', '180s', str(leanbin / 'leanexport'), 'Claims', '--', *CLAIMS],
-                env=l_env, stdout=fh, stderr=subprocess.PIPE,
+            p = proc.run_bounded(
+                [str(leanbin / 'leanexport'), 'Claims', '--', *CLAIMS],
+                timeout=180, env=l_env, stdout=fh, stderr=subprocess.PIPE,
             )
         if p.returncode != 0:
             sys.stderr.write(p.stderr.decode(errors='replace'))

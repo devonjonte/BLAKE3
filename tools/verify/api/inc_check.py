@@ -20,6 +20,7 @@ API = Path(__file__).resolve().parent
 INC_DIR = API / 'inc'
 ROOT = API.parents[2]
 sys.path.insert(0, str(API))
+import proc
 import certificate
 
 RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
@@ -155,9 +156,9 @@ DEFINITIONS = (
 
 
 def run(cmd, cwd=None, env=None, out=None, timeout=180):
-    p = subprocess.run(
-        cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, timeout=timeout,
+    p = proc.run_bounded(
+        cmd, timeout=timeout, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True,
     )
     if out:
         Path(out).write_text(p.stdout)
@@ -270,10 +271,10 @@ def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env:
 
     def lean_build(src: Path, obj: Path, root: Path, log: Path):
         return run([
-            'timeout', '-k', '2s', '180s', str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
+            str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
             '-Dweak.linter.concreteInstances=false', '-DwarningAsError=true',
             '-o', str(obj), str(src),
-        ], env=l_env, out=log, timeout=190)
+        ], env=l_env, out=log, timeout=180)
 
     lean_build(ROOT / 'c2sp' / 'BLAKE3' / 'Blake3.lean', w / 'obj' / 'Blake3.olean', ROOT / 'c2sp' / 'BLAKE3', w / 'blake3.log')
     lean_build(API / 'Checked.lean', w / 'obj' / 'Checked.olean', API, w / 'checked.log')
@@ -290,9 +291,9 @@ def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env:
     if replay:
         ndjson = w / 'proof.ndjson'
         with ndjson.open('wb') as fh:
-            p = subprocess.run(
-                ['timeout', '-k', '2s', '180s', str(leanbin / 'leanexport'), 'Claims', '--', *CLAIMS],
-                env=l_env, stdout=fh, stderr=subprocess.PIPE,
+            p = proc.run_bounded(
+                [str(leanbin / 'leanexport'), 'Claims', '--', *CLAIMS],
+                timeout=180, env=l_env, stdout=fh, stderr=subprocess.PIPE,
             )
         if p.returncode != 0:
             sys.stderr.write(p.stderr.decode(errors='replace'))

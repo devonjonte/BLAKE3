@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / 'tools' / 'verify' / 'api'
 OUTPUT_DIR = API / 'output'
 sys.path.insert(0, str(API))
+import proc
 import certificate
 import control_result
 import output_check
@@ -494,20 +495,20 @@ def reject(
     charon_cmd += ['--', '--lib', '--locked', '--target', target]
     if prof == 'release':
         charon_cmd.append('--release')
-    p = subprocess.run(
-        ['timeout', '-k', '2s', '180s', *charon_cmd],
-        cwd=src, env=c_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    p = proc.run_bounded(
+        charon_cmd,
+        timeout=180, cwd=src, env=c_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     if p.returncode != 0:
         raise AssertionError(f'{name}: Charon failed unexpectedly:\n{p.stdout}')
-    p = subprocess.run(
+    p = proc.run_bounded(
         [
-            'timeout', '-k', '2s', '120s', 'aeneas', '-backend', 'lean', '-namespace', output_check.NS,
+            'aeneas', '-backend', 'lean', '-namespace', output_check.NS,
             '-split-files', '-no-progress-bar', '-emit-json', '-max-heartbeats', '8000000',
             '-max-recdepth', '16000', '-print-error-emitters', '-filter-trait-methods',
             '-dest', str(w / 'raw'), str(w / 'api.llbc'),
         ],
-        cwd=src, env=c_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        timeout=120, cwd=src, env=c_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     if p.returncode != 0:
         raise AssertionError(f'{name}: Aeneas failed unexpectedly:\n{p.stdout}')
@@ -523,14 +524,14 @@ def reject(
 
     def lean_try(lean_src: Path, obj: Path, root: Path, *, json_diag: bool = False):
         cmd = [
-            'timeout', '-k', '2s', '120s', str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
+            str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
             '-Dweak.linter.concreteInstances=false', '-Dweak.linter.style.nameCheck=false',
             '-DwarningAsError=true',
         ]
         if json_diag:
             cmd.append('--json')
         cmd += ['-o', str(obj), str(lean_src)]
-        return subprocess.run(cmd, env=l_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return proc.run_bounded(cmd, timeout=120, env=l_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     for src_p, obj_p, root_p in (
         (API / 'Checked.lean', w / 'obj' / 'Checked.olean', API),

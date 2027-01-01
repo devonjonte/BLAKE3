@@ -31,7 +31,7 @@ def _fake_env(
     replay_ok: bool = True,
     rustup_ok: bool = True,
     missing_mir_targets: list[str] | None = None,
-    gnu_timeout: str | None = '/usr/bin/timeout',
+    curl_ok: bool = True,
     clang_ok: bool = True,
     clang_lean: bool = False,
     clang_targets: dict[str, bool] | None = None,
@@ -63,7 +63,7 @@ def _fake_env(
             'pinned_nightly_installed': rustup_ok,
             'missing_mir_targets': list(missing_mir_targets or ()),
         },
-        'api_tools': {'gnu_timeout': gnu_timeout, 'curl': '/usr/bin/curl', 'zstd': '/usr/bin/zstd'},
+        'api_tools': {'curl': '/usr/bin/curl' if curl_ok else None, 'zstd': '/usr/bin/zstd'},
         'llvm': {
             'clang': '/opt/lean/bin/clang' if clang_lean else ('/usr/bin/clang' if clang_ok else None),
             'clang_version': 'clang 21.0.0' if (clang_ok or clang_lean) else None,
@@ -112,13 +112,13 @@ class LocalFormalVerifyTests(unittest.TestCase):
         self.assertTrue(any('--no-arm-chunk' in e for e in errs_iso))
         self.assertTrue(verify_local.evaluate_doctor(_fake_env(z3_ok=True, z3_iso=False), profile='api', no_arm_chunk=True)[0])
 
-        # Unsupported API host (Intel macOS) and missing GNU timeout fail closed on `api`.
+        # Unsupported API host (Intel macOS) and missing curl fail closed on `api`.
         ok_ih, errs_ih, _ = verify_local.evaluate_doctor(_fake_env(os_name='Darwin', arch='x86_64'), profile='api')
         self.assertFalse(ok_ih)
         self.assertTrue(any('no pinned Aeneas/Lean' in e for e in errs_ih))
-        ok_to, errs_to, _ = verify_local.evaluate_doctor(_fake_env(gnu_timeout=None), profile='api')
-        self.assertFalse(ok_to)
-        self.assertTrue(any('timeout -k' in e for e in errs_to))
+        ok_cu, errs_cu, _ = verify_local.evaluate_doctor(_fake_env(curl_ok=False), profile='api')
+        self.assertFalse(ok_cu)
+        self.assertTrue(any('`curl`' in e for e in errs_cu))
 
         # Lean-bundled clang and Apple Clang missing RISC-V backend fail closed.
         self.assertFalse(verify_local.evaluate_doctor(_fake_env(clang_lean=True), profile='kernels')[0])
@@ -290,7 +290,6 @@ class LocalFormalVerifyTests(unittest.TestCase):
         with patch.object(verify_local, 'find_rustup_llvm_bins', return_value=[]), \
                 patch.object(verify_local, 'find_lean_bins', return_value=(None, None)), \
                 patch.object(verify_local, '_find_tool', return_value=None), \
-                patch.object(verify_local, '_probe_gnu_timeout', return_value=None), \
                 patch.object(verify_local, '_run_probe', return_value=(1, '')):
             err_on = StringIO()
             with redirect_stderr(err_on):

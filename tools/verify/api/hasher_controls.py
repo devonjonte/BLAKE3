@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / 'tools' / 'verify' / 'api'
 HASHER_DIR = API / 'hasher'
 sys.path.insert(0, str(API))
+import proc
 import hasher_check
 from control_result import require_rejection
 
@@ -91,9 +92,9 @@ def reject(folder: Path, name: str, rel: str, old: str, new: str, expected_mod: 
     c_env = dict(env, CARGO_TARGET_DIR=str(folder / 'cargo-target'))
 
     def step(cmd, *, cwd, env_map, log, timeout=180):
-        p = subprocess.run(
-            ['timeout', '-k', '2s', f'{timeout}s', *cmd],
-            cwd=cwd, env=env_map, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        p = proc.run_bounded(
+            cmd,
+            timeout=timeout, cwd=cwd, env=env_map, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         log.write_text(p.stdout)
         return p.returncode, p.stdout

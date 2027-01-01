@@ -97,7 +97,7 @@ Run all commands from the repository root.
 python3 tools/verify/local.py --doctor
 ```
 
-You’ll need Python 3.12 or later with `z3-solver>=4.15` in a virtual environment. On macOS, run `brew install coreutils` for GNU `timeout`. Then install the pinned Lean 4.36.0 toolchain:
+You’ll need Python 3.12 or later with `z3-solver>=4.15` in a virtual environment. Then install the pinned Lean 4.36.0 toolchain:
 
 ```sh
 python3 tools/verify/api/run.py --bootstrap-only

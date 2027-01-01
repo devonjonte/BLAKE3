@@ -13,6 +13,11 @@ from pathlib import Path
 import subprocess
 import sys
 
+_API_DIR = str(Path(__file__).resolve().parent)
+if _API_DIR not in sys.path:
+    sys.path.insert(0, _API_DIR)
+import proc
+
 LEAN = '611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9'
 AXIOMS = {'Classical.choice', 'Quot.sound', 'propext'}
 
@@ -223,8 +228,8 @@ def replay(path, expected, claims, definitions):
     checkers = {}
     for name, limit in (('leanchecker', 42), ('leanchecker-paranoid', 90)):
         tool = tools / name
-        msg = subprocess.check_output(['timeout', '-k', '2s', f'{limit}s', tool, '--from-export', path.resolve()],
-                                      timeout=limit+4, env=env, stderr=subprocess.STDOUT, text=True)
+        msg = proc.check_output_bounded([tool, '--from-export', path.resolve()],
+                                        timeout=limit, env=env, stderr=subprocess.STDOUT, text=True)
         assert msg.strip() == 'Lean default kernel accepts the solution', (name, msg[-1000:])
         assert sha256(path.read_bytes()).hexdigest() == expected, 'export changed during replay'
         checkers[name] = sha256(tool.read_bytes()).hexdigest()

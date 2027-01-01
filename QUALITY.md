@@ -32,7 +32,7 @@ python3 -m pip install 'z3-solver>=4.15'
 # 2. Provision the pinned Lean 4.36.0 toolchain (includes `leanexport` and
 #    `leanchecker-paranoid`, which bare `elan` does not ship; ~760 MiB download,
 #    ~12 GiB unpacked in ~/.cache/blake3-servil-api-verify/).
-#    On macOS first install GNU timeout: `brew install coreutils` (and `brew install llvm` for RISC-V).
+#    On macOS, install `brew install llvm` if you also want to verify RISC-V kernels.
 python3 tools/verify/api/run.py --bootstrap-only
 
 # 3. Inspect prerequisites without running any proofs:
@@ -70,7 +70,7 @@ python3 tools/verify/local.py --profile full --jobs 4 --log-dir "$HOME/tmp/blake
 | Profile | What a successful run checks | Additional tools (beyond Python 3.12+) | Typical wall-clock |
 |---|---|---|---|
 | `fast` | Lean 4 specs, Lean→Z3 spec sync, `unsafe`/`debug_assert!` audit, crash-only MIR Drop audit, verifier self-tests | `z3-solver >= 4.15` (venv), Lean 4 + `leanexport` + `leanchecker-paranoid`, `rustup` (with standard targets or `--install-targets`) | ~1.5 min (Apple M6) |
-| `api` | All 14 Rust-to-C2SP Lean 4 API proof suites covering 100% (`92/92`) of `blake3-servil-core`'s public API and `blake3-servil-multithreaded`'s `std::io`, owning-batch, and lane/wire/fold wrappers (485 claims, 292 planted controls, `dev` + `release`), assumption ledger (`--guarantee`), and Arm64 release machine-code handoff (`--arm-chunk`) | `rustup`, `cargo`, `curl`, `zstd`, GNU `timeout -k`, `z3-solver >= 4.15` in a venv (supported hosts: Linux x86-64/arm64, Apple Silicon macOS) | ~6–15 min (warm cache) |
+| `api` | All 14 Rust-to-C2SP Lean 4 API proof suites covering 100% (`92/92`) of `blake3-servil-core`'s public API and `blake3-servil-multithreaded`'s `std::io`, owning-batch, and lane/wire/fold wrappers (485 claims, 292 planted controls, `dev` + `release`), assumption ledger (`--guarantee`), and Arm64 release machine-code handoff (`--arm-chunk`) | `rustup`, `cargo`, `curl`, `zstd`, `z3-solver >= 4.15` in a venv (supported hosts: Linux x86-64/arm64, Apple Silicon macOS) | ~6–15 min (warm cache) |
 | `kernels` | Assembled machine code vs. the Lean 4 BLAKE3 formalization across AArch64, x86-64, Cortex-M, and RISC-V 64 (RV64I + RVV) | `z3-solver >= 4.15`, Clang/LLVM >= 17 (`llvm-objdump`, `ld.lld`); Linux + >= 24 GiB RAM for full matrix | 7.5 s (`thumb`) to ~45 min (full) |
 | `full` | `fast` → `api` → `kernels` in strict serial order | Union of the above | ~1 hour |
 

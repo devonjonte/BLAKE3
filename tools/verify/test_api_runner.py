@@ -48,7 +48,7 @@ class ApiRunnerTests(unittest.TestCase):
             root = Path(td).resolve()
             for name, value in (("host_key", ("Linux", "x86_64")), ("ensure_rust_toolchain", None),
                                 ("ensure_lean", root), ("ensure_aeneas", root), ("ensure_cargo_cache", None),
-                                ("ensure_gnu_timeout", None), ("run_suite", ("proof", 0, {"dev": "d", "release": "r"}))):
+                                ("run_suite", ("proof", 0, {"dev": "d", "release": "r"}))):
                 stack.enter_context(patch.object(api_run, name, return_value=value))
             run = stack.enter_context(patch.object(api_run.subprocess, 'run'))
             stack.enter_context(redirect_stdout(StringIO()))
@@ -264,7 +264,7 @@ class ApiRunnerTests(unittest.TestCase):
                 for name, value in (("host_key", ("Linux", "x86_64")),
                                     ("ensure_rust_toolchain", None), ("ensure_lean", root),
                                     ("ensure_aeneas", root), ("ensure_cargo_cache", None),
-                                    ("ensure_gnu_timeout", None), ("run_suite", ("stdio", 0, {"dev": "d", "release": "r"}))):
+                                    ("run_suite", ("stdio", 0, {"dev": "d", "release": "r"}))):
                     stack.enter_context(patch.object(api_run, name, return_value=value))
                 run = stack.enter_context(patch.object(api_run, "run_controls", wraps=api_run.run_controls))
                 stack.enter_context(patch.object(api_run, "control_tasks", tasks))
@@ -350,7 +350,6 @@ class ApiRunnerTests(unittest.TestCase):
                     ("ensure_lean", root),
                     ("ensure_aeneas", root),
                     ("ensure_cargo_cache", None),
-                    ("ensure_gnu_timeout", None),
                     ("run_suite", ("aarch64", 0.0, {"dev": "d", "release": "r"})),
                 ):
                     stack.enter_context(patch.object(api_run, name, return_value=value))
@@ -400,7 +399,6 @@ class ApiRunnerTests(unittest.TestCase):
                     ("ensure_lean", root),
                     ("ensure_aeneas", root),
                     ("ensure_cargo_cache", None),
-                    ("ensure_gnu_timeout", None),
                     ("run_suite", ("aarch64", 0.0, {"dev": "d", "release": "r"})),
                 ):
                     stack.enter_context(patch.object(api_run, name, return_value=value))

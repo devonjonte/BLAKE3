@@ -15,7 +15,7 @@ A separate Z3 check covers selected Arm64 macOS release kernels.
 ## Replay the proofs locally
 
 Run these commands from the repository root on Linux or macOS.
-Use CPython 3.11 or later, rustup and GNU `timeout` with `-k` support.
+Use CPython 3.11 or later and rustup.
 For the Arm64 machine-code check, install `z3-solver` in a Python
 virtual environment.
 

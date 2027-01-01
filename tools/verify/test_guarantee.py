@@ -298,7 +298,7 @@ class GuaranteeTests(unittest.TestCase):
             root = Path(td).resolve()
             for name, value in (("host_key", ("Linux", "x86_64")), ("ensure_rust_toolchain", None),
                                 ("ensure_lean", root), ("ensure_aeneas", root), ("ensure_cargo_cache", None),
-                                ("ensure_gnu_timeout", None), ("run_suite", ("proof", 0, {"dev": "d", "release": "r"}))):
+                                ("run_suite", ("proof", 0, {"dev": "d", "release": "r"}))):
                 stack.enter_context(patch.object(api_run, name, return_value=value))
             stack.enter_context(patch.object(api_run.subprocess, 'run'))
             report = stack.enter_context(patch.object(guarantee, 'main'))

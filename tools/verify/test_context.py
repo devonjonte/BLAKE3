@@ -159,7 +159,7 @@ class ContextTests(unittest.TestCase):
                         if problem == 'refused':
                             return 'not accepted'
                     return 'Lean default kernel accepts the solution\n'
-                with patch.object(certificate, 'inspect', return_value={}), patch.object(subprocess, 'check_output', run):
+                with patch.object(certificate, 'inspect', return_value={}), patch.object(certificate.proc, 'check_output_bounded', run):
                     record = certificate.replay(proof, sha256(b'original').hexdigest(), ['t'], ['d'])
                 return calls, record
             calls, record = attempt(None)

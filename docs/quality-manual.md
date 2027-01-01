@@ -625,8 +625,7 @@ python3 tools/verify/local.py --profile kernels --isa aarch64 --darwin-kernels  
   (~760 MiB download, ~12 GiB unpacked in `~/.cache/blake3-servil-api-verify/`)
   to provision Lean `4.36.0` (including `leanexport` + `leanchecker-paranoid`),
   Charon `0.1.341`, and Aeneas `nightly-2026.12.12-b89ab1e` (supported hosts:
-  Linux x86-64/arm64, Apple Silicon macOS; needs `curl`, `zstd`, and GNU
-  `timeout -k`, via `brew install coreutils` on macOS). Keep system/Homebrew
+  Linux x86-64/arm64, Apple Silicon macOS; needs `curl` and `zstd`). Keep system/Homebrew
   `clang` ahead of Lean's `bin/` on `PATH` (Lean bundles an internal `clang`
   without cross-arch targets; `local.py` isolates Lean's `bin/` to Lean steps
   automatically).

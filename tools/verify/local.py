@@ -253,16 +253,6 @@ def _find_tool(names: tuple[str, ...], extra_dirs: list[Path] | None = None, *, 
     return None
 
 
-def _probe_gnu_timeout() -> str | None:
-    for cand in ('timeout', 'gtimeout'):
-        hit = shutil.which(cand)
-        if hit:
-            rc, _ = _run_probe([hit, '-k', '1s', '5s', 'true'], timeout=5)
-            if rc == 0:
-                return hit
-    return None
-
-
 def _probe_lean_version(lean_dir: Path) -> str | None:
     """Return Lean's first `--version` line without triggering an `elan` download."""
     if _is_elan_proxy_dir(lean_dir):
@@ -281,7 +271,7 @@ def _probe_lean_version(lean_dir: Path) -> str | None:
 
 
 def probe_environment(*, progress: bool = False) -> dict:
-    """Inspect local toolchains, Python/Z3 versions, LLVM/Clang, GNU timeout, QEMU, and RAM."""
+    """Inspect local toolchains, Python/Z3 versions, LLVM/Clang, QEMU, and RAM."""
     def tick() -> None:
         if progress:
             print('.', end='', file=sys.stderr, flush=True)
@@ -349,7 +339,6 @@ def probe_environment(*, progress: bool = False) -> dict:
 
     qemu_riscv = os.environ.get('RISCV_QEMU') or shutil.which('qemu-riscv64')
     qemu_arm = os.environ.get('THUMB_QEMU') or shutil.which('qemu-system-arm')
-    gnu_timeout = _probe_gnu_timeout()
     tick()
     if progress:
         print(' done.', file=sys.stderr, flush=True)
@@ -388,7 +377,6 @@ def probe_environment(*, progress: bool = False) -> dict:
             'missing_mir_targets': missing_mir_targets,
         },
         'api_tools': {
-            'gnu_timeout': gnu_timeout,
             'curl': shutil.which('curl'),
             'zstd': shutil.which('zstd'),
         },
@@ -481,8 +469,6 @@ def evaluate_doctor(
         if not env_info['rust']['rustup_ok'] or not env_info['rust']['cargo_ok']:
             errors.append("`rustup` and `cargo` are required by `tools/verify/api/run.py`.")
         api_t = env_info['api_tools']
-        if not api_t['gnu_timeout']:
-            errors.append("GNU `timeout -k` (`timeout` or `gtimeout`) not found (on macOS: `brew install coreutils`).")
         for req_bin in ('curl', 'zstd'):
             if not api_t[req_bin]:
                 errors.append(f"`{req_bin}` not found (required by `tools/verify/api/run.py` to fetch/unpack pinned toolchains).")
@@ -839,7 +825,7 @@ def _print_doctor(env_info: dict, profile: str, ready: bool, errors: list[str], 
     miss_n = len(ru['missing_mir_targets'])
     print(f"Rustup:  {'ok' if ru['rustup_ok'] else 'missing'} (pinned {ru['pinned_nightly']}: {'installed' if ru['pinned_nightly_installed'] else 'auto-installs on api run'}; MIR targets missing: {miss_n})")
     at = env_info['api_tools']
-    print(f"API dep: timeout={at['gnu_timeout'] or 'missing'}, curl={'ok' if at['curl'] else 'missing'}, zstd={'ok' if at['zstd'] else 'missing'}")
+    print(f"API dep: curl={'ok' if at['curl'] else 'missing'}, zstd={'ok' if at['zstd'] else 'missing'}")
     lv = env_info['llvm']
     print(f"Clang:   {lv['clang_version'] or 'not found'}" + (f" [{lv['clang']}]" if lv['clang'] else ''))
     if lv.get('clang_targets'):

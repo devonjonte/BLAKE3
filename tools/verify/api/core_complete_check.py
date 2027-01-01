@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / 'tools' / 'verify' / 'api'
 CORE_DIR = API / 'core_complete'
 sys.path.insert(0, str(API))
+import proc
 import block
 import certificate
 import output_check as oc
@@ -1980,9 +1981,9 @@ def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env:
     if replay:
         ndjson = w / 'proof.ndjson'
         with ndjson.open('wb') as fh:
-            p = subprocess.run(
-                ['timeout', '-k', '2s', '180s', str(leanbin / 'leanexport'), 'Claims', '--', *CLAIMS],
-                env=l_env, stdout=fh, stderr=subprocess.PIPE,
+            p = proc.run_bounded(
+                [str(leanbin / 'leanexport'), 'Claims', '--', *CLAIMS],
+                timeout=180, env=l_env, stdout=fh, stderr=subprocess.PIPE,
             )
         if p.returncode != 0:
             sys.stderr.write(p.stderr.decode(errors='replace'))

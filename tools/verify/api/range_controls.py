@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / 'tools' / 'verify' / 'api'
 RANGE_DIR = API / 'range'
 sys.path.insert(0, str(API))
+import proc
 import range_check
 from control_result import require_rejection
 
@@ -160,15 +161,15 @@ def reject(folder: Path, name: str, rel_path: str, old_text: str, new_text: str,
     charon_cmd += ['--', '--lib', '--locked', '--target', target]
     if prof == 'release':
         charon_cmd.append('--release')
-    p = subprocess.run(['timeout', '-k', '2s', '180s', *charon_cmd], cwd=src, env=c_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = proc.run_bounded(charon_cmd, timeout=180, cwd=src, env=c_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if p.returncode != 0:
         raise AssertionError(f'{name}: Charon failed unexpectedly:\n{p.stdout}')
-    p = subprocess.run([
-        'timeout', '-k', '2s', '120s', 'aeneas', '-backend', 'lean', '-namespace', range_check.NS, '-split-files',
+    p = proc.run_bounded([
+        'aeneas', '-backend', 'lean', '-namespace', range_check.NS, '-split-files',
         '-no-progress-bar', '-emit-json', '-max-heartbeats', '8000000',
         '-max-recdepth', '16000', '-print-error-emitters', '-filter-trait-methods',
         '-dest', str(w / 'raw'), str(w / 'api.llbc'),
-    ], cwd=src, env=c_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    ], timeout=120, cwd=src, env=c_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if p.returncode != 0:
         raise AssertionError(f'{name}: Aeneas failed unexpectedly:\n{p.stdout}')
 
@@ -182,11 +183,11 @@ def reject(folder: Path, name: str, rel_path: str, old_text: str, new_text: str,
     l_env = dict(env, LEAN_PATH=':'.join(libs))
 
     def lean_try(lean_src: Path, obj: Path, root: Path):
-        return subprocess.run([
-            'timeout', '-k', '2s', '120s', str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
+        return proc.run_bounded([
+            str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
             '-Dweak.linter.concreteInstances=false', '-Dweak.linter.style.nameCheck=false',
             '-DwarningAsError=true', '-o', str(obj), str(lean_src),
-        ], env=l_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        ], timeout=120, env=l_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     for src_p, obj_p, root_p in (
         (API / 'Checked.lean', w / 'obj' / 'Checked.olean', API),

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / 'tools' / 'verify' / 'api'
 TREE_DIR = API / 'tree'
 sys.path.insert(0, str(API))
+import proc
 import tree_check
 from control_result import require_rejection
 
@@ -222,10 +223,10 @@ def reject(folder: Path, name: str, rel: str, old: str, new: str, expected_mod: 
     l_env = dict(env, LEAN_PATH=':'.join(libs))
 
     def try_lean(src: Path, obj: Path, root: Path):
-        return subprocess.run(
-            ['timeout', '-k', '2s', '120s', str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
+        return proc.run_bounded(
+            [str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
              '-Dweak.linter.concreteInstances=false', '-DwarningAsError=true', '-o', str(obj), str(src)],
-            env=l_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            timeout=120, env=l_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
 
     prereqs = [
