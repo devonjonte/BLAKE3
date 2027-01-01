@@ -779,8 +779,11 @@ impl Hasher {
     }
 
     /// [`update`](Hasher::update) past its path for a block or less into an
-    /// empty stage, out of line.
-    #[inline(never)]
+    /// empty stage, out of line on non-AArch64 targets. On AArch64, `update`
+    /// has no inline `pad_first_block` arm, so inlining avoids an extra cold
+    /// call frame and lets callers with a fresh `Hasher` fold `self.count() == 0`.
+    #[cfg_attr(not(target_arch = "aarch64"), inline(never))]
+    #[cfg_attr(target_arch = "aarch64", inline)]
     fn update_longer(&mut self, input: &[u8]) -> &mut Self {
         // A fresh hasher's first update is a one-shot call's work (a
         // Hasher per message, the digest traits): it prefetches its code,
