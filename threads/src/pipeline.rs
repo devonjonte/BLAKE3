@@ -40,6 +40,21 @@ use std::sync::Arc;
 /// reaches both the 32-lane AVX-512 chunk kernel and SME2's flat subtree
 /// walk with one mechanism (`1 whole Room == 1 worker piece`).
 pub const ROOM_LEN: usize = 64 * 1024;
+/// Stride between consecutive rooms in [`Rooms`].
+///
+/// On `x86_64`, `ROOM_LEN` (`64 KiB`) is an exact multiple of L1D (`4 KiB`/way)
+/// and L2 (`64 KiB`/way on Zen 3/4/5 and Ice Lake) set counts, causing every
+/// active room's opening cache lines to alias onto set 0. Staggering by `2112`
+/// bytes (`33 * 64`, coprime to power-of-two L1D/L2/L3 set counts) removes the
+/// conflict across x86-64 hosts with zero RSS overhead.
+///
+/// Non-`x86_64` targets (including Apple Silicon, which uses 16 KiB VM pages,
+/// 128-byte cache lines, and high-capacity L1D/L2) keep `ROOM_LEN` (`64 KiB`,
+/// exact 4 × 16 KiB pages and shift-only `index << 16` addressing).
+#[cfg(target_arch = "x86_64")]
+const ROOM_STRIDE: usize = ROOM_LEN + 2112;
+#[cfg(not(target_arch = "x86_64"))]
+const ROOM_STRIDE: usize = ROOM_LEN;
 const ROOM_LEVEL: u32 = level_of(ROOM_LEN as u64);
 
 /// Minimum subtree size that benefits from the SME2 coprocessor (16 chunks).
@@ -187,12 +202,12 @@ use crate::waker::WakerSlot;
 /// Aligned to its own 128-byte cache-line pair.
 #[repr(align(128))]
 struct Rooms {
-    /// 64-byte-aligned start of the `count * ROOM_LEN` room bytes inside
-    /// `backing`, kept as a raw pointer so callers and workers alias disjoint
-    /// sub-slices without violating `Box`'s uniqueness.
+    /// 64-byte-aligned start of the `count * ROOM_STRIDE` room backing slice
+    /// inside `backing`, kept as a raw pointer so callers and workers alias
+    /// disjoint sub-slices without violating `Box`'s uniqueness.
     buf: *mut u8,
-    /// Original `Box<[u8]>` backing allocation (`count * ROOM_LEN + 64` bytes
-    /// when `count > 0`, empty when `count == 0`), reconstructed via
+    /// Original `Box<[u8]>` backing allocation (`count * ROOM_STRIDE + 64`
+    /// bytes when `count > 0`, empty when `count == 0`), reconstructed via
     /// `Box::from_raw` in `Drop`. Keeping 1-byte element alignment lets
     /// `vec![0u8; size]` route through `alloc_zeroed` (`calloc` / OS lazy
     /// demand-zero pages on standard allocators).
@@ -202,7 +217,7 @@ struct Rooms {
 }
 
 // Sound: `backing` owns the boxed `[u8]` buffer (with `buf` pointing to the
-// 64-byte-aligned `count * ROOM_LEN` slice inside it) until `Rooms::drop`
+// 64-byte-aligned `count * ROOM_STRIDE` slice inside it) until `Rooms::drop`
 // runs (after `PipeStorage`'s final holder drops and every worker task has
 // published completion); what may touch which bytes is governed by `refs`.
 unsafe impl Send for Rooms {}
@@ -224,11 +239,11 @@ impl Drop for Rooms {
 
 impl Rooms {
     fn new(count: usize) -> Self {
-        let size = if count == 0 { 0 } else { count.checked_mul(ROOM_LEN).and_then(|n| n.checked_add(64)).expect("rooms byte size fits usize") };
+        let size = if count == 0 { 0 } else { count.checked_mul(ROOM_STRIDE).and_then(|n| n.checked_add(64)).expect("rooms byte size fits usize") };
         let backing = Box::into_raw(vec![0u8; size].into_boxed_slice());
         let raw = backing.cast::<u8>();
         // Sound: when `count == 0`, `align_offset(64)` is unused (no room
-        // exists); when `count > 0`, `size == count * ROOM_LEN + 64` and
+        // exists); when `count > 0`, `size == count * ROOM_STRIDE + 64` and
         // `align_offset(64) < 64`.
         let buf = if count == 0 { raw } else { unsafe { raw.add(raw.align_offset(64)) } };
         Rooms { buf, backing, count, refs: (0..count).map(|_| AtomicUsize::new(0)).collect() }
@@ -237,9 +252,9 @@ impl Rooms {
     #[inline(always)]
     fn room_ptr(&self, index: usize) -> *mut u8 {
         assert!(index < self.count, "room index out of bounds");
-        // Sound: `index < self.count`, so `index * ROOM_LEN` lies inside the
-        // `count * ROOM_LEN`-byte allocation at `self.buf`.
-        unsafe { self.buf.add(index * ROOM_LEN) }
+        // Sound: `index < self.count`, so `index * ROOM_STRIDE + ROOM_LEN` lies
+        // inside the `count * ROOM_STRIDE`-byte allocation at `self.buf`.
+        unsafe { self.buf.add(index * ROOM_STRIDE) }
     }
 
     #[inline(always)]
@@ -1521,7 +1536,7 @@ impl<T, B, P> Pipeline<T, B, P> {
         let source_slot = if crate::lanes::pool_has_workers() { pipe_slot.source.register() } else { None };
         if source_slot.is_some() {
             #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
-            pipe_slot.source.set_room_bytes(limits.rooms.saturating_mul(ROOM_LEN));
+            pipe_slot.source.set_room_bytes(limits.rooms.saturating_mul(ROOM_STRIDE));
             crate::lanes::sources::opened();
         }
 

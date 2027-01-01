@@ -329,6 +329,44 @@ fn inline_array_owner_never_aliases_or_corrupts() {
 }
 
 #[test]
+fn consecutive_rooms_are_aligned_disjoint_and_cache_colored() {
+    crate::initialize_multithreaded(None);
+    let mut pipe: Pipeline<()> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });
+    let mut rooms = [block_on(pipe.room()), block_on(pipe.room()), block_on(pipe.room()), block_on(pipe.room())];
+    let ptrs = [rooms[0].as_mut_ptr() as usize, rooms[1].as_mut_ptr() as usize, rooms[2].as_mut_ptr() as usize, rooms[3].as_mut_ptr() as usize];
+    for (i, &p) in ptrs.iter().enumerate() {
+        assert_eq!(p % 64, 0, "room {i} must be 64-byte aligned");
+    }
+    let stride = ptrs[1] - ptrs[0];
+    assert_eq!(ptrs[2] - ptrs[1], stride);
+    assert_eq!(ptrs[3] - ptrs[2], stride);
+    assert!(stride >= ROOM_LEN, "rooms must be non-overlapping");
+    #[cfg(target_arch = "x86_64")]
+    {
+        assert_eq!((stride / 64) % 2, 1, "room stride in cache lines must be odd (coprime to power-of-two L1D/L2/L3 set counts)");
+        assert_ne!(stride % 4096, 0, "room stride must avoid 4 KiB L1D set aliasing");
+        assert_ne!(stride % (64 * 1024), 0, "room stride must avoid 64 KiB L2 set aliasing");
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    assert_eq!(stride, ROOM_LEN, "non-x86_64 keeps power-of-two 64 KiB room stride (exact 4 x 16 KiB pages on Apple Silicon)");
+    // Touch first and last byte of every room to exercise the full strided allocation.
+    for (i, r) in rooms.iter_mut().enumerate() {
+        let tag = (i as u8) + 1;
+        let buf = r.bytes_mut();
+        assert_eq!(buf.len(), ROOM_LEN);
+        buf[0] = tag;
+        buf[ROOM_LEN - 1] = !tag;
+    }
+    for (i, r) in rooms.iter_mut().enumerate() {
+        let tag = (i as u8) + 1;
+        let buf = r.bytes_mut();
+        assert_eq!(buf[0], tag);
+        assert_eq!(buf[ROOM_LEN - 1], !tag);
+    }
+    drop(rooms);
+}
+
+#[test]
 fn shared_room_many_short_messages_and_fifo_room_cycling() {
     crate::initialize_multithreaded(None);
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 8, rooms: 3 });
