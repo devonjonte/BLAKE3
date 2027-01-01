@@ -13,10 +13,17 @@ Jobs (commits as 7-40 hex digits; time_limit_seconds optional, default 1800
 
     {"type": "benchmark", "fork_commit": "...", "bench_commit": "...",
      "flags": ["--all", "--quick"], "contenders": [...], "points": [...],
-     "rounds": N, "repeat": N}
+     "rounds": N, "repeat": N, "layouts": 2|3|4|6|12, "keep_layouts": true}
 
 (bench-hashes before its git dependency on BLAKE3-Servil took `--thorough` for
-a full run; later ones run in full by default and take `--quick`.)
+a full run; later ones run in full by default and take `--quick`. With
+"layouts": N (a divisor of 12: 2, 3, 4, 6, or 12), the runner invokes
+`bench-hashes record --fork <fork> --layouts N --when-quiet` (bench-hashes
+#365) to relink N distinct randomized layouts, pool them into
+benchmark-results/<machine>/, and copy that folder into the job's results;
+"keep_layouts": true also passes `--keep <out>/layout-runs`. "layouts" cannot
+be combined with "rounds", "train", or "nonstop_visits", which `record`
+manages itself.)
     {"type": "check", "old_commit": "...", "new_commit": "...",
      "bench_commit": "...", "old_bench_commit": "...", "points": "3 KiB,idle 3 KiB",
      "layouts": N}
@@ -132,6 +139,7 @@ BLAKE3-Servil's target directory serves test and example jobs, check's
 sides (target/check/ in BLAKE3-Servil) its jobs, and bench-hashes' own build
 against BLAKE3-Servil as it is (`bench-hashes build-against`) benchmark jobs.
 """
+import hashlib
 import json
 import os
 import platform
@@ -163,6 +171,7 @@ CHECKOUTS = HOME / "checkouts"
 CARGO_BIN = HOME / ".cargo" / "bin"
 
 BENCHMARK_FLAGS = {"--all", "--quick", "--thorough"}
+RECORD_LAYOUTS = {2, 3, 4, 6, 12}
 # blake3, blake3-mt, blake3-servil: bench-hashes' keys before September 25, 2026.
 CONTENDERS = {"blake3-official", "blake3-official-mt", "blake3", "blake3-servil-st", "blake3-servil", "blake3-servil-mt", "blake3-mt",
               "sha256", "sha256-ring", "sha256-cc", "sha1dc", "sha3-256", "blake3-commonware", "blake3-servil-pipeline"}
@@ -748,9 +757,36 @@ class Job:
         return fork, bench
 
 
+def _results_snapshot(results_root):
+    """Per-file `(mtime_ns, sha256)` snapshot under `benchmark-results/<machine>/`."""
+    snap = {}
+    if not results_root.is_dir():
+        return snap
+    for entry in results_root.iterdir():
+        if not entry.is_dir():
+            continue
+        files = {}
+        for p in entry.rglob("*"):
+            if p.is_file():
+                rel = p.relative_to(entry)
+                files[rel] = (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
+        snap[entry.name] = files
+    return snap
+
+
 def benchmark(job, run, work, out):
     flags = job.get("flags", [])
     assert set(flags) <= BENCHMARK_FLAGS, f"flags must come from {sorted(BENCHMARK_FLAGS)}"
+    layouts = job.get("layouts")
+    keep_layouts = job.get("keep_layouts", False)
+    assert isinstance(keep_layouts, bool), "keep_layouts must be a boolean"
+    if keep_layouts:
+        assert layouts is not None, "keep_layouts requires layouts"
+    if layouts is not None:
+        assert isinstance(layouts, int) and not isinstance(layouts, bool) and layouts in RECORD_LAYOUTS, \
+            f"layouts must be one of {sorted(RECORD_LAYOUTS)}"
+        conflict = sorted({"rounds", "train", "nonstop_visits"} & set(job))
+        assert not conflict, f"record manages {', '.join(conflict)} itself"
     args = list(flags)
     if "contenders" in job:
         assert job["contenders"] and set(job["contenders"]) <= CONTENDERS, \
@@ -778,6 +814,50 @@ def benchmark(job, run, work, out):
     assert isinstance(repeat, int) and 1 <= repeat <= 100, "repeat must be 1-100"
     fork_commit = hex_commit(job, "fork_commit")
     fork, bench = run.checkouts(fork_commit, hex_commit(job, "bench_commit"))
+    folders = [out] if repeat == 1 else [out / f"run-{i}" for i in range(1, repeat + 1)]
+    if layouts is not None:
+        bench_results = bench / "benchmark-results"
+        samples_rel = Path("bench-hashes.samples.tsv")
+        fork_abs = fork.resolve()
+        for folder in folders:
+            folder.mkdir(exist_ok=True)
+            before = _results_snapshot(bench_results)
+            cmd = [
+                "cargo", "run", "--release", "--quiet", "--",
+                "record", "--fork", str(fork_abs), "--layouts", str(layouts), "--when-quiet",
+            ]
+            if keep_layouts:
+                cmd += ["--keep", str((folder / "layout-runs").resolve())]
+            cmd += args
+            try:
+                try:
+                    run.run(cmd, cwd=bench)
+                except subprocess.CalledProcessError as e:
+                    if e.returncode == 2:
+                        return "no verdict"
+                    raise
+                after = _results_snapshot(bench_results)
+                changed = sorted(
+                    name for name, files in after.items()
+                    if samples_rel in files and before.get(name, {}).get(samples_rel) != files[samples_rel]
+                )
+                assert len(changed) == 1, f"record: expected 1 written machine folder, found {changed}"
+                cpu_dir = changed[0]
+                before_files = before.get(cpu_dir, {})
+                src_dir = bench_results / cpu_dir
+                dest = folder / "benchmark-results" / cpu_dir
+                dest.mkdir(parents=True, exist_ok=True)
+                for rel, meta in sorted(after[cpu_dir].items()):
+                    if before_files.get(rel) != meta:
+                        dst_file = dest / rel
+                        dst_file.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src_dir / rel, dst_file)
+            finally:
+                # Always restore tracked files and drop untracked records so
+                # failures, busy exits, and repeat runs leave a clean bench checkout.
+                run.run(["git", "checkout", "--force", "--quiet", "HEAD"], cwd=bench)
+                run.run(["git", "clean", "-ffd", "--quiet", "--", "benchmark-results"], cwd=bench)
+        return "ok"
     # bench-hashes built against the BLAKE3-Servil checkout as it is, in a side
     # directory that owns its lock and target directory (the committed lock
     # is never written); Cargo rebuilds only what changed. The one build
@@ -786,7 +866,7 @@ def benchmark(job, run, work, out):
                   cwd=bench, capture=True).strip().splitlines()[-1]
     # Each run from its result folder: the benchmark writes
     # benchmark-results/ relative to its working directory.
-    for folder in [out] if repeat == 1 else [out / f"run-{i}" for i in range(1, repeat + 1)]:
+    for folder in folders:
         folder.mkdir(exist_ok=True)
         run.run([exe, *args], cwd=folder)
     return "ok"
