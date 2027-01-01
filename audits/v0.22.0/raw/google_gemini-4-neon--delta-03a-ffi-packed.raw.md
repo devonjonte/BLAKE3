@@ -1,0 +1,8 @@
+**No confirmed defects in this delta partition.**
+
+### Summary of Reviewed Changes (`src/ffi_packed.rs`)
+- **Unified packed / packed-tweak FFI dispatch:** Removed separate non-tweak x86-64 AVX-512/AVX2 and AArch64 NEON `PackedFn` declarations/wrappers in favor of passing `core::ptr::null()` for `counters` into the corresponding `PackedTweakFn` entry points; slice bounds, lane counts, and null-pointer FFI passing are sound.
+- **Stack-padded tail helpers (`padded_one_group`, `padded_one_group_with_counters`):** Verified bounds assertions (`1..W`, input/counter/output length equality), full initialization of `pad_in` and `pad_ctrs` before FFI calls, alignment (`align_of::<u64>()` for `pad_ctrs`), and `MaybeUninit::assume_init_ref()` precondition matching 1-group `W`-lane writes.
+- **Const-generic `hash_packed_tweak_groups<N, OUT>` refactor:** Verified pointer casts (`&[[u8; N]]` -> `*const u8`) and lane-indexed slicing across SME2 (`h19`, 16-lane, overlap), NEON (`p11`, `x4`, overlap, padded tail), x86-64 (`p9`, AVX-512 x32/x16, AVX2 x8, overlap, padded tail), and Cortex-M MVE (`as_flattened()`).
+- **AArch64 `FEAT_SHA3` one-block dispatch (`hash_one_block_non_mult4_aarch64`, `hash_one_block_x4_aarch64`, `hash_one_block_x2_sha3_aarch64`):** Verified `sha3_detected()` gating, exhaustive lane coverage for all `n in 3..=15` (`rem in {0, 1, 2}` for `x3_sha3` and `rem in {1, 2, 3}` for `x4`), overlap bounds (`n >= 5` for `n - 3`), `last_len <= 64`, and `flags_len` bit packing.
+- **`xof_many_zero_on` flag bit & SME2 helper:** Verified `flags32 | 0x200` on x86-64 `xof0` calls and `crate::sme2::accept` refactoring, along with the updated test suite and golden-hash / guard-page coverage.

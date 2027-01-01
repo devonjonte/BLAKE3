@@ -1,7 +1,130 @@
 # blake3-servil 0.21.0+dev, against blake3-servil 0.21.0
 
-## Faster
+Major pre-1.0 milestone achieving **100% Lean 4 public-API verification** of
+`blake3-servil-core` (`89/89` public APIs, CI-enforced), **100% safe zero-copy
+`Pipeline::scope` lending** (zero `unsafe` at caller sites), **Windows 64-bit
+L3 CCX placement**, **~55,000+ lines of assembly and Rust deleted** across
+architecture-wide kernel unification and simplicity audits, and **zero-regression
+speedups** across AMD EPYC / Ryzen, Intel Xeon, and Apple Silicon.
 
+Pre-1.0 breaking API refinements and crate rename are listed under
+**Changed / Breaking** below with migration notes.
+
+## Changed / Breaking (pre-1.0 API simplifications & crate rename)
+
+- **Renamed multithreaded crate `blake3-servil` → `blake3-servil-multithreaded` (`687b4b2a`, `#852`):**
+  - Depend on `blake3-servil-core` for the strictly `#![no_std]`, zero-`alloc`,
+    zero-thread core library, or `blake3-servil-multithreaded` for the shared
+    worker pool, `std::io` adapters, owning batches, and streaming `Pipeline`.
+- **Replaced `unsafe fn Pipeline::lent` + `Lent<'a>` with 100% safe `Pipeline::scope` + `ScopedPipeline::lent` (`d527743f`, `1e47f10b`):**
+  - Callers now borrow slices into the streaming `Pipeline` with zero `unsafe`
+    via `pipe.scope(|sp| { sp.lent(m, slice); ... })`, matching
+    `std::thread::scope` semantics (auto-drains lent work before returning;
+    unwinding with active lent work fail-stops immediately).
+  - Removed `Event::Aborted::owner` (`Event::Aborted { tag }`) since aborted
+    uncommitted messages never hold an owner.
+- **O(1) `Mode::DeriveKey(&ContextKey)` and explicit `pub mod convenience` (`c296bb05`):**
+  - Replaced two-variant `Mode::DeriveKey(&str)` / `Mode::DeriveKeyWith(&ContextKey)`
+    and `throughput::context_key` with `ContextKey::new(&str)` + three-variant
+    O(1) `Mode::DeriveKey(&ContextKey)` (making key-derivation domain setup
+    explicit and uniform across `convenience`, `TreeHasher`, `Hasher`,
+    `Compressor`, and `Pipeline`).
+  - Documented `pub mod convenience` explicitly beside `pub mod throughput`.
+- **Unified `Batch<'a>` and `Prepared::as_batch` (`c296bb05`):**
+  - Collapsed `Part<'a>` into `Batch<'a>` (`Batch::part` returns `Batch<'a>`),
+    replaced `Prepared::as_part` with `Prepared::as_batch`, and removed
+    redundant `Batch::{as_part, blocks, message_blocks}` accessors.
+- **Eager `initialize()`, crash-only zero-I/O fail-stop, and hex removal (`f4cbe087`, `373af052`, `d284d95e`, `e64171cf`):**
+  - Removed hex encoding/decoding helpers (`Hash::to_hex`, `Hash::from_hex`,
+    `HexError`; use standard hex crates or `Display`/`Debug`).
+  - Enforced eager `initialize()` (or `initialize_multithreaded(...)`) before
+    hashing or constructing prepared hashers; removed lazy startup probes,
+    stderr fail-stop I/O, and OS watchdogs across all platforms (`abort()` on
+    Unix, `TerminateProcess` on Windows, architectural trap on bare-metal).
+  - `Cv` carries a non-zero layout invariant (`NonZeroU64`; never construct
+    via `zeroed()`).
+  - Deleted `places::Learned` TLS bandit and `PipelineBufs::batch_plans` in
+    favor of deterministic detected-L3 sizing (`ad62a12b`, `#924`).
+
+## Added
+
+- **100% Lean 4 public-API formal verification of `blake3-servil-core` + standalone `spec/lean/` & live scorecard (`54033a3e`, `b78f61c3`, `260846e8`, `61ac9abd`, `48674be9`, `a1786cf9`, `a86139c4`, `fe60f834`, `ef66301f`, `1e47f10b`):**
+  - Expanded to **14 Lean 4 API proof suites** (`475` proved claims, `285`
+    planted-fault controls, `dev` + `release` + `leanchecker` +
+    `leanchecker-paranoid`), covering **100% (`89/89`)** of
+    `blake3-servil-core`'s public API (enforced by a fail-closed CI coverage
+    gate) plus `blake3-servil-multithreaded`'s `std::io`, owning-batch, and
+    wrapper paths (`stdio` 44/44 claims).
+  - Added standalone Lean 4 API specification (`spec/lean/`, 26 claims directly
+    against C2SP `Blake3.lean`), Lean-kernel assumption ledger
+    (`Guarantee.lean`), live-derived `docs/verification-scorecard.md`,
+    container-free local replay CLI (`tools/verify/local.py`), Z3-proved
+    AMD Zen 5 scalar assembly (`c/blake3_zen5_scalar_x86-64_unix.S`), and
+    `OneBlock.Short` discharge under `--arm-chunk`.
+- **New convenience and throughput APIs (`d62739cb`, `d527743f`, `ab30e086`):**
+  - `throughput::hash_blocks_multithreaded(mode, Blocks)` (`#930`) for
+    zero-copy multi-threaded hashing of aligned `Blocks`.
+  - `Hasher::update_reader_with_buf` and `throughput::hash_reader_multithreaded`
+    for caller-controlled streaming I/O buffers.
+  - `TreeHasher::hash_slices`, `TreeHasher::hasher`, `Hasher::on_this_core`,
+    and `Compressor::compress_at_trunc16` (`#809`, `#810`).
+- **Pre-registered three-family security & simplicity audits (`audits/v0.22.0/`, `audits/v0.22.0-addendum/`, `e64171cf`, `ef66301f`, `1e47f10b`):**
+  - Published the complete 54-run primary `v0.22.0` FV-aware delta & TCB
+    audit (`50fd02aad72d` → `72a02504`, `$46.55`) and the 12-run post-`72a02504`
+    addendum (`6b2fc8ea6bce` → `ab30e086`, `$10.67`; 66 logical runs / 78 API
+    attempts across Anthropic, Google, and OpenAI model families, `$57.21`
+    total): **0 Critical, 0 High** cryptographic or memory-safety defects;
+    all confirmed runtime, concurrency, FV-reporting, and OpenBSD/arm64 XOM
+    portability findings remediated across Waves D1 (`e64171cf`), D2
+    (`ef66301f`), and D3 (`1e47f10b`).
+  - Ran a 24-run 3-family simplicity audit (`7c179ea1`, `72a02504`,
+    `c296bb05`, `d527743f`, `ad62a12b`), deleting `src/os.rs`, the RISC-V
+    differential oracle, `places::Learned`, `Part<'a>`, `Mode::DeriveKeyWith`,
+    and `unsafe fn lent`.
+
+## Fixed & Hardened
+
+- **OpenBSD/arm64 execute-only `.text` (XOM) safety across all AArch64 kernels (`1e47f10b`):**
+  - Moved all three AArch64 round-schedule `.byte` tables (`neon_output8`,
+    `x3_sha3_one_block`, and `hybrid_k1`) out of `.text` into `.section .rodata`
+    (`__TEXT,__const` on Mach-O, `.rdata,"dr"` on COFF) via hoisted `adrp`+`add`
+    and added a repo-wide CI test forbidding `.text` `adr` / inline data across
+    all `c/*aarch64*.S`.
+- **Pipeline, Linux SMT wake, and Apple Silicon perflevel fixes (`72a02504`, `e64171cf`, `1e47f10b`):**
+  - Fixed 2-tier Apple Silicon perflevel detection bug (`Wave S1b`).
+  - Fixed stale `Pool::worker_cores[me]` SMT blacklist after core migration,
+    restored unconditional `wake_one()` progress fallback in
+    `Source::wake_for_waiting`, eliminated double `Prepared::as_batch()` query
+    in `Pipeline::batch`, restored branchless nibble encoding in `Debug for Hash`,
+    and removed the redundant `+ Send` bound on `ScopedPipeline::owned`.
+- **Replaced `blake3` crate dev-dependency oracle with frozen C2SP/golden vectors (`a158b24d`)** and enforced strict seccomp CI hygiene (`373af052`).
+
+## Faster & Smaller
+
+- **~55,000+ lines of assembly unified and deleted (`bf0c7533`, `1c8fb97b`, `b705b5fb`, `d6f6f397`, `761c11e8`, `da9254a4`, `82026b3b`, `64a62a83`, `05e6f629`, `8a2cea1d`, `d8b2f5c8`, `63befded`):**
+  - Unified NEON p11 (`-26,838` lines), NEON hybrid (`-8,891` lines), rolled
+    `neon_output8` (`-1,772` lines), SME2 (`-8,000` lines), x86-64 AVX-512/AVX2
+    (`-6,776` lines), and Cortex-M (`-2,379` lines) kernels with zero
+    regression and Z3 equivalence preserved across every kernel.
+- **Windows 64-bit L3 CCX places, physical-cores-first ideal CPUs, and L3-fitting `Pipeline` CPU Sets (`d444023d`):**
+  - Parses Windows `GetLogicalProcessorInformationEx` + `GetSystemCpuSetInformation`
+    to mirror Linux L3 CCX placement on multi-CCX Windows 64-bit hosts,
+    assigning workers to physical cores before SMT siblings and confining
+    L3-fitting `Pipeline` work to its CCX.
+- **Deterministic detected-L3 sizing replacing `places::Learned` TLS bandit (`ad62a12b`, `#924`, `-534` LOC):**
+  - Sizes local-vs-all-CCX placement deterministically (`Kind::Tree <= L3 / 2`,
+    `Kind::Each | PipelineBatch <= L3 / 4`, `Kind::Messages` `L3 / 4..3 * L3 / 4`
+    hysteresis), passing full 64-pair Stage 2 with `no cell slower` and
+    `-8%..-30%` speedups across both dual-EPYC 9255 and EPYC 7443 hosts
+    (eliminating the `LentMessages|16 MiB` regression) and `no regression` on
+    Apple M6.
+- **Direct small-batch and contiguous-run Apple Silicon SME2 dispatch (`d0bf6de2`, `68559f26`, `#915`, `#932`):**
+  - Avoids `TABLE = 128` `smstart`/`smstop` chunking in `hash_many_block_run_checked`
+    and dispatches `2..=15` one-block batches directly to `x4` / `x2_sha3`
+    without `hash_run`'s 1 KiB pointer-table frame, speeding up
+    `ManyMessages|4` by `-9.9%..-11.0%` and cold-cache `ManyMessages|{3,4,6,8,12}`
+    by `-8.6%..-15.3%` across Apple M4 Max and M6 (`0` cells slower).
+- **Zen 5 16-way AVX-512 on `>= 32 MiB` non-near `Work::Tree` (`606e9c47`, `#185`)**, **weighted Apple M6 heterogeneous perflevels (`fd3ffe2b`, `#338`)**, and **deduplicated NEON code prefetch + 17..63 chunk split walk (`5405f27b`, `#223`)**.
 - **Route short `throughput::hash_multithreaded` (`< MIN_SPLIT_LEN`) through `convenience::hash` / `hash_with` on x86-64:**
   - Gains: removes the divergent `TreeHasher::new(mode).hash(input)` path below `MIN_SPLIT_LEN` on x86-64 so `hash_multithreaded` tail-calls `convenience::hash` (`Mode::Plain`) / `hash_with` without copying `Domain` or duplicating inlined `chunk_root` code, cutting instructions by `-3.2%..-3.6%` and speeding up `LentMessages|64 B` by `-11.4%..-12.1%` on 2× EPYC 7443, `-5.4%` on Xeon Gold 6330, and `-2.8%..-2.9%` on EPYC 9255 / Ryzen 7 9700X (matching `blake3-servil-st`).
   - Trade-off: none (`0` instructions changed on AArch64; net simplification of `hash_multithreaded`).

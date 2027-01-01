@@ -1,0 +1,8 @@
+**No confirmed defects in this delta partition.**
+
+### Summary of audited changes (`delta-01c-core-lib-hasher-block`)
+
+- **`src/block.rs`**: Verified the `unsafe` slice reinterpretation helpers (`blocks_as_bytes_raw`, `blocks_as_bytes_mut_raw`, `bytes_as_blocks_raw`, `nonnull_as_blocks_raw`), `Batch::from_blocks_with`'s crash-only `self_test::Failed` guard placement (after `batch_slot_bytes` preflight and live across both `write_message` calls and `drop(write_message)`), and the removal of `PreparedSealed` in favor of safe `Prepared::as_part(&self) -> Part<'_>` (since `Part`'s fields remain private and all safe constructors preserve `slot > 0`, whole-slot divisibility, and padding invariants).
+- **`src/convenience.rs`**: Verified `hash_xof`'s direct `subtree_output` path across empty, single-chunk, and multi-chunk inputs, `Platform::detect()` pre-init enforcement, `Sme2Turn` scoping, and restoration of `out.platform = base` for `OutputReader`.
+- **`src/hasher.rs`**: Verified removal of `initial: u64` in `push`/`fill`/`feed` (now always starting from chunk 0 with aligned tails handled by `subtree_output`), visibility of `ChunkState::set_platform`, and removal of `ChunkState::saturate_count` under the crash-only contract.
+- **`src/lib.rs`**: Verified `x86_round::rounded_lanes` equivalence across SSE4.1/AVX2/AVX-512 narrow and wide lane widths, `subtree_output`, `hash_serial_blocks_on` (including the AArch64 single-chunk and two-chunk fast paths), `fmt::Debug for Hash`, `__private` cross-crate surface updates, and termination/bounds of AArch64 `prefetch_kernels` / `prefetch_wide` / `prefetch_update_kernels`.

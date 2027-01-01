@@ -83,7 +83,7 @@ reads no topology and binds nothing.)
 
 ## How it is checked
 
-BLAKE3-Servil is built by AIs under Zooko's direction and checked by formal proofs, causal tests, and pre-registered multi-family AI security audits ([`audits/v0.21.0/`](audits/v0.21.0/), [`audits/v0.21.0-addendum/`](audits/v0.21.0-addendum/), and [`QUALITY.md`](QUALITY.md)):
+BLAKE3-Servil is built by AIs under Zooko's direction and checked by formal proofs, causal tests, and pre-registered multi-family AI security audits ([`audits/v0.22.0/`](audits/v0.22.0/), [`audits/v0.22.0-addendum/`](audits/v0.22.0-addendum/), and [`QUALITY.md`](QUALITY.md)):
 
 - **Assembly kernels:** Z3 checks assembled machine code against our Lean 4 formalization of the [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3) across AArch64 (NEON/hybrid and SME2), x86-64 (SSE4.1, AVX2, AVX-512, and AMD Zen 5), Arm Cortex-M (Thumb-2 and Helium MVE), and covered RISC-V 64 shapes (RV64I scalar and RVV `Zve32x`/optional `Zvkb` at VLEN 128/256). For the inputs and preconditions stated by each harness, the proofs check functional equivalence, buffer bounds, calling-convention preservation, and secret-independent control flow and memory addresses.
 - **Rust interfaces:** Lean 4 proofs (`tools/verify/api/run.py`; live coverage in [`docs/verification-scorecard.md`](docs/verification-scorecard.md)) check `blake3-servil-core`'s public Rust entry points and `blake3-servil-multithreaded`'s `std::io`, owning-batch, and lane/wire/fold wrappers in both `dev` and `release` builds; the multithreaded thread pool and `Pipeline` concurrency layer are tested separately under Shuttle and planted-fault controls.

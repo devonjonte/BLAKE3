@@ -1,0 +1,9 @@
+**No confirmed defects in this delta partition.**
+
+### Summary of reviewed changes (`src/each.rs`)
+
+- **`finalize_each` (`H: BorrowMut<Hasher>`) & `finalize_each_one_window` (`unsafe` slice construction):** Verified bounds (`1 <= n <= FINALIZE_BATCH`), initialization of all `refs[..n]` slots prior to `core::slice::from_raw_parts_mut`, `#[repr(transparent)]` layout equivalence of `[MaybeUninit<&mut Hasher>; FINALIZE_BATCH]`, non-aliasing/lifetime containment relative to `h_chunk`, and panic-safety (`&mut Hasher` has no drop glue). Empty, singleton, multi-window, and non-x86_64/non-aarch64 fallback paths all finalize and reset consistently.
+- **`update_turn` / `check_piece_indices` / `update_turn_checked`:** Verified preflight index validation runs strictly in-order prior to any hasher mutation with bounded debug-build recursion depth (`<= 64 + log2(n)`), and that `crate::self_test::Failed` enforces immediate `fail_stop` on any post-preflight panic (e.g., mid-batch `2^64 - 1` overflow) while being forgotten on normal completion.
+- **`cohort_platform` & SME2 pinning:** Verified that any `on_this_core()`-pinned hasher in a cohort forces `Platform::NEON` on `aarch64` regardless of index ordering across `independent_lanes`, `hash_held`, and `hash_cohort`.
+- **`reduce_held_parents_with` & `commit_held_groups`:** Verified the 3-swap (`16 -> 8 -> 4 -> 2`) and conditional 4th-level (`2 -> 1`, no swap) buffer indexing, workspace capacities (`N` rows of 8 blocks in `hash_cohort_on`), and key-independence of the `all_first` (`counter == 0`) fast path.
+- **`hash_each` / `hash_each_on` / `hash_each_middle` / `hash_each_middle_wave`:** Verified single-`Platform::detect()` threading, singleton fast-path routing through `alone`, and the capacity-flush invariant (`chunks <= 15`, `WAVE_CVS = 384`, `WAVE_MESSAGES = 144` guaranteeing `messages.len() >= 2` on every capacity flush, with trailing singletons routed to `alone`).

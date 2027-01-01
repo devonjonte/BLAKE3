@@ -1,0 +1,10 @@
+**No confirmed defects in this delta partition.**
+
+### Summary of Reviewed Surfaces (`delta-03c-ffi-x86-arch-and-tier2`)
+
+1. **`src/ffi_avx512.rs`**: Extracted `hash_many_16` from `hash_many` with compile-time block-alignment (`N > 0 && N % BLOCK_LEN == 0`) and output-capacity (`inputs.len() <= out.len() / OUT_LEN`) assertions; updated tests with `crate::initialize()` and golden KAT verification.
+2. **`src/ffi_avx512_32.rs`**: Factored flag packing into `pack_wide_flags` (preserving exact bit layout across `hash32_raw`, `hash16_raw`, and `hash32`) and routed `hash16` through `hash16_raw` with `table = 0`; updated tests with `crate::initialize()`.
+3. **`src/ffi_chunk_root.rs`**: Added `zen5_scalar_run` wrapper around the Z3-proved `sysv64` `blake3_servil_zen5_scalar_run` kernel (validating `prefix.len() <= 16` and `last_len <= 64`, passing null pointers when absent, preserving disjoint borrow invariants), wired it into `chunk_root_avx512_multi`, and replaced `if/else` chains in `call` with exhaustive `match platform`.
+4. **`src/ffi_cortex_m.rs`**: Unified `blake3_servil_compress16a_thumbv8m` (non-null `out` for 16-word XOF with read-only `cv`, null `out` for in-place 8-word compression) and `blake3_servil_compress4_mve` (null `out_hi4` for 8-word CV, `base.add(32)` pointing to disjoint `cv4[8..16]` for 16-word XOF); replaced indirect kernel calls with direct calls; deduplicated MVE quad-index and lane-store loops; simplified 64-bit counter splitting.
+5. **`src/ffi_partial.rs`**: Marked `hash_chunks_with_partial<const W: usize>` `#[inline(never)]`, removed redundant per-width wrapper functions, and updated dispatch and tests (including `crate::initialize()`).
+6. **`src/ffi_riscv.rs`**: Deduplicated `hash_packed_rvv` and `hash_one_block_rvv` into `hash_short_rvv` (verified stride, word-count, and tail-mask bounds for both `1..=64` slot and word-aligned packed callers), simplified `lo_hi_u32`, replaced the test-only Rust reference with golden KAT verification, and tightened `rvv_dispatch_and_fail_closed_match_scalar` against `vlenb`.
