@@ -195,6 +195,25 @@ open Classical in
           else
             ok (some { ptr := .mkBlocks blocks, len, _borrow := () }))
 
+#check (@CoreVerify.blocks_copy_from_slice_refuses_oversized :
+    ∀ (blocks : Slice block.Block) (src : Slice U8)
+    (hover : blocks.val.length * 64 < src.val.length),
+    block.Blocks.copy_from_slice blocks src = fail panic)
+
+#check (@CoreVerify.blocks_copy_from_slice_exact :
+    ∀ (blocks : Slice block.Block) (src : Slice U8)
+    (hfit : src.val.length ≤ blocks.val.length * 64),
+    ∃ (b : block.Blocks) (blocks' : Slice block.Block),
+      block.Blocks.copy_from_slice blocks src = ok (b, blocks') ∧
+      b.len = src.len ∧
+      blocks'.val.length = blocks.val.length ∧
+      (src.val.length = 0 → b.ptr = .mkDangling) ∧
+      (0 < src.val.length →
+        b.ptr = .mkBlocks (Slice.from (blocks'.val.take ((src.val.length + 63) / 64))
+          (by rw [List.length_take]; exact le_trans (Nat.min_le_right _ _) blocks'.property))) ∧
+      flattenBlocks (blocks'.val.take ((src.val.length + 63) / 64)) =
+        src.val ++ List.replicate (((src.val.length + 63) / 64) * 64 - src.val.length) 0#u8)
+
 #check (@CoreVerify.blocks_blocks_empty : ∀ (b : block.Blocks) (hemp : b.len = 0#usize),
     block.Blocks.blocks b = ok (Array.to_slice (Std.Array.empty block.Block)))
 

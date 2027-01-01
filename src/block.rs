@@ -191,6 +191,40 @@ impl<'a> Blocks<'a> {
         Self::from_parts(&blocks[..used], len)
     }
 
+    /// Copy `src` into `blocks` in a single pass and zero-pad the final block:
+    /// panics if `src.len()` exceeds `blocks.len() * 64`, copies any full
+    /// 64-byte blocks, and writes any partial trailing block (`1..=63` bytes)
+    /// zero-padded in aligned 16-byte stores on x86-64 (avoiding overlapping
+    /// tail stores that trigger store-to-load forwarding stalls when the
+    /// blocks are hashed immediately).
+    #[inline(always)]
+    pub fn copy_from_slice(blocks: &'a mut [Block], src: &[u8]) -> Self {
+        let len = src.len();
+        let cap = blocks.len().saturating_mul(BLOCK_LEN);
+        assert!(len <= cap, "message length {len} exceeds {} block bytes", cap);
+        let full = len / BLOCK_LEN;
+        let rem = len % BLOCK_LEN;
+        if rem == 0 {
+            if full != 0 {
+                Block::bytes_mut(&mut blocks[..full]).copy_from_slice(src);
+            }
+            return Self::from_parts(&blocks[..full], len);
+        }
+        let full_bytes = len.saturating_sub(rem);
+        if full != 0 {
+            Block::bytes_mut(&mut blocks[..full]).copy_from_slice(&src[..full_bytes]);
+        }
+        let tail = &src[full_bytes..];
+        #[cfg(all(target_arch = "x86_64", not(blake3_api_verify)))]
+        crate::chunk_root::pad_block_bytes(&mut blocks[full].0, tail);
+        #[cfg(not(all(target_arch = "x86_64", not(blake3_api_verify))))]
+        {
+            blocks[full].0[..rem].copy_from_slice(tail);
+            blocks[full].0[rem..].fill(0);
+        }
+        Self::from_parts(&blocks[..len.div_ceil(BLOCK_LEN)], len)
+    }
+
     /// Borrow a `len`-byte message from read-only `blocks` without copying,
     /// returning `None` if `len` exceeds `blocks.len() * 64` or any trailing
     /// byte past `len` in the final block is non-zero.
@@ -808,7 +842,37 @@ mod test {
                 storage[last_idx].0[63] = 0;
                 assert!(Blocks::from_bytes_zero_padded(Block::bytes(&storage), len).is_some(), "from_bytes_zero_padded accepts clean mmap-like page len={len}");
             }
+
+            // copy_from_slice copies and zero-pads dirty storage in a single pass
+            let src: std::vec::Vec<u8> = (0..len).map(|i| (i.wrapping_mul(31) ^ 0xa5) as u8).collect();
+            let used = len.div_ceil(64);
+            let mut copy_storage = std::vec![Block([0xffu8; 64]); used + 1];
+            let copied = Blocks::copy_from_slice(&mut copy_storage, &src);
+            assert_eq!(copied.len(), len);
+            assert_eq!(copied.blocks().len(), used);
+            assert_eq!(copied.as_bytes(), src.as_slice());
+            assert_eq!(crate::throughput::hash_blocks(Mode::Plain, copied), expected, "copy_from_slice hash len={len}");
+            assert!(Blocks::from_zero_padded(&copy_storage, len).is_some(), "from_zero_padded accepts after copy_from_slice len={len}");
+            assert_eq!(copy_storage[used].0, [0xffu8; 64], "copy_from_slice must leave unused trailing blocks untouched len={len}");
         }
+
+        // copy_from_slice handles zero-capacity empty slice and exact-capacity full blocks
+        let empty_copied = Blocks::copy_from_slice(&mut [], &[]);
+        assert_eq!((empty_copied.len(), empty_copied.is_empty(), empty_copied.blocks().len()), (0, true, 0));
+        assert_eq!(crate::throughput::hash_blocks(Mode::Plain, empty_copied), crate::convenience::hash(&[]));
+        let exact_src: std::vec::Vec<u8> = (0u8..128).map(|i| i.wrapping_mul(17) ^ 0x5c).collect();
+        let mut exact_two = [Block([0xeeu8; 64]); 2];
+        let exact_copied = Blocks::copy_from_slice(&mut exact_two, &exact_src);
+        assert_eq!((exact_copied.len(), exact_copied.blocks().len()), (128, 2));
+        assert_eq!(exact_copied.as_bytes(), exact_src.as_slice());
+        assert_eq!(crate::throughput::hash_blocks(Mode::Plain, exact_copied), crate::convenience::hash(&exact_src));
+
+        // copy_from_slice panics cleanly when src exceeds blocks.len() * 64
+        let oversized = std::panic::catch_unwind(|| {
+            let mut two = [Block::ZERO; 2];
+            let _ = Blocks::copy_from_slice(&mut two, &[0u8; 129]);
+        });
+        assert!(oversized.is_err(), "copy_from_slice must panic on oversized input");
 
         // Out-of-bounds length rejected cleanly; size_of::<Blocks<'_>>() matches &[u8] (16 B on 64-bit).
         assert_eq!(core::mem::size_of::<Blocks<'_>>(), core::mem::size_of::<&[u8]>());

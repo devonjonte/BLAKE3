@@ -57,16 +57,35 @@ fn chunk_root_partial(platform: Platform, input: &[u8], key: &CVWords, flags: u8
 /// bytes (one Zen 4 core, John, November 14, 2026). Reads stay inside `src`.
 #[inline(always)]
 pub(crate) fn pad_block<'a>(dst: &'a mut [MaybeUninit<u8>; BLOCK_LEN], src: &[u8]) -> &'a [u8; BLOCK_LEN] {
+    // Sound: `dst` points to 64 writable bytes and `pad_block_raw` initializes all 64.
+    unsafe {
+        pad_block_raw(dst.as_mut_ptr().cast::<u8>(), src);
+        &*(dst.as_ptr().cast::<[u8; BLOCK_LEN]>())
+    }
+}
+
+/// Write `src` (at most 64 bytes) zero-padded into an initialized `[u8; 64]`
+/// using the same four aligned 16-byte stores as [`pad_block`].
+#[cfg(not(blake3_api_verify))]
+#[inline(always)]
+pub(crate) fn pad_block_bytes(dst: &mut [u8; BLOCK_LEN], src: &[u8]) {
+    // Sound: `dst` holds 64 writable bytes.
+    unsafe { pad_block_raw(dst.as_mut_ptr(), src) };
+}
+
+/// # Safety
+/// `dst_ptr` must be valid for 64 bytes of writes.
+#[inline(always)]
+unsafe fn pad_block_raw(dst_ptr: *mut u8, src: &[u8]) {
     use core::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_set_epi64x, _mm_setzero_si128, _mm_storeu_si128};
     let n = src.len();
     // Debug-only: `pad_block` is called on every short message hot path; all
     // callers enforce `src.len() <= BLOCK_LEN` (remainder `% BLOCK_LEN` or stage cap).
     debug_assert!(n <= BLOCK_LEN);
     let src_ptr = src.as_ptr();
-    let dst_ptr = dst.as_mut_ptr().cast::<u8>();
     for piece in [0, 16, 32, 48] {
         // Sound: each read stays within `src[..n]` (`piece < n` checked above);
-        // each store writes 16 bytes within `dst`'s 64-byte array (`piece + 16 <= 64`).
+        // each store writes 16 bytes within `dst_ptr`'s 64-byte buffer (`piece + 16 <= 64`).
         unsafe {
             let v = if n >= piece + 16 {
                 _mm_loadu_si128(src_ptr.add(piece) as *const __m128i)
@@ -79,9 +98,6 @@ pub(crate) fn pad_block<'a>(dst: &'a mut [MaybeUninit<u8>; BLOCK_LEN], src: &[u8
             _mm_storeu_si128(dst_ptr.add(piece) as *mut __m128i, v);
         }
     }
-    // Sound: the four stores initialized all 64 bytes. The shared view
-    // borrows the destination, not the source, for the rest of its loan.
-    unsafe { &*(dst.as_ptr().cast::<[u8; BLOCK_LEN]>()) }
 }
 
 /// The root of a message of a block or less: its `n` bytes start the block

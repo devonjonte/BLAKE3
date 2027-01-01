@@ -1,7 +1,7 @@
 # blake3-servil 0.21.0+dev, against blake3-servil 0.21.0
 
 Major pre-1.0 milestone achieving **100% Lean 4 public-API verification** of
-`blake3-servil-core` (`89/89` public APIs, CI-enforced), **100% safe zero-copy
+`blake3-servil-core` (`90/90` public APIs, CI-enforced), **100% safe zero-copy
 `Pipeline::scope` lending** (zero `unsafe` at caller sites), **Windows 64-bit
 L3 CCX placement**, **~55,000+ lines of assembly and Rust deleted** across
 architecture-wide kernel unification and simplicity audits, and **zero-regression
@@ -49,9 +49,9 @@ Pre-1.0 breaking API refinements and crate rename are listed under
 ## Added
 
 - **100% Lean 4 public-API formal verification of `blake3-servil-core` + standalone `spec/lean/` & live scorecard (`54033a3e`, `b78f61c3`, `260846e8`, `61ac9abd`, `48674be9`, `a1786cf9`, `a86139c4`, `fe60f834`, `ef66301f`, `1e47f10b`):**
-  - Expanded to **14 Lean 4 API proof suites** (`475` proved claims, `285`
+  - Expanded to **14 Lean 4 API proof suites** (`477` proved claims, `286`
     planted-fault controls, `dev` + `release` + `leanchecker` +
-    `leanchecker-paranoid`), covering **100% (`89/89`)** of
+    `leanchecker-paranoid`), covering **100% (`90/90`)** of
     `blake3-servil-core`'s public API (enforced by a fail-closed CI coverage
     gate) plus `blake3-servil-multithreaded`'s `std::io`, owning-batch, and
     wrapper paths (`stdio` 44/44 claims).
@@ -71,6 +71,11 @@ Pre-1.0 breaking API refinements and crate rename are listed under
     `Guarantee.OpenAssumptions` `4 → 2`, doubling zero-open-assumption
     `TreeHasher::hash` coverage to `0..=2048 B`).
 - **New convenience and throughput APIs (`d62739cb`, `d527743f`, `ab30e086`):**
+  - `Blocks::copy_from_slice(&mut [Block], &[u8])` copies a caller slice into
+    block storage with aligned 16-byte tail zeroing (eliminating AMD Zen 5's
+    store-to-load forwarding stall on partial final blocks such as `100 B`:
+    `-14.2%` across all four Zen 5 `100 B` cells, `127.5 → 109.4 ns`), proved
+    in Lean 4 (`core_complete`, `90/90` coverage).
   - `throughput::hash_blocks_multithreaded(mode, Blocks)` (`#930`) for
     zero-copy multi-threaded hashing of aligned `Blocks`.
   - `Hasher::update_reader_with_buf` and `throughput::hash_reader_multithreaded`

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rustc-check-cfg=cfg(blake3_cortex_m_mve)");
+    println!("cargo::rustc-check-cfg=cfg(blake3_api_verify)");
     println!("cargo::rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     for f in ["build.rs", "build/asm.rs", "build/stage.rs", "build/target.rs"] {
         println!("cargo::rerun-if-changed={f}");

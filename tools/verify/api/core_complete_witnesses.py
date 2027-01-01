@@ -555,6 +555,26 @@ theorem refutes :
   unfold block.Blocks.from_bytes_zero_padded
   rfl
 """,
+    'blocks_copy_from_slice_return_empty_oversized': """
+theorem refutes :
+    let bs : Slice block.Block := mkSlice [] (by decide)
+    let src : Slice U8 := mkSlice [0#u8] (by decide)
+    block.Blocks.copy_from_slice bs src =
+      ok ({ ptr := .mkDangling, len := 0#usize, _borrow := () }, bs) := by
+  dsimp only
+  unfold block.Blocks.copy_from_slice
+  have hsat : core.num.Usize.saturating_mul (mkSlice ([] : List block.Block) (by decide)).len BLOCK_LEN = ok 0#usize := by
+    unfold core.num.Usize.saturating_mul BLOCK_LEN; rfl
+  have hfp : block.Blocks.from_parts (Array.to_slice (Std.Array.empty block.Block)) 0#usize =
+      ok { ptr := .mkDangling, len := 0#usize, _borrow := () } := by
+    unfold block.Blocks.from_parts BLOCK_LEN
+    have hdc : core.num.Usize.div_ceil 0#usize 64#usize = ok 0#usize := by
+      unfold core.num.Usize.div_ceil; rfl
+    simp [hdc, massert, Slice.len, core.ptr.non_null.NonNull.dangling, Std.Array.empty, Array.to_slice]
+  dsimp only
+  rw [hsat]
+  simp [hfp, Slice.len, mkSlice, Std.lift]
+""",
     'blocks_blocks_floor_div': """
 theorem refutes :
     let bs : Slice block.Block := mkSlice [block.Block.ZERO] (by decide)

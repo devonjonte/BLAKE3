@@ -111,6 +111,14 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
         'dev',
     ),
     (
+        'blocks_copy_from_slice_return_empty_oversized',
+        'src/block.rs',
+        '        assert!(len <= cap, "message length {len} exceeds {} block bytes", cap);\n        let full = len / BLOCK_LEN;',
+        '        if len > cap {\n            return Self::from_parts(&[], 0);\n        }\n        let full = len / BLOCK_LEN;',
+        'BlockAndBatch',
+        'dev',
+    ),
+    (
         'blocks_blocks_floor_div',
         'src/block.rs',
         '        let count = self.len.div_ceil(BLOCK_LEN);',
@@ -347,6 +355,7 @@ CASE_ROOTS: dict[str, str] = {
     'block_bytes_mut_wrong_len': 'crate::block::Block::bytes_mut',
     'block_from_bytes_skip_align': 'crate::block::Block::from_bytes',
     'blocks_from_bytes_zero_padded_skip_empty': 'crate::block::Blocks::from_bytes_zero_padded',
+    'blocks_copy_from_slice_return_empty_oversized': 'crate::block::Blocks::copy_from_slice',
     'blocks_blocks_floor_div': 'crate::block::Blocks::blocks',
     'blocks_len_plus_one': 'crate::block::Blocks::len',
     'blocks_is_empty_invert': 'crate::block::Blocks::is_empty',
@@ -418,6 +427,10 @@ CASE_EVIDENCE: dict[str, tuple[tuple[str, ...], ...]] = {
     'blocks_from_bytes_zero_padded_skip_empty': ((
         'if 0#usize = 0#usize then ok none',
         'block.Blocks.from_parts',
+    ),),
+    'blocks_copy_from_slice_return_empty_oversized': ((
+        'block.Blocks.from_parts',
+        'fail Error.panic',
     ),),
     'blocks_blocks_floor_div': ((
         'let count ← 0#usize / BLOCK_LEN',
@@ -549,6 +562,7 @@ CASE_DECLS: dict[str, frozenset[str]] = {
     'block_bytes_mut_wrong_len': frozenset({'block_bytes_mut_exact'}),
     'block_from_bytes_skip_align': frozenset({'block_from_bytes_misaligned', 'block_from_bytes_aligned_multiple', 'block_from_bytes_partial', 'block_from_bytes_empty', 'blocks_from_bytes_zero_padded_misaligned'}),
     'blocks_from_bytes_zero_padded_skip_empty': frozenset({'blocks_from_bytes_zero_padded_empty'}),
+    'blocks_copy_from_slice_return_empty_oversized': frozenset({'blocks_copy_from_slice_refuses_oversized', 'blocks_copy_from_slice_exact'}),
     'blocks_blocks_floor_div': frozenset({'blocks_blocks_empty', 'blocks_blocks_nonempty', 'blocks_as_bytes_exact'}),
     'blocks_len_plus_one': frozenset({'blocks_len_exact'}),
     'blocks_is_empty_invert': frozenset({'blocks_is_empty_exact'}),

@@ -178,6 +178,7 @@ One message borrowed in 64-byte-aligned `Block`s, with every byte past `len` in 
 ```rust
 const EMPTY
 fn from_mut(blocks: &'a mut [Block], len: usize) -> Self
+fn copy_from_slice(blocks: &'a mut [Block], src: &[u8]) -> Self
 fn from_zero_padded(blocks: &'a [Block], len: usize) -> Option<Self>
 fn from_bytes_zero_padded(bytes: &'a [u8], len: usize) -> Option<Self>
 fn blocks(&self) -> &'a [Block]

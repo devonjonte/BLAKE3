@@ -29,6 +29,8 @@ theorem block_len_ne0 : BLOCK_LEN.val ≠ 0 := by rw [block_len_val]; omega
 
 private theorem res_ok_bind {α β : Type _} (x : α) (f : α → Result β) :
     (do let y ← ok x; f y) = f x := by simp [Bind.bind, bind_ok]
+private theorem bind_ok_match {α β γ : Type _} (x : α) (y : β) (f : α → β → Result γ) :
+    (do let (a, b) ← ok (x, y); f a b) = f x y := by simp [Bind.bind, bind_ok]
 private theorem res_fail_bind {α β : Type _} (e : Error) (f : α → Result β) :
     (do let y ← fail e; f y) = fail e := by simp [Bind.bind, bind_fail]
 
@@ -695,6 +697,434 @@ theorem blocks_as_bytes_exact (b : block.Blocks) (bs : Slice block.Block)
       dsimp only
       simp only [hle_raw, ↓reduceIte]
       congr 1
+
+private theorem sixtyfour_le_usize_max : 64 ≤ Usize.max := by
+  have := sixtyfour_lt_usize_pow
+  have hm : Usize.max = 2 ^ UScalarTy.Usize.numBits - 1 := by
+    simp [Usize.max, UScalar.cMax, Usize.numBits]
+  omega
+
+private theorem flattenBlocks_append_list (a b : List block.Block) :
+    flattenBlocks (a ++ b) = flattenBlocks a ++ flattenBlocks b := by
+  unfold flattenBlocks; simp
+
+/-- **Theorem (`blocks_copy_from_slice_refuses_oversized`):** `Blocks::copy_from_slice`
+    panics whenever `src.len > blocks.len * 64`. -/
+theorem blocks_copy_from_slice_refuses_oversized (blocks : Slice block.Block) (src : Slice U8)
+    (hover : blocks.val.length * 64 < src.val.length) :
+    block.Blocks.copy_from_slice blocks src = fail panic := by
+  let capNat := min (blocks.val.length * 64) (UScalar.max .Usize)
+  have hcap_lt : capNat < 2 ^ UScalarTy.Usize.numBits := lt_pow_of_le_max (Nat.min_le_right _ _)
+  let capU : Usize := UScalar.ofNatCore capNat hcap_lt
+  have hsat : core.num.Usize.saturating_mul blocks.len BLOCK_LEN = ok capU := by
+    unfold core.num.Usize.saturating_mul
+    congr 1; apply UScalar.eq_of_val_eq
+    have hbl : blocks.len.val * BLOCK_LEN.val = blocks.val.length * 64 := by
+      simp [Slice.len, block_len_val]
+    change (BitVec.ofNat UScalarTy.Usize.numBits (min (blocks.len.val * BLOCK_LEN.val) (UScalar.max .Usize))).toNat = capNat
+    rw [hbl, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hcap_lt]
+  have hnotle : ¬ (src.len ≤ capU) := by
+    change ¬ (src.val.length ≤ capU.val)
+    have : capU.val ≤ blocks.val.length * 64 := Nat.min_le_left _ _
+    omega
+  unfold block.Blocks.copy_from_slice
+  simp only [hsat, hnotle, ↓reduceIte, Bind.bind, bind_ok,
+             core.fmt.rt.Argument.new_display, core.fmt.Arguments.new,
+             core.fmt.rt.Argument, core.fmt.Arguments]
+
+/-- **Theorem (`blocks_copy_from_slice_exact`):** For every `src.len ≤ blocks.len * 64`,
+    `Blocks::copy_from_slice` succeeds, writes `src` followed by trailing zero bytes
+    into the active prefix `blocks'[..ceil(src.len / 64)]`, preserves `blocks.len`,
+    and returns the exact `Blocks` view (`mkDangling` when empty, else `mkBlocks`
+    of that active prefix). -/
+theorem blocks_copy_from_slice_exact (blocks : Slice block.Block) (src : Slice U8)
+    (hfit : src.val.length ≤ blocks.val.length * 64) :
+    ∃ (b : block.Blocks) (blocks' : Slice block.Block),
+      block.Blocks.copy_from_slice blocks src = ok (b, blocks') ∧
+      b.len = src.len ∧
+      blocks'.val.length = blocks.val.length ∧
+      (src.val.length = 0 → b.ptr = .mkDangling) ∧
+      (0 < src.val.length →
+        b.ptr = .mkBlocks (Slice.from (blocks'.val.take ((src.val.length + 63) / 64))
+          (by rw [List.length_take]; exact le_trans (Nat.min_le_right _ _) blocks'.property))) ∧
+      flattenBlocks (blocks'.val.take ((src.val.length + 63) / 64)) =
+        src.val ++ List.replicate (((src.val.length + 63) / 64) * 64 - src.val.length) 0#u8 := by
+  have hsrc_le_max : src.val.length ≤ UScalar.max .Usize := slice_len_le_max src
+  let capNat := min (blocks.val.length * 64) (UScalar.max .Usize)
+  have hcap_lt : capNat < 2 ^ UScalarTy.Usize.numBits := lt_pow_of_le_max (Nat.min_le_right _ _)
+  let capU : Usize := UScalar.ofNatCore capNat hcap_lt
+  have hsat : core.num.Usize.saturating_mul blocks.len BLOCK_LEN = ok capU := by
+    unfold core.num.Usize.saturating_mul
+    congr 1; apply UScalar.eq_of_val_eq
+    have hbl : blocks.len.val * BLOCK_LEN.val = blocks.val.length * 64 := by
+      simp [Slice.len, block_len_val]
+    change (BitVec.ofNat UScalarTy.Usize.numBits (min (blocks.len.val * BLOCK_LEN.val) (UScalar.max .Usize))).toNat = capNat
+    rw [hbl, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hcap_lt]
+  have hle_cap : src.len ≤ capU := by
+    change src.val.length ≤ capNat; simp only [capNat]; omega
+  have hdiv_ok := uscalar_div_ok src.len BLOCK_LEN block_len_ne0
+  have hrem_ok := uscalar_rem_ok src.len BLOCK_LEN block_len_ne0
+  set fullU : Usize := UScalar.ofNatCore (src.len.val / BLOCK_LEN.val)
+      (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) src.len.hBounds)
+  set remU : Usize := UScalar.ofNatCore (src.len.val % BLOCK_LEN.val)
+      (Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_ne_zero block_len_ne0)) BLOCK_LEN.hBounds)
+  have hfull_val : fullU.val = src.val.length / 64 := by simp [fullU, Slice.len, block_len_val]
+  have hrem_val : remU.val = src.val.length % 64 := by simp [remU, Slice.len, block_len_val]
+  have hfull_le : fullU.val ≤ blocks.val.length := by omega
+  set usedU : Usize := UScalar.ofNatCore ((src.val.length + 63) / 64) (lt_pow_of_le_max (by omega))
+  have hdiv_ceil_eq : core.num.Usize.div_ceil src.len BLOCK_LEN = ok usedU := by
+    rw [div_ceil_64_ok]; congr 1
+  by_cases hrem0 : src.val.length % 64 = 0
+  · have hrem_eq0 : remU = 0#usize := UScalar.eq_of_val_eq (by rw [hrem_val]; exact hrem0)
+    have hceil : (src.val.length + 63) / 64 = fullU.val := by omega
+    by_cases hfull0 : fullU.val = 0
+    · have hsrc0 : src.val.length = 0 := by omega
+      have hsrc_nil : src.val = [] := List.eq_nil_of_length_eq_zero hsrc0
+      have hfull_eq0 : fullU = 0#usize := UScalar.eq_of_val_eq (by rw [hfull0]; rfl)
+      have hfb_ne : (fullU != 0#usize) = false := by rw [hfull_eq0]; rfl
+      have hidx0 : core.slice.index.Slice.index (core.slice.index.SliceIndexRangeToUsizeSlice block.Block)
+          blocks { «end» := fullU } = ok (Slice.from [] (by simp)) := by
+        unfold core.slice.index.Slice.index core.slice.index.SliceIndexRangeToUsizeSlice
+          core.slice.index.SliceIndexRangeToUsizeSlice.index
+        dsimp only
+        have h0le : fullU.val ≤ blocks.val.length := hfull_le
+        simp only [h0le, ↓reduceIte]; congr 1; apply Slice.ext; simp [List.slice, hfull0]
+      have hfp0 : block.Blocks.from_parts (Slice.from [] (by simp)) src.len =
+          ok { ptr := .mkDangling, len := src.len, _borrow := () } := by
+        unfold block.Blocks.from_parts
+        rw [hdiv_ceil_eq]
+        have hz : usedU = 0#usize := UScalar.eq_of_val_eq (by simp [usedU, hsrc0])
+        rw [hz]
+        simp [massert, Slice.len, core.ptr.non_null.NonNull.dangling]
+      refine ⟨{ ptr := .mkDangling, len := src.len, _borrow := () }, blocks, ?_, rfl, rfl,
+              fun _ => rfl, fun hpos => absurd hpos (by omega), ?_⟩
+      · unfold block.Blocks.copy_from_slice
+        simp only [hsat, hle_cap, ↓reduceIte, hdiv_ok, hrem_ok, hrem_eq0, hfb_ne, Bool.false_eq_true,
+                   hidx0, hfp0, Bind.bind, bind_ok]
+      · simp [hsrc0, hsrc_nil, flattenBlocks]
+    · have hfull_pos : 0 < fullU.val := by omega
+      have hfb_ne : (fullU != 0#usize) = true := by
+        simp only [bne_iff_ne, ne_eq, decide_eq_true_eq]
+        intro h; exact hfull0 (by simpa using congrArg UScalar.val h)
+      let pfx : Slice block.Block := Slice.from (blocks.val.slice 0 fullU.val)
+        (by have := blocks.property; simp [List.slice])
+      have hpfx_val : pfx.val = blocks.val.take fullU.val := by simp [pfx, List.slice]
+      have hpfx_len : pfx.val.length = fullU.val := by
+        rw [hpfx_val, List.length_take, Nat.min_eq_left hfull_le]
+      obtain ⟨outB, backB, hbm, _, hout_len, _, hback_prop⟩ := block_bytes_mut_exact pfx (by rw [hpfx_len]; omega)
+      have hcopy_ok : core.slice.Slice.copy_from_slice core.marker.CopyU8 outB src = ok src := by
+        unfold core.slice.Slice.copy_from_slice
+        have heq : outB.len = src.len := UScalar.eq_of_val_eq (by simp [Slice.len, hout_len, hpfx_len]; omega)
+        simp [heq]
+      obtain ⟨hfl_back, hlen_back⟩ := hback_prop src (by rw [hpfx_len]; omega)
+      have hlen_back' : (backB src).val.length = fullU.val := by rw [hlen_back, hpfx_len]
+      let blocks1 : Slice block.Block := blocks.setSlice! 0 (backB src).val
+      have hblocks1_val : blocks1.val = blocks.val.setSlice! 0 (backB src).val := by simp [blocks1, Slice.setSlice!]
+      have hblocks1_len : blocks1.val.length = blocks.val.length := by rw [hblocks1_val, List.length_setSlice!]
+      have hblocks1_take : blocks1.val.take fullU.val = (backB src).val := by
+        apply List.ext_getElem
+        · rw [List.length_take, hblocks1_len, Nat.min_eq_left hfull_le, hlen_back']
+        · intro k hk1 hk2
+          rw [List.getElem_take]; simp only [hblocks1_val]
+          rw [List.getElem_setSlice!_middle blocks.val (backB src).val 0 k ⟨Nat.zero_le k, by omega, by omega⟩]
+          simp
+      have hidx_mut : core.slice.index.Slice.index_mut
+          (core.slice.index.SliceIndexRangeToUsizeSlice block.Block) blocks { «end» := fullU } =
+          ok (pfx, fun s' => blocks.setSlice! 0 s'.val) := by
+        unfold core.slice.index.Slice.index_mut core.slice.index.SliceIndexRangeToUsizeSlice
+          core.slice.index.SliceIndexRangeToUsizeSlice.index_mut
+        dsimp only
+        have hle' : fullU.val ≤ blocks.length := hfull_le
+        simp only [hle', ↓reduceIte]; rfl
+      let active : Slice block.Block := Slice.from (blocks1.val.take fullU.val)
+        (by rw [List.length_take]; exact le_trans (Nat.min_le_right _ _) blocks1.property)
+      have hidx_act : core.slice.index.Slice.index
+          (core.slice.index.SliceIndexRangeToUsizeSlice block.Block) blocks1 { «end» := fullU } =
+          ok active := by
+        unfold core.slice.index.Slice.index core.slice.index.SliceIndexRangeToUsizeSlice
+          core.slice.index.SliceIndexRangeToUsizeSlice.index
+        dsimp only
+        have hle' : fullU.val ≤ blocks1.length := by rw [Slice.length, hblocks1_len]; exact hfull_le
+        simp [hle', active, List.slice]
+      have hact_val : active.val = (backB src).val := by simp [active, hblocks1_take]
+      have hact_len : active.val.length = fullU.val := by rw [hact_val]; exact hlen_back'
+      have hfp : block.Blocks.from_parts active src.len =
+          ok { ptr := .mkBlocks active, len := src.len, _borrow := () } := by
+        unfold block.Blocks.from_parts
+        rw [hdiv_ceil_eq]
+        have hu_val : usedU.val = fullU.val := hceil
+        have hne_u : ¬ (usedU = 0#usize) := by
+          intro h; have h0 := congrArg UScalar.val h; change usedU.val = 0 at h0; omega
+        have hle_u : usedU ≤ active.len := by change usedU.val ≤ active.val.length; rw [hu_val, hact_len]
+        have hidx_self : core.slice.index.Slice.index
+            (core.slice.index.SliceIndexRangeToUsizeSlice block.Block) active { «end» := usedU } = ok active := by
+          unfold core.slice.index.Slice.index core.slice.index.SliceIndexRangeToUsizeSlice
+            core.slice.index.SliceIndexRangeToUsizeSlice.index
+          dsimp only
+          have hle_a : usedU.val ≤ active.length := by rw [Slice.length, hu_val, hact_len]
+          simp only [hle_a, ↓reduceIte]; congr 1; apply Slice.ext
+          simp [List.slice, hu_val, hact_len]
+        simp only [Bind.bind, bind_ok, SeqRight.seqRight, massert, hle_u, ↓reduceIte, hne_u,
+                   hidx_self, core.ptr.non_null.NonNull.Insts.CoreConvertFromShared0T.from,
+                   PackNonNull.pack, core.ptr.non_null.NonNull.cast]
+      have hblk1 : (do
+            let (s, index_mut_back) ← core.slice.index.Slice.index_mut
+              (core.slice.index.SliceIndexRangeToUsizeSlice block.Block) blocks { «end» := fullU }
+            let (s1, bytes_mut_back) ← block.Block.bytes_mut s
+            let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s1 src
+            ok (index_mut_back (bytes_mut_back s2))) = ok blocks1 := by
+        simp only [hidx_mut, res_ok_bind]
+        change (do let (s1, bytes_mut_back) ← block.Block.bytes_mut pfx
+                   let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s1 src
+                   ok (blocks.setSlice! 0 (bytes_mut_back s2).val)) = ok blocks1
+        simp only [hbm, res_ok_bind]
+        change (do let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 outB src
+                   ok (blocks.setSlice! 0 (backB s2).val)) = ok blocks1
+        simp only [hcopy_ok, res_ok_bind]
+        rfl
+      refine ⟨{ ptr := .mkBlocks active, len := src.len, _borrow := () }, blocks1, ?_, rfl, hblocks1_len,
+              fun h0 => absurd h0 (by omega), fun _ => by simp [active, hceil], ?_⟩
+      · unfold block.Blocks.copy_from_slice
+        simp only [hsat, hle_cap, ↓reduceIte, hdiv_ok, hrem_ok, hrem_eq0, hfb_ne,
+                   hblk1, res_ok_bind, hidx_act, hfp]
+      · rw [hceil, hblocks1_take, hfl_back]
+        have hsub0 : fullU.val * 64 - src.val.length = 0 := by omega
+        simp [hsub0]
+  · have hrem_ne0 : ¬ (remU = 0#usize) := by
+      intro h; exact hrem0 (by rw [← hrem_val, h]; rfl)
+    have hsrc_pos : 0 < src.val.length := by omega
+    have hceil : (src.val.length + 63) / 64 = fullU.val + 1 := by omega
+    have hfull_lt : fullU.val < blocks.val.length := by omega
+    have hfb_le_max : fullU.val * 64 ≤ UScalar.max .Usize := by omega
+    have hfb_lt_pow : fullU.val * 64 < 2 ^ UScalarTy.Usize.numBits := lt_pow_of_le_max hfb_le_max
+    let fullBytesU : Usize := UScalar.ofNatCore (fullU.val * 64) hfb_lt_pow
+    have hwmul : core.num.Usize.saturating_sub src.len remU = fullBytesU := by
+      apply UScalar.eq_of_val_eq
+      change (BitVec.ofNat UScalarTy.Usize.numBits (Max.max 0 (src.len.val - remU.val))).toNat = fullU.val * 64
+      have hsub : Max.max 0 (src.len.val - remU.val) = fullU.val * 64 := by
+        simp [Slice.len, hrem_val, hfull_val]; omega
+      rw [hsub, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hfb_lt_pow]
+    have hfullBytes_val : fullBytesU.val = fullU.val * 64 := rfl
+    -- Step 1: full prefix copy (either full = 0 -> blocks, or full > 0 -> blocks1)
+    have hstep1 : ∃ blocks1 : Slice block.Block,
+        (if fullU != 0#usize then do
+            let (s, index_mut_back) ← core.slice.index.Slice.index_mut
+              (core.slice.index.SliceIndexRangeToUsizeSlice block.Block) blocks { «end» := fullU }
+            let (s1, bytes_mut_back) ← block.Block.bytes_mut s
+            let s2 ← core.slice.index.Slice.index
+              (core.slice.index.SliceIndexRangeToUsizeSlice U8) src { «end» := fullBytesU }
+            let s3 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s1 s2
+            ok (index_mut_back (bytes_mut_back s3))
+         else ok blocks) = ok blocks1 ∧
+        blocks1.val.length = blocks.val.length ∧
+        flattenBlocks (blocks1.val.take fullU.val) = src.val.take (fullU.val * 64) := by
+      by_cases hfull0 : fullU.val = 0
+      · have hfe0 : fullU = 0#usize := UScalar.eq_of_val_eq (by rw [hfull0]; rfl)
+        refine ⟨blocks, by simp [hfe0], rfl, by simp [hfull0, flattenBlocks]⟩
+      · have hfb_ne : (fullU != 0#usize) = true := by
+          simp only [bne_iff_ne, ne_eq, decide_eq_true_eq]
+          intro h; exact hfull0 (by simpa using congrArg UScalar.val h)
+        let pfx : Slice block.Block := Slice.from (blocks.val.slice 0 fullU.val)
+          (by have := blocks.property; simp [List.slice])
+        have hpfx_val : pfx.val = blocks.val.take fullU.val := by simp [pfx, List.slice]
+        have hpfx_len : pfx.val.length = fullU.val := by
+          rw [hpfx_val, List.length_take, Nat.min_eq_left hfull_le]
+        obtain ⟨outB, backB, hbm, _, hout_len, _, hback_prop⟩ := block_bytes_mut_exact pfx (by rw [hpfx_len]; omega)
+        let srcPfx : Slice U8 := Slice.from (src.val.take (fullU.val * 64))
+          (by rw [List.length_take]; exact le_trans (Nat.min_le_right _ _) src.property)
+        have hsrcPfx_len : srcPfx.val.length = fullU.val * 64 := by
+          simp [srcPfx, List.length_take, Nat.min_eq_left (by omega : fullU.val * 64 ≤ src.val.length)]
+        have hidx_src : core.slice.index.Slice.index
+            (core.slice.index.SliceIndexRangeToUsizeSlice U8) src { «end» := fullBytesU } = ok srcPfx := by
+          unfold core.slice.index.Slice.index core.slice.index.SliceIndexRangeToUsizeSlice
+            core.slice.index.SliceIndexRangeToUsizeSlice.index
+          dsimp only
+          have hle_s : fullBytesU.val ≤ src.length := by rw [Slice.length, hfullBytes_val]; omega
+          simp only [hle_s, ↓reduceIte]; congr 1
+        have hcopy_ok : core.slice.Slice.copy_from_slice core.marker.CopyU8 outB srcPfx = ok srcPfx := by
+          unfold core.slice.Slice.copy_from_slice
+          have heq : outB.len = srcPfx.len := UScalar.eq_of_val_eq (by
+            simp [Slice.len, hout_len, hpfx_len, hsrcPfx_len])
+          simp [heq]
+        obtain ⟨hfl_back, hlen_back⟩ := hback_prop srcPfx (by rw [hsrcPfx_len, hpfx_len])
+        have hlen_back' : (backB srcPfx).val.length = fullU.val := by rw [hlen_back, hpfx_len]
+        let blocks1 : Slice block.Block := blocks.setSlice! 0 (backB srcPfx).val
+        have hblocks1_val : blocks1.val = blocks.val.setSlice! 0 (backB srcPfx).val := by simp [blocks1, Slice.setSlice!]
+        have hblocks1_len : blocks1.val.length = blocks.val.length := by rw [hblocks1_val, List.length_setSlice!]
+        have hblocks1_take : blocks1.val.take fullU.val = (backB srcPfx).val := by
+          apply List.ext_getElem
+          · rw [List.length_take, hblocks1_len, Nat.min_eq_left hfull_le, hlen_back']
+          · intro k hk1 hk2
+            rw [List.getElem_take]; simp only [hblocks1_val]
+            rw [List.getElem_setSlice!_middle blocks.val (backB srcPfx).val 0 k ⟨Nat.zero_le k, by omega, by omega⟩]
+            simp
+        have hidx_mut : core.slice.index.Slice.index_mut
+            (core.slice.index.SliceIndexRangeToUsizeSlice block.Block) blocks { «end» := fullU } =
+            ok (pfx, fun s' => blocks.setSlice! 0 s'.val) := by
+          unfold core.slice.index.Slice.index_mut core.slice.index.SliceIndexRangeToUsizeSlice
+            core.slice.index.SliceIndexRangeToUsizeSlice.index_mut
+          dsimp only
+          have hle' : fullU.val ≤ blocks.length := hfull_le
+          simp only [hle', ↓reduceIte]; rfl
+        refine ⟨blocks1, ?_, hblocks1_len, by rw [hblocks1_take, hfl_back]; simp [srcPfx]⟩
+        simp only [hfb_ne, ↓reduceIte, hidx_mut, res_ok_bind]
+        change (do let (s1, bytes_mut_back) ← block.Block.bytes_mut pfx
+                   let s2 ← core.slice.index.Slice.index (core.slice.index.SliceIndexRangeToUsizeSlice U8) src { «end» := fullBytesU }
+                   let s3 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s1 s2
+                   ok (blocks.setSlice! 0 (bytes_mut_back s3).val)) = ok blocks1
+        simp only [hbm, res_ok_bind]
+        change (do let s2 ← core.slice.index.Slice.index (core.slice.index.SliceIndexRangeToUsizeSlice U8) src { «end» := fullBytesU }
+                   let s3 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 outB s2
+                   ok (blocks.setSlice! 0 (backB s3).val)) = ok blocks1
+        simp only [hidx_src, res_ok_bind, hcopy_ok]
+        rfl
+    obtain ⟨blocks1, hstep1_eq, hblocks1_len, hblocks1_fl⟩ := hstep1
+    -- Step 2: tail slice & final block copy + zero-fill
+    let tailSl : Slice U8 := Slice.from (src.val.drop (fullU.val * 64))
+      (by rw [List.length_drop]; exact le_trans (Nat.sub_le _ _) src.property)
+    have htail_len : tailSl.val.length = remU.val := by
+      simp [tailSl, List.length_drop]; omega
+    have hidx_tail : core.slice.index.Slice.index
+        (core.slice.index.SliceIndexRangeFromUsizeSlice U8) src { start := fullBytesU } = ok tailSl := by
+      unfold core.slice.index.Slice.index core.slice.index.SliceIndexRangeFromUsizeSlice
+        core.slice.index.SliceIndexRangeFromUsizeSlice.index
+      dsimp only
+      have hle_s : fullBytesU.val ≤ src.length := by rw [Slice.length, hfullBytes_val]; omega
+      simp only [hle_s, ↓reduceIte]; congr 1
+    have hfull_lt1 : fullU.val < blocks1.val.length := by omega
+    let origBlk : block.Block := blocks1.val[fullU.val]'hfull_lt1
+    have horig_len : origBlk.val.length = 64 := origBlk.property
+    have hrem64 : remU.val ≤ 64 := by omega
+    have hidx_mut_b1 : Slice.index_mut_usize blocks1 fullU = ok (origBlk, fun a => blocks1.set fullU a) := by
+      unfold Slice.index_mut_usize; simp [Slice.index_usize, hfull_lt1, origBlk]
+    let blkHead : Slice U8 := Slice.from (origBlk.val.slice 0 remU.val)
+      (by simp [List.slice, horig_len]; exact Or.inr sixtyfour_le_usize_max)
+    have hidx_arr_head : core.array.Array.index_mut
+        (core.ops.index.IndexMutSlice (core.slice.index.SliceIndexRangeToUsizeSlice U8))
+        origBlk { «end» := remU } =
+        ok (blkHead, fun s' => Array.from_slice origBlk (origBlk.to_slice.setSlice! 0 s'.val)) := by
+      simp [core.array.Array.index_mut, core.ops.index.IndexMutSlice,
+            core.slice.index.Slice.index_mut, core.slice.index.SliceIndexRangeToUsizeSlice.index_mut,
+            hrem64, Array.to_slice, blkHead, Slice.length, Slice.setSlice!, bind_ok]
+    have hcopy_tail : core.slice.Slice.copy_from_slice core.marker.CopyU8 blkHead tailSl = ok tailSl := by
+      unfold core.slice.Slice.copy_from_slice
+      have heq : blkHead.len = tailSl.len := UScalar.eq_of_val_eq (by
+        simp [Slice.len, blkHead, List.slice, horig_len, Nat.min_eq_left hrem64, htail_len])
+      simp [heq]
+    let midBlk : block.Block := Array.from_slice origBlk (origBlk.to_slice.setSlice! 0 tailSl.val)
+    have hmid_val : midBlk.val = origBlk.val.setSlice! 0 tailSl.val := by
+      simp [midBlk, Array.from_slice, Array.to_slice, Slice.setSlice!, horig_len]
+    have hmid_len : midBlk.val.length = 64 := midBlk.property
+    let blocks2 : Slice block.Block := blocks1.set fullU midBlk
+    have hblocks2_len : blocks2.val.length = blocks.val.length := by simp [blocks2, hblocks1_len]
+    have hfull_lt2 : fullU.val < blocks2.val.length := by omega
+    have hidx_mut_b2 : Slice.index_mut_usize blocks2 fullU = ok (midBlk, fun a => blocks2.set fullU a) := by
+      unfold Slice.index_mut_usize Slice.index_usize
+      have hget2 : blocks2.val[fullU.val]? = some midBlk := by
+        rw [List.getElem?_eq_getElem hfull_lt2]; simp [blocks2, Slice.set_val_eq, List.getElem_set_self]
+      simp [hget2, Bind.bind, bind_ok]
+    let padSl : Slice U8 := Slice.from (midBlk.val.drop remU.val)
+      (by have := sixtyfour_le_usize_max; simp [List.length_drop, hmid_len]; omega)
+    have hidx_arr_tail : core.array.Array.index_mut
+        (core.ops.index.IndexMutSlice (core.slice.index.SliceIndexRangeFromUsizeSlice U8))
+        midBlk { start := remU } =
+        ok (padSl, fun s' => Array.from_slice midBlk (midBlk.to_slice.setSlice! remU.val s'.val)) := by
+      simp [core.array.Array.index_mut, core.ops.index.IndexMutSlice,
+            core.slice.index.Slice.index_mut, core.slice.index.SliceIndexRangeFromUsizeSlice.index_mut,
+            hrem64, Array.to_slice, padSl, Slice.length, Slice.drop, Slice.setSlice!, bind_ok]
+    obtain ⟨zerosSl, hfill_ok, _, hzeros_val⟩ := Checked.succeeds
+      (core.slice.Slice.fill.spec core.clone.CloneU8 padSl 0#u8 (by simp [core.clone.CloneU8]))
+    have hzeros_eq : zerosSl.val = List.replicate (64 - remU.val) 0#u8 := by
+      rw [hzeros_val]; simp [padSl, hmid_len]
+    let finBlk : block.Block := Array.from_slice midBlk (midBlk.to_slice.setSlice! remU.val zerosSl.val)
+    have hfin_raw : finBlk.val = midBlk.val.setSlice! remU.val zerosSl.val := by
+      simp [finBlk, Array.from_slice, Array.to_slice, Slice.setSlice!, hmid_len]
+    have hfin_len : finBlk.val.length = 64 := finBlk.property
+    have hfin_val : finBlk.val = tailSl.val ++ List.replicate (64 - remU.val) 0#u8 := by
+      apply List.ext_getElem
+      · rw [hfin_len, List.length_append, htail_len, List.length_replicate]; omega
+      · intro k hk1 hk2
+        have hk64 : k < 64 := by rw [← hfin_len]; exact hk1
+        by_cases hkr : k < remU.val
+        · have hl : finBlk.val[k] = tailSl.val[k]'(by omega) := by
+            simp only [hfin_raw]
+            rw [List.getElem_setSlice!_prefix midBlk.val zerosSl.val remU.val k ⟨hkr, by omega⟩]
+            simp only [hmid_val]
+            rw [List.getElem_setSlice!_middle origBlk.val tailSl.val 0 k ⟨Nat.zero_le k, by omega, by omega⟩]
+            simp
+          rw [hl, List.getElem_append_left (by omega)]
+        · have hl : finBlk.val[k] = 0#u8 := by
+            simp only [hfin_raw]
+            rw [List.getElem_setSlice!_middle midBlk.val zerosSl.val remU.val k
+              ⟨by omega, by rw [hzeros_eq, List.length_replicate]; omega, by omega⟩]
+            simp [hzeros_eq]
+          rw [hl, List.getElem_append_right (by omega)]
+          simp [htail_len]
+    let blocks3 : Slice block.Block := blocks2.set fullU finBlk
+    have hblocks3_len : blocks3.val.length = blocks.val.length := by simp [blocks3, hblocks2_len]
+    have hblocks3_take_full : blocks3.val.take fullU.val = blocks1.val.take fullU.val := by
+      apply List.ext_getElem
+      · simp [hblocks3_len, hblocks1_len]
+      · intro k hk1 hk2
+        have hkf : k < fullU.val := by simp [List.length_take] at hk1; exact hk1.1
+        simp [List.getElem_take, blocks3, blocks2, Slice.set_val_eq, List.getElem_set_ne (by omega : fullU.val ≠ k)]
+    have hblocks3_take_used : blocks3.val.take (fullU.val + 1) = blocks1.val.take fullU.val ++ [finBlk] := by
+      rw [List.take_add_one, hblocks3_take_full]
+      have hget : blocks3.val[fullU.val]? = some finBlk := by
+        rw [List.getElem?_eq_getElem (by rw [hblocks3_len]; exact hfull_lt)]
+        simp [blocks3, Slice.set_val_eq, List.getElem_set_self]
+      rw [hget]; rfl
+    have hused_val : usedU.val = fullU.val + 1 := hceil
+    let active : Slice block.Block := Slice.from (blocks3.val.take (fullU.val + 1))
+      (by rw [List.length_take]; exact le_trans (Nat.min_le_right _ _) blocks3.property)
+    have hact_len : active.val.length = fullU.val + 1 := by
+      simp [active, List.length_take, hblocks3_len, Nat.min_eq_left (by omega : fullU.val + 1 ≤ blocks.val.length)]
+    have hidx_act : core.slice.index.Slice.index
+        (core.slice.index.SliceIndexRangeToUsizeSlice block.Block) blocks3 { «end» := usedU } = ok active := by
+      unfold core.slice.index.Slice.index core.slice.index.SliceIndexRangeToUsizeSlice
+        core.slice.index.SliceIndexRangeToUsizeSlice.index
+      dsimp only
+      have hle' : usedU.val ≤ blocks3.length := by rw [Slice.length, hblocks3_len, hused_val]; omega
+      simp only [hle', ↓reduceIte]; congr 1; apply Slice.ext
+      simp only [active, List.slice, hused_val, Slice.from_val, List.drop_zero, Nat.sub_zero]
+    have hfp : block.Blocks.from_parts active src.len =
+        ok { ptr := .mkBlocks active, len := src.len, _borrow := () } := by
+      unfold block.Blocks.from_parts
+      rw [hdiv_ceil_eq]
+      have hne_u : ¬ (usedU = 0#usize) := by
+        intro h; have h0 := congrArg UScalar.val h; change usedU.val = 0 at h0; omega
+      have hle_u : usedU ≤ active.len := by change usedU.val ≤ active.val.length; rw [hused_val, hact_len]
+      have hidx_self : core.slice.index.Slice.index
+          (core.slice.index.SliceIndexRangeToUsizeSlice block.Block) active { «end» := usedU } = ok active := by
+        unfold core.slice.index.Slice.index core.slice.index.SliceIndexRangeToUsizeSlice
+          core.slice.index.SliceIndexRangeToUsizeSlice.index
+        dsimp only
+        have hle_a : usedU.val ≤ active.length := by rw [Slice.length, hused_val, hact_len]
+        simp only [hle_a, ↓reduceIte]; congr 1; apply Slice.ext
+        simp [List.slice, hused_val, hact_len]
+      simp only [Bind.bind, bind_ok, SeqRight.seqRight, massert, hle_u, ↓reduceIte, hne_u,
+                 hidx_self, core.ptr.non_null.NonNull.Insts.CoreConvertFromShared0T.from,
+                 PackNonNull.pack, core.ptr.non_null.NonNull.cast]
+    refine ⟨{ ptr := .mkBlocks active, len := src.len, _borrow := () }, blocks3, ?_, rfl, hblocks3_len,
+            fun h0 => absurd h0 (by omega), fun _ => by simp [active, hceil], ?_⟩
+    · unfold block.Blocks.copy_from_slice
+      simp only [hsat, hle_cap, ↓reduceIte, hdiv_ok, hrem_ok, hrem_ne0, hwmul, Std.lift,
+                 hstep1_eq, hidx_tail, res_ok_bind]
+      rw [hidx_mut_b1, bind_ok_match]
+      rw [hidx_arr_head, bind_ok_match]
+      rw [hcopy_tail, res_ok_bind]
+      rw [hidx_mut_b2, bind_ok_match]
+      rw [hidx_arr_tail, bind_ok_match]
+      rw [hfill_ok, res_ok_bind]
+      rw [hdiv_ceil_eq, res_ok_bind]
+      rw [hidx_act, res_ok_bind]
+      rw [hfp, res_ok_bind]
+    · rw [hceil, hblocks3_take_used, flattenBlocks_append_list, hblocks1_fl]
+      simp only [flattenBlocks, List.map_cons, List.map_nil, List.flatten_cons, List.flatten_nil,
+                 List.append_nil, hfin_val, ← List.append_assoc, tailSl, Slice.from_val,
+                 List.take_append_drop]
+      have hpad_eq : 64 - remU.val = (fullU.val + 1) * 64 - src.val.length := by omega
+      rw [hpad_eq]
 
 /-- **Theorems (`part_{bytes,message_len,slot,len,is_empty}_exact`):**
     Exact specifications for all five `Batch` accessors. -/

@@ -248,6 +248,11 @@ PUBLIC_API_COVERAGE: dict[str, CoverageEntry] = {
         'core_complete', 'crate::block::Blocks::blocks', 'core_api.block.Blocks.blocks',
         'block.Blocks.blocks', ('CoreVerify.blocks_blocks_empty', 'CoreVerify.blocks_blocks_nonempty'),
     ),
+    'method:throughput::Blocks::copy_from_slice': CoverageEntry(
+        'core_complete', 'crate::block::Blocks::copy_from_slice', 'core_api.block.Blocks.copy_from_slice',
+        'block.Blocks.copy_from_slice',
+        ('CoreVerify.blocks_copy_from_slice_refuses_oversized', 'CoreVerify.blocks_copy_from_slice_exact'),
+    ),
     'method:throughput::Blocks::from_bytes_zero_padded': CoverageEntry(
         'core_complete', 'crate::block::Blocks::from_bytes_zero_padded', 'core_api.block.Blocks.from_bytes_zero_padded',
         'block.Blocks.from_bytes_zero_padded',

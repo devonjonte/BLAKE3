@@ -21,6 +21,8 @@ import TreeAndEach
 #print axioms CoreVerify.blocks_from_bytes_zero_padded_short
 #print axioms CoreVerify.blocks_from_bytes_zero_padded_misaligned
 #print axioms CoreVerify.blocks_from_bytes_zero_padded_aligned
+#print axioms CoreVerify.blocks_copy_from_slice_refuses_oversized
+#print axioms CoreVerify.blocks_copy_from_slice_exact
 #print axioms CoreVerify.blocks_blocks_empty
 #print axioms CoreVerify.blocks_blocks_nonempty
 #print axioms CoreVerify.blocks_len_exact
