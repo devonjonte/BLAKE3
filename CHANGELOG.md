@@ -61,6 +61,15 @@ Pre-1.0 breaking API refinements and crate rename are listed under
     container-free local replay CLI (`tools/verify/local.py`), Z3-proved
     AMD Zen 5 scalar assembly (`c/blake3_zen5_scalar_x86-64_unix.S`), and
     `OneBlock.Short` discharge under `--arm-chunk`.
+  - Closed the three remaining formal-verification caveats (`ddddcfbf`, `#939`):
+    proved both RISC-V RVV kernels across all 34 concrete (`VLEN` 128/256/512)
+    and 17 parametric `VLEN >= 512` crate-callable shapes (plus symbolic
+    `vlenb`), and discharged `HashAll.Pairs` (`1025..=2048 B`, `+17` `k2`/`kn2`
+    archive kernel proofs) and `Serial.Prefetch` (`1025..=65535 B` across 752
+    symbolic intervals, fail-closed Mach-O rodata relocation/gap model) against
+    compiled AArch64 release machine code (`Guarantee.MachineChecked` `5 → 7`,
+    `Guarantee.OpenAssumptions` `4 → 2`, doubling zero-open-assumption
+    `TreeHasher::hash` coverage to `0..=2048 B`).
 - **New convenience and throughput APIs (`d62739cb`, `d527743f`, `ab30e086`):**
   - `throughput::hash_blocks_multithreaded(mode, Blocks)` (`#930`) for
     zero-copy multi-threaded hashing of aligned `Blocks`.
@@ -118,6 +127,12 @@ Pre-1.0 breaking API refinements and crate rename are listed under
     `-8%..-30%` speedups across both dual-EPYC 9255 and EPYC 7443 hosts
     (eliminating the `LentMessages|16 MiB` regression) and `no regression` on
     Apple M6.
+- **Inline short-input fast path in `throughput::update_multithreaded` (`0fb7b887`, `#938`):**
+  - Matches `hash_multithreaded`, `hash_blocks_multithreaded`, and
+    `hash_many_multithreaded` by jumping directly to `Hasher::update` below
+    `MIN_SPLIT_LEN - 16 * CHUNK_LEN` (`496 KiB`) after `lanes::require()`,
+    eliminating cold Apple M6 `IncrementalMessage|64 B` overhead while
+    preserving `IncrementalMessage|4 KiB` prefetch wins.
 - **Direct small-batch and contiguous-run Apple Silicon SME2 dispatch (`d0bf6de2`, `68559f26`, `#915`, `#932`):**
   - Avoids `TABLE = 128` `smstart`/`smstop` chunking in `hash_many_block_run_checked`
     and dispatches `2..=15` one-block batches directly to `x4` / `x2_sha3`
