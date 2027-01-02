@@ -428,6 +428,74 @@ fn shared_room_many_short_messages_and_fifo_room_cycling() {
 }
 
 #[test]
+fn room_high_water_reuses_released_rooms_and_grows_on_demand() {
+    crate::initialize_multithreaded(None);
+    let mut pipe: Pipeline<()> = Pipeline::new(Mode::Plain, Limits { messages: 64, rooms: 64 });
+    assert_eq!(pipe.bufs.touched_rooms, INITIAL_ROOMS, "initial high-water mark starts capped at INITIAL_ROOMS");
+
+    // Repeatedly taking and releasing a few rooms stays inside 0..INITIAL_ROOMS without expanding.
+    for _ in 0..40 {
+        let r = block_on(pipe.room());
+        assert!((r.index as usize) < INITIAL_ROOMS, "reused room {} stayed within initial seed", r.index);
+        drop(r);
+    }
+    assert_eq!(pipe.bufs.touched_rooms, INITIAL_ROOMS);
+
+    // Holding more than INITIAL_ROOMS concurrently expands touched_rooms on demand without duplicates.
+    let held: Vec<_> = (0..24).map(|_| block_on(pipe.room())).collect();
+    let mut unique: Vec<u32> = held.iter().map(|r| r.index).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), 24, "every concurrently held room must have a distinct index");
+    let after_steady = pipe.bufs.touched_rooms;
+    assert!((24..64).contains(&after_steady), "high-water mark grew to {after_steady} without touching all 64 rooms");
+
+    // Steady trickle turnover (releasing 2 rooms while 22 stay held) does NOT trigger full-wave doubling.
+    let mut held = held;
+    for _ in 0..8 {
+        drop(held.pop());
+        drop(held.pop());
+        held.push(block_on(pipe.room()));
+        held.push(block_on(pipe.room()));
+    }
+    assert!(!pipe.bufs.wave_doubled, "steady trickle turnover must keep touched_rooms bounded");
+    assert!(pipe.bufs.touched_rooms <= after_steady + 4, "touched_rooms stayed bounded during steady turnover");
+
+    // Draining all 24 rooms in one wave and acquiring again triggers one-time full-wave double-buffering.
+    drop(held);
+    let _ = block_on(pipe.room());
+    // Drain remaining pre-seeded local_free_rooms until the refill scan observes the full-wave flush.
+    let mut wave: Vec<_> = (0..24).map(|_| block_on(pipe.room())).collect();
+    assert!(pipe.bufs.wave_doubled, "full-wave flush should double-buffer once");
+    assert!(pipe.bufs.touched_rooms >= after_steady + 20 && pipe.bufs.touched_rooms <= 64);
+    wave.clear();
+
+    // Holding every configured room concurrently expands touched_rooms cleanly to limits.rooms with 64 distinct indices.
+    let all: Vec<_> = (0..64).map(|_| block_on(pipe.room())).collect();
+    let mut all_idx: Vec<u32> = all.iter().map(|r| r.index).collect();
+    all_idx.sort_unstable();
+    all_idx.dedup();
+    assert_eq!(all_idx.len(), 64, "all 64 rooms must be acquirable with distinct indices");
+    assert_eq!(pipe.bufs.touched_rooms, 64);
+    drop(all);
+
+    // Open messages raising `demand > touched_rooms` trigger immediate demand-driven expansion on refill.
+    let mut pipe2: Pipeline<()> = Pipeline::new(Mode::Plain, Limits { messages: 64, rooms: 64 });
+    let msgs: Vec<_> = (0..24).map(|_| block_on(pipe2.message((), None))).collect();
+    // Drain the initial INITIAL_ROOMS pre-seeded free rooms so the refill path runs with `open_messages == 24 > INITIAL_ROOMS`.
+    for _ in 0..INITIAL_ROOMS {
+        let r = block_on(pipe2.room());
+        drop(r);
+    }
+    let r = block_on(pipe2.room());
+    assert!(pipe2.bufs.touched_rooms >= 24, "open-message demand (24) must grow touched_rooms past INITIAL_ROOMS (got {})", pipe2.bufs.touched_rooms);
+    drop(r);
+    for m in msgs {
+        pipe2.abort(m);
+    }
+}
+
+#[test]
 fn interleaved_messages_deliver_in_end_order_and_handle_aborts() {
     crate::initialize_multithreaded(None);
     let mut pipe: Pipeline<_> = Pipeline::new(Mode::Plain, Limits { messages: 4, rooms: 4 });

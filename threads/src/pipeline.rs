@@ -1239,7 +1239,8 @@ pub struct Pipeline<T, B = (), P = OwnedBatch> {
     open_messages: usize,
     end_queue: IndexRing,
     events: EventRing<Event<T, B, P>>,
-    /// FIFO ring of free rooms, refilled by a circular cursor scan over `rooms.refs`.
+    /// FIFO ring of free rooms, refilled by a circular cursor scan over
+    /// `rooms.refs[..bufs.touched_rooms]` before expanding on demand.
     local_free_rooms: IndexRing,
     room_cursor: usize,
     /// FIFO ring of free `PieceNode`s.
@@ -1271,13 +1272,25 @@ pub struct Pipeline<T, B = (), P = OwnedBatch> {
 // other pointers reach buffers it holds.
 unsafe impl<T: Send, B: Send, P: Send> Send for Pipeline<T, B, P> {}
 
-/// Per-pipeline staging buffers kept out of line in one `Box<PipelineBufs>`
-/// so hot inline `Pipeline` fields stay compact (BLAKE3 #556).
+/// Per-pipeline staging buffers and cold refill state kept out of line in one
+/// `Box<PipelineBufs>` so hot inline `Pipeline` fields stay compact (BLAKE3 #556).
 struct PipelineBufs {
     local_members: [Member; MEMBERS],
     local_rooms: [u32; MEMBERS],
     local_slots: [u32; MEMBERS],
     action_buf: [u64; MAX_SLOT_PIECES],
+    /// High-water mark of rooms ever handed out (`<= limits.rooms`), keeping
+    /// the active cache/DTLB working set bounded by concurrent demand rather
+    /// than cycling through unused capacity.
+    touched_rooms: usize,
+    /// Exponential ramp step (`1, 2, 4, 8, 16, 32`) when growing `touched_rooms`,
+    /// reset to `1` whenever scanning `0..touched_rooms` satisfies current demand.
+    room_grow_step: usize,
+    /// Set once a full-wave flush (`> 50%` of `touched_rooms` freed in a single
+    /// refill after outgrowing `INITIAL_ROOMS`) doubles `touched_rooms` so
+    /// consecutive all-rooms-at-once bursts do not overwrite lines still hot on
+    /// remote worker cores.
+    wave_doubled: bool,
 }
 
 // `B: 'static`: the workers read an owner's bytes until its message is
@@ -1468,6 +1481,12 @@ fn pipeline_capacities(limits: Limits) -> (usize, usize, usize) {
     (p_cap, g_cap, actions_cap)
 }
 
+/// Initial rooms seeded into `local_free_rooms` (1 MiB = 16 x 64 KiB): large
+/// enough to keep small/medium pipelines (`rooms <= 16`) cycling without
+/// cross-core RFO contention while capping oversized room pools (`InterleavedTurn`
+/// / `4096`-room pipelines) to concurrent demand.
+const INITIAL_ROOMS: usize = 16;
+
 /// Non-generic initialization of caller-side `IndexRing`s so every
 /// `Pipeline<T, B, P>::create` monomorphization shares one compiled helper.
 #[inline(never)]
@@ -1479,7 +1498,11 @@ fn init_pipeline_rings(m: usize, rooms: usize, p_cap: usize) -> (IndexRing, Inde
         }
         ring
     };
-    (filled(rooms), filled(m), filled(p_cap), IndexRing::new(m))
+    let mut local_free_rooms = IndexRing::new(rooms);
+    for i in 0..rooms.min(INITIAL_ROOMS) {
+        local_free_rooms.push_back(u32::try_from(i).expect("ring index fits u32"));
+    }
+    (local_free_rooms, filled(m), filled(p_cap), IndexRing::new(m))
 }
 
 impl<T, B, P> Pipeline<T, B, P> {
@@ -1525,6 +1548,9 @@ impl<T, B, P> Pipeline<T, B, P> {
             local_rooms: [NONE; MEMBERS],
             local_slots: [NONE; MEMBERS],
             action_buf: [0; MAX_SLOT_PIECES],
+            touched_rooms: limits.rooms.min(INITIAL_ROOMS),
+            room_grow_step: 1,
+            wave_doubled: false,
         });
 
         let (pipe_slot, next_group_epoch) = PipeSlot::acquire(actions_cap, m);
@@ -1719,26 +1745,72 @@ impl<T, B, P> Pipeline<T, B, P> {
     #[inline(always)]
     fn pop_cached_room(&mut self) -> Option<Room> {
         let idx = self.local_free_rooms.pop_front()?;
-        self.room_cursor = (idx as usize + 1) % self.limits.rooms;
+        let next = idx as usize + 1;
+        self.room_cursor = if next == self.limits.rooms { 0 } else { next };
         self.storage().rooms.init_taken(idx);
         Some(self.make_room(idx))
     }
 
-    #[inline]
+    #[inline(always)]
     fn try_take_room(&mut self) -> Option<Room> {
         if self.local_free_rooms.is_empty() {
-            // Sound: as `storage()`.
-            let st = unsafe { &*self.storage };
-            let count = st.rooms.count;
-            let start = self.room_cursor;
-            for step in 0..count {
-                let i = (start + step) % count;
-                if st.rooms.refs[i].load(Ordering::Acquire) == 0 {
-                    self.local_free_rooms.push_back(u32::try_from(i).expect("room index fits u32"));
-                }
-            }
+            self.refill_free_rooms();
         }
         self.pop_cached_room()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn refill_free_rooms(&mut self) {
+        // Sound: as `storage()`.
+        let st = unsafe { &*self.storage };
+        let count = st.rooms.count;
+        let touched = self.bufs.touched_rooms;
+        let demand = self.open_messages.saturating_add(self.end_queue.len());
+        let cursor = self.room_cursor;
+        let bufs = &mut *self.bufs;
+        self.local_free_rooms.refill_from_empty(|dst| {
+            // Debug-only: `IndexRing::new(rooms)` already enforces `count == dst.len() <= u32::MAX / 2`.
+            debug_assert!(count <= dst.len() && count <= (u32::MAX / 2) as usize);
+            let mut n = 0usize;
+            if touched > 0 {
+                let refs = &st.rooms.refs[..touched];
+                let start = if cursor < touched { cursor } else { 0 };
+                for (i, r) in refs[start..].iter().enumerate() {
+                    if r.load(Ordering::Acquire) == 0 {
+                        dst[n] = (start + i) as u32;
+                        n += 1;
+                    }
+                }
+                for (i, r) in refs[..start].iter().enumerate() {
+                    if r.load(Ordering::Acquire) == 0 {
+                        dst[n] = i as u32;
+                        n += 1;
+                    }
+                }
+            }
+            let found = n;
+            let full_wave = touched > INITIAL_ROOMS && found > (touched >> 1) && !bufs.wave_doubled;
+            if found > 0 && touched >= demand && !full_wave {
+                bufs.room_grow_step = 1;
+            } else if touched < count {
+                let want = if full_wave {
+                    bufs.wave_doubled = true;
+                    found
+                } else {
+                    demand.saturating_sub(touched).max(bufs.room_grow_step)
+                };
+                let step = want.min(count - touched);
+                let next_touched = touched + step;
+                for i in touched..next_touched {
+                    dst[n] = i as u32;
+                    n += 1;
+                }
+                bufs.touched_rooms = next_touched;
+                bufs.room_grow_step = if full_wave { 1 } else { (bufs.room_grow_step * 2).min(32) };
+            }
+            n
+        });
     }
 
     fn poll_room(&mut self, cx: &mut Context<'_>) -> Poll<Room> {

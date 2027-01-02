@@ -36,7 +36,6 @@ impl IndexRing {
         self.len == 0
     }
 
-    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn len(&self) -> usize {
         self.len as usize
@@ -75,6 +74,17 @@ impl IndexRing {
         self.head = if next as usize == self.buf.len() { 0 } else { next };
         self.len -= 1;
         Some(item)
+    }
+
+    /// Reset an empty ring to `head = 0` and let `fill` write contiguous entries
+    /// straight into the backing slice without per-element wrap or capacity checks.
+    #[inline]
+    pub(crate) fn refill_from_empty(&mut self, fill: impl FnOnce(&mut [u32]) -> usize) {
+        assert_eq!(self.len, 0, "IndexRing refill requires an empty ring");
+        self.head = 0;
+        let written = fill(&mut self.buf);
+        assert!(written <= self.buf.len(), "IndexRing refill exceeded capacity");
+        self.len = u32::try_from(written).expect("IndexRing length fits u32");
     }
 }
 
