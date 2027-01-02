@@ -89,6 +89,39 @@ pub unsafe fn hash_many<const N: usize>(
 /// # Safety
 ///
 /// Caller verified AVX-512F + AVX-512VL support.
+#[cold]
+#[inline(never)]
+unsafe fn hash_many_16_pad4<const N: usize>(
+    inputs: &[&[u8; N]],
+    key: &CVWords,
+    counter: u64,
+    increment_counter: IncrementCounter,
+    flags: u8,
+    flags_start: u8,
+    flags_end: u8,
+    out: &mut [u8],
+) {
+    let pad4 = [inputs[0], inputs[1], inputs[2], inputs[2]];
+    let mut tmp = [0u8; 4 * OUT_LEN];
+    // Sound: caller verified AVX-512F+VL; `pad4` holds 4 valid `N`-byte pointers and `tmp` holds 4 digests.
+    unsafe {
+        crate::ran_kernel_width(ffi::blake3_servil_hash_many_avx512 as *const (), 4);
+        ffi::blake3_servil_hash_many_avx512(
+            pad4.as_ptr() as *const *const u8,
+            4,
+            N / BLOCK_LEN,
+            key.as_ptr(),
+            counter,
+            increment_counter.yes(),
+            flags,
+            flags_start,
+            flags_end,
+            tmp.as_mut_ptr(),
+        );
+    }
+    out[..3 * OUT_LEN].copy_from_slice(&tmp[..3 * OUT_LEN]);
+}
+
 pub unsafe fn hash_many_16<const N: usize>(
     inputs: &[&[u8; N]],
     key: &CVWords,
@@ -101,6 +134,11 @@ pub unsafe fn hash_many_16<const N: usize>(
 ) {
     const { assert!(N > 0 && N % BLOCK_LEN == 0, "hash_many_16 inputs are whole blocks") };
     assert!(inputs.len() <= out.len() / OUT_LEN);
+    if inputs.len() == 3 {
+        // Sound: caller verified AVX-512F+VL; `inputs.len() == 3` and `out.len() >= 3 * OUT_LEN` are verified above.
+        unsafe { hash_many_16_pad4(inputs, key, counter, increment_counter, flags, flags_start, flags_end, out) };
+        return;
+    }
     // Sound: caller verified AVX-512F+VL; `inputs`, `key`, and `out` satisfy the assembly ABI.
     unsafe {
         crate::ran_kernel_width(ffi::blake3_servil_hash_many_avx512 as *const (), inputs.len());

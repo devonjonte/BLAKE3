@@ -74,7 +74,7 @@ pub(crate) fn packed(len: usize, slot: usize) -> bool {
 #[inline(always)]
 fn hash_many_block_run_checked(input: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
     #[cfg(target_arch = "x86_64")]
-    if matches!(platform, Platform::AVX512) && outputs.len() >= 16 {
+    if matches!(platform, Platform::AVX512) && outputs.len() >= 9 {
         return hash_run_packed64(input, key, flags, outputs, platform);
     }
     // Apple Silicon / SME2 one-block batches: dispatch both small (`2..=15`)
