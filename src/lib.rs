@@ -351,6 +351,7 @@ pub(crate) use trace::*;
 use core::cmp;
 use core::fmt;
 use platform::{MAX_SIMD_DEGREE, Platform};
+#[cfg(not(target_arch = "aarch64"))]
 use stack_vec::StackVec;
 
 /// This build's version: the crate's version, and for any build but a
@@ -647,6 +648,7 @@ mod x86_round {
 use x86_round::*;
 
 /// directly with no extra branch.
+#[cfg(not(target_arch = "aarch64"))]
 #[inline]
 pub(crate) fn hash_many_rounded<const N: usize>(
     platform: Platform,
@@ -673,88 +675,112 @@ pub(crate) fn hash_many_rounded<const N: usize>(
 // on a single thread. Write out the chunk chaining values and return the
 // number of chunks hashed. These chunks are never the root and never empty;
 // those cases use a different codepath.
-fn compress_chunks_parallel(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, platform: Platform, out: &mut [u8]) -> usize {
-    assert!(!input.is_empty(), "empty chunks below the root");
-    assert!(input.len() <= MAX_SIMD_DEGREE * CHUNK_LEN, "compress_chunks_parallel exceeds MAX_SIMD_DEGREE chunks");
-
-    let (whole, partial) = input.as_chunks::<CHUNK_LEN>();
-    let mut chunks_array = StackVec::<&[u8; CHUNK_LEN], MAX_SIMD_DEGREE>::new();
-    for chunk in whole {
-        chunks_array.push(chunk);
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn compress_chunks_tail(whole: &[[u8; CHUNK_LEN]], partial: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, plat: Platform, out: &mut [u8]) -> usize {
+    let chunks_so_far = whole.len();
+    match plat {
+        Platform::SME2 => sme2::hash_chunks_run(whole, key, chunk_counter, flags, out),
+        Platform::NEON => neon_hybrid::hash_many_chunks_neon(whole, key, chunk_counter, flags, out),
     }
-    // A whole chunk and a partial one, on AVX2 or AVX-512: their first
-    // blocks side by side (pair.rs).
-    #[cfg(target_arch = "x86_64")]
-    if pair::takes(platform, input.len()) {
-        out[..2 * OUT_LEN].copy_from_slice(&pair::parent(input, key, chunk_counter, flags, platform));
-        return 2;
-    }
-    // Whole chunks that leave a lane spare, and a partial one: one pass,
-    // the partial chunk in the spare lane.
-    #[cfg(target_arch = "x86_64")]
-    if ffi_partial::try_hash_chunks_with_partial(platform, &chunks_array, partial, key, chunk_counter, flags, out) {
-        return chunks_array.len() + 1;
-    }
-    // Whole chunks and a partial one, on the NEON hybrids: where a q kernel
-    // covers the count, the partial chunk runs on the scalar units beside
-    // the whole chunks rather than after them.
-    #[cfg(target_arch = "aarch64")]
-    if !partial.is_empty() && neon_hybrid::partial_pays(chunks_array.len(), partial.len()) && neon_hybrid::sha3_detected() {
-        // Sound: `partial_pays` verified the chunk count and `sha3_detected()` verified SHA-3 support; `out` holds enough room for `chunks_array.len() + 1` CVs.
-        unsafe {
-            neon_hybrid::hash_chunks_with_partial(&chunks_array, partial, key, chunk_counter, flags, CHUNK_START, CHUNK_END, out);
-        }
-        return chunks_array.len() + 1;
-    }
-    hash_many_rounded(platform, &chunks_array, key, chunk_counter, IncrementCounter::Yes, flags, CHUNK_START, CHUNK_END, out);
-
-    // Hash the remaining partial chunk, if there is one. Note that the empty
-    // chunk (meaning the empty message) is a different codepath.
-    let chunks_so_far = chunks_array.len();
     if !partial.is_empty() {
         let counter = chunk_counter + chunks_so_far as u64;
-        let mut chunk_state = ChunkState::new(key, counter, flags, platform);
+        let mut chunk_state = ChunkState::new(key, counter, flags, plat);
         chunk_state.update(partial);
-        *<&mut [u8; OUT_LEN]>::try_from(&mut out[chunks_so_far * OUT_LEN..][..OUT_LEN]).unwrap() = chunk_state.output().chaining_value();
-        chunks_so_far + 1
+        let next = chunks_so_far + 1;
+        out[chunks_so_far * OUT_LEN..next * OUT_LEN].copy_from_slice(&chunk_state.output().chaining_value());
+        next
     } else {
         chunks_so_far
     }
 }
+
+fn compress_chunks_parallel(input: &[u8], key: &CVWords, chunk_counter: u64, flags: u8, plat: Platform, out: &mut [u8]) -> usize {
+    assert!(!input.is_empty(), "empty chunks below the root");
+    assert!(input.len() <= MAX_SIMD_DEGREE * CHUNK_LEN, "compress_chunks_parallel exceeds MAX_SIMD_DEGREE chunks");
+
+    let (whole, partial) = input.as_chunks::<CHUNK_LEN>();
+    #[cfg(target_arch = "aarch64")]
+    {
+        if !partial.is_empty() && neon_hybrid::partial_pays(whole.len(), partial.len()) {
+            neon_hybrid::hash_chunks_with_partial_slices(whole, partial, key, chunk_counter, flags, out);
+            return whole.len() + 1;
+        }
+        compress_chunks_tail(whole, partial, key, chunk_counter, flags, plat, out)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let chunks_so_far = whole.len();
+        let mut chunks_array = StackVec::<&[u8; CHUNK_LEN], MAX_SIMD_DEGREE>::new();
+        for chunk in whole {
+            chunks_array.push(chunk);
+        }
+        // A whole chunk and a partial one, on AVX2 or AVX-512: their first
+        // blocks side by side (pair.rs).
+        #[cfg(target_arch = "x86_64")]
+        if pair::takes(plat, input.len()) {
+            out[..2 * OUT_LEN].copy_from_slice(&pair::parent(input, key, chunk_counter, flags, plat));
+            return 2;
+        }
+        // Whole chunks that leave a lane spare, and a partial one: one pass,
+        // the partial chunk in the spare lane.
+        #[cfg(target_arch = "x86_64")]
+        if ffi_partial::try_hash_chunks_with_partial(plat, &chunks_array, partial, key, chunk_counter, flags, out) {
+            return chunks_array.len() + 1;
+        }
+        hash_many_rounded(plat, &chunks_array, key, chunk_counter, IncrementCounter::Yes, flags, CHUNK_START, CHUNK_END, out);
+
+        // Hash the remaining partial chunk, if there is one. Note that the empty
+        // chunk (meaning the empty message) is a different codepath.
+        if !partial.is_empty() {
+            let counter = chunk_counter + chunks_so_far as u64;
+            let mut chunk_state = ChunkState::new(key, counter, flags, plat);
+            chunk_state.update(partial);
+            let next = chunks_so_far + 1;
+            out[chunks_so_far * OUT_LEN..next * OUT_LEN].copy_from_slice(&chunk_state.output().chaining_value());
+            next
+        } else {
+            chunks_so_far
+        }
+    }
+}
+
+const MAX_PARENTS_CHILDREN: usize = 2 * MAX_SIMD_DEGREE;
 
 // Use SIMD parallelism to hash up to MAX_SIMD_DEGREE parents at the same time
 // on a single thread. Write out the parent chaining values and return the
 // number of parents hashed. (If there's an odd input chaining value left over,
 // return it as an additional output.) These parents are never the root and
 // never empty; those cases use a different codepath.
-pub(crate) fn compress_parents_parallel(child_chaining_values: &[u8], key: &CVWords, flags: u8, platform: Platform, out: &mut [u8]) -> usize {
+pub(crate) fn compress_parents_parallel(child_chaining_values: &[u8], key: &CVWords, flags: u8, plat: Platform, out: &mut [u8]) -> usize {
     assert_eq!(child_chaining_values.len() % OUT_LEN, 0, "chaining values are 32 bytes each");
     let num_children = child_chaining_values.len() / OUT_LEN;
-    assert!((2..=2 * MAX_SIMD_DEGREE).contains(&num_children), "compress_parents_parallel expects 2..=2*MAX_SIMD_DEGREE children");
+    assert!((2..=MAX_PARENTS_CHILDREN).contains(&num_children), "compress_parents_parallel expects 2..=2*MAX_SIMD_DEGREE children");
 
     let (parent_blocks, remainder) = child_chaining_values.as_chunks::<BLOCK_LEN>();
     let parents_so_far = parent_blocks.len();
     let flags = flags | PARENT;
     #[cfg(target_arch = "aarch64")]
-    let on_sme2 = matches!(platform, Platform::SME2);
+    {
+        match plat {
+            Platform::SME2 => {
+                // Sound: the platform is SME2 only where detection found SME2
+                // with 512-bit streaming vectors.
+                unsafe {
+                    sme2::hash_block_run(parent_blocks.as_flattened(), key, flags, out);
+                }
+            }
+            Platform::NEON => neon_hybrid::hash_many_parents_neon(parent_blocks, key, flags, out),
+        }
+    }
     #[cfg(not(target_arch = "aarch64"))]
-    let on_sme2 = false;
-    if on_sme2 {
-        // SME2's parent kernel reads a contiguous run of 64-byte parent blocks
-        // directly, without constructing a pointer table.
-        #[cfg(target_arch = "aarch64")]
-        // Sound: the platform is SME2 only where detection found SME2
-        // with 512-bit streaming vectors.
-        unsafe {
-            sme2::hash_block_run(parent_blocks.as_flattened(), key, flags, out)
-        };
-    } else {
+    {
         let mut parents_array = StackVec::<&[u8; BLOCK_LEN], MAX_SIMD_DEGREE>::new();
         for parent in parent_blocks {
             parents_array.push(parent);
         }
         hash_many_rounded(
-            platform,
+            plat,
             &parents_array,
             key,
             0, // Parents always use counter 0.
@@ -768,8 +794,9 @@ pub(crate) fn compress_parents_parallel(child_chaining_values: &[u8], key: &CVWo
 
     // If there's an odd child left over, it becomes an output.
     if !remainder.is_empty() {
-        out[parents_so_far * OUT_LEN..][..OUT_LEN].copy_from_slice(remainder);
-        parents_so_far + 1
+        let next = parents_so_far + 1;
+        out[parents_so_far * OUT_LEN..next * OUT_LEN].copy_from_slice(remainder);
+        next
     } else {
         parents_so_far
     }

@@ -26,6 +26,7 @@ import check
 import aarch64 as arm
 import prove_hybrid as hybrid
 import tweak_leaf
+import walk_leaf
 import workers
 from z3 import BitVec, BitVecVal, Concat, Extract, Or, Solver, UGE, UGT, ULE, ULT, ZeroExt, unsat
 
@@ -1326,6 +1327,27 @@ def prove(case):
         lpg, is_sme2 = expected
         info = tweak_leaf.prove_packed_tweak_kernel(image, name, stop, count, lpg, is_sme2, trunc16=(same == 'tweak_t16'))
         return (name, count, same), info
+    if same == 'walk_chunk':
+        steps = hybrid.prove_table(image, name, expected, 16, True)
+        return (name, count, same), steps
+    if same == 'walk_parent':
+        steps = hybrid.prove_table(image, name, expected, 1, False)
+        return (name, count, same), steps
+    if same == 'walk_partial':
+        steps = hybrid.prove_partial(image, expected, count)
+        return (name, count, same), steps
+    if same == 'sme2_chunks':
+        return (name, count, same), walk_leaf.prove_sme2_chunks_release(image, expected)
+    if same == 'sme2_parents':
+        return (name, count, same), walk_leaf.prove_sme2_parents_release(image, expected)
+    if same == 'sme2x2_chunks':
+        return (name, count, same), walk_leaf.prove_sme2x2_release(image, expected)
+    if same == 'sme2_packed64':
+        return (name, count, same), walk_leaf.prove_sme2_packed64_release(image, count, expected)
+    if same == 'c1_inplace':
+        steps, program = walk_leaf.prove_c1_contiguous_inplace(image, count, name, stop)
+        assert program == expected, (name, count, 'wrong C1 program')
+        return (name, count, same), steps
     # 'in place': one block that is input and last, written over the key (C1, C1u).
     steps, program = hybrid.prove_c1(image, count, same == 'in place', name, stop, input_is_last=bool(same))
     assert program == expected, (name, count, 'wrong C1 program')
@@ -1359,6 +1381,9 @@ def arm_shims(source, folder, tools):
             fh.write(PROBE.replace('CHOICE', choice))
             fh.write(PROBE_IN_PLACE.replace('CHOICE', choice))
         fh.write(PROBE_TWO_CHUNKS)
+        fh.write(walk_leaf.probe_source_neon())
+    with (copy/'src/ffi_sme2.rs').open('a') as fh:
+        fh.write(walk_leaf.probe_source_sme2())
     with (copy/'src/ffi_packed.rs').open('a') as fh:
         for out_w in ('16', '32'):
             fh.write(PROBE_SHORT.replace('OUT', out_w))
@@ -1820,7 +1845,11 @@ def kernels(source, folder, tools, target, programs, jobs=1):
                     ('_blake3_servil_hybrid_kn2', '_blake3_servil_hybrid_kn2_end', (16,))]
         all_entries = (names + [n for n, _, _ in b1_names] + [n for n, _, _ in short_names]
                        + [n for n, _, _ in k2_names]
-                       + [entry for entry, *_ in tweak_leaf.KERNEL_SPECS])
+                       + [entry for entry, *_ in tweak_leaf.KERNEL_SPECS]
+                       + [n for n, _, _ in walk_leaf.NEON_CHUNK_SPECS]
+                       + [n for n, _, _ in walk_leaf.NEON_PARENT_SPECS]
+                       + [n for n, _, _ in walk_leaf.NEON_PARTIAL_SPECS]
+                       + walk_leaf.SME2_ENTRIES)
         lib, dep, obj = build(source, folder, tools, target, all_entries)
         kernel, shim = Object(tools, obj), arm_shims(source, folder, tools)
         for choice, suffix, name in zip(('false', 'true'), ('', 'u'), names, strict=True):
@@ -1834,6 +1863,9 @@ def kernels(source, folder, tools, target, programs, jobs=1):
         for name, stop, kind in b1_names:
             image = kernel.kernel(name, stop)
             cases.append((image, name, stop, 1, kind, programs[0]))
+        c1_img = kernel.kernel('_blake3_servil_hybrid_c1', '_blake3_servil_hybrid_k1_end')
+        for count, row in enumerate(programs, 1):
+            cases.append((c1_img, '_blake3_servil_hybrid_c1', '_blake3_servil_hybrid_k1_end', count, 'c1_inplace', row))
         for out_bytes in (16, 32):
             shim.short_shim(out_bytes)
         for name, stop, nbytes in short_names:
@@ -1843,6 +1875,7 @@ def kernels(source, folder, tools, target, programs, jobs=1):
         shim.two_chunks_shim(jobs=jobs)
         shim.prefetch_cold_shim(jobs=jobs)
         tweak_leaf.check_all_leaf_shims(shim)
+        walk_leaf.check_all_leaf_shims(shim, jobs=jobs)
         for name, stop, counts in k2_names:
             image = kernel.kernel(name, stop)
             for count in counts:
@@ -1851,6 +1884,27 @@ def kernels(source, folder, tools, target, programs, jobs=1):
             image = kernel.kernel(entry, stop)
             for kind in ('tweak_t16', 'tweak_t32'):
                 cases.append((image, entry, stop, nbytes, kind, (lpg, is_sme2)))
+        for name, stop, lanes in walk_leaf.NEON_CHUNK_SPECS:
+            image = kernel.kernel(name, stop)
+            cases.append((image, name, stop, 16, 'walk_chunk', lanes))
+        for name, stop, lanes in walk_leaf.NEON_PARENT_SPECS:
+            image = kernel.kernel(name, stop)
+            cases.append((image, name, stop, 1, 'walk_parent', lanes))
+        for name, stop, lanes in walk_leaf.NEON_PARTIAL_SPECS:
+            raw_img = kernel.kernel(name, stop)
+            syms = dict(raw_img.symbols)
+            syms[name[1:]] = syms[name]
+            syms[stop[1:]] = syms[stop]
+            image = hybrid.Image(syms, raw_img.text, raw_img.code, raw_img.image)
+            for pblocks in range(1, 17):
+                cases.append((image, name, stop, pblocks, 'walk_partial', lanes))
+        sme2_img, x2_img, p64_img = walk_leaf.build_sme2_images(kernel)
+        objdump = str(tools/'llvm-objdump')
+        cases.append((sme2_img, '_blake3_servil_sme2_hash16_chunks_512', '_blake3_servil_sme2_text_end', 0, 'sme2_chunks', objdump))
+        cases.append((sme2_img, '_blake3_servil_sme2_hash16_parents_512', '_blake3_servil_sme2_text_end', 0, 'sme2_parents', objdump))
+        cases.append((x2_img, '_blake3_servil_sme2x2_hash_chunks_512', '', 0, 'sme2x2_chunks', objdump))
+        for tail_rem in range(16):
+            cases.append((p64_img, '_blake3_servil_sme2_packed64', '_blake3_servil_sme2_packed64_end', tail_rem, 'sme2_packed64', objdump))
         return lib, dep, prove, cases
 
     mac = target == 'x86_64-apple-darwin'
@@ -1897,18 +1951,23 @@ def main(work, jobs, target=check.TARGET):
     with tempfile.TemporaryDirectory(dir=work) as folder:
         lib, dep, worker, cases = kernels(source, Path(folder), tools, target, programs, jobs=jobs)
         expected = {(case[1], case[-3], case[-2]) for case in cases}
-        want_cases = 79 if target == check.TARGET else 42
+        want_cases = 268 if target == check.TARGET else 42
         assert len(expected) == len(cases) == want_cases, (target, len(cases), want_cases)
         for case, steps in workers.each(worker, cases, jobs):
             expected.remove(case)
             name, count, same = case
-            print(name, count, same if same in ('in place', 'b1', 'b1_32', 'short_t16', 'short_t32', 'table2', 'tweak_t16', 'tweak_t32') else 'input=last' if same else 'separate', steps, flush=True)
+            named_kinds = (
+                'in place', 'c1_inplace', 'b1', 'b1_32', 'short_t16', 'short_t32', 'table2',
+                'tweak_t16', 'tweak_t32', 'walk_chunk', 'walk_parent', 'walk_partial',
+                'sme2_chunks', 'sme2_parents', 'sme2x2_chunks', 'sme2_packed64',
+            )
+            print(name, count, same if same in named_kinds else 'input=last' if same else 'separate', steps, flush=True)
         assert not expected, expected
         assert driver.inputs(source) == receipt['inputs'] == driver.inputs(driver.ROOT)
         assert driver.digest(source/'Cargo.lock') == receipt['inputs']['tools/release/Cargo.lock']
         archive = retain(lib, dep, work, Path(folder), host, target)
         if target == check.TARGET:
-            print(f'{target}: checked all shims (c1/c1u, in-place c1/c1u, short 16/32, two-chunks, prefetch_cold, 32 tweak leaves), b1/b1_32, compress_at16/32, k2/kn2, 10 packed-tweak kernels (inductive 0..=isize::MAX) and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
+            print(f'{target}: checked all shims (c1/c1u, in-place c1/c1u, short 16/32, two-chunks, prefetch_cold, 32 tweak leaves, 12 walk leaves), b1/b1_32, compress_at16/32, k1..k10/kn2..kn8/p2..p9/pn2..pn10/q2..q9, 10 packed-tweak + 4 SME2 walk kernels (inductive + SVL!=16) and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
         else:
             print(f'{target}: checked all six shims, both one-block in-place cases, b1/b1_32, compress_at16/32 and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
 

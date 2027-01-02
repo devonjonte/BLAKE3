@@ -288,7 +288,7 @@ impl PartialKernelEntry {
 /// Pack `(flags, start, end, last_len)` into the AArch64 hybrid kernel ABI word.
 #[inline(always)]
 const fn pack_flags(flags: u8, start: u8, end: u8, last_len: u8) -> u64 {
-    flags as u64 | (start as u64) << 8 | (end as u64) << 16 | (last_len as u64) << 24
+    flags as u64 | (start as u64) << 8u32 | (end as u64) << 16u32 | (last_len as u64) << 24u32
 }
 
 /// Where each kernel's code ends (labels the generator puts after each).
@@ -1080,6 +1080,7 @@ pub fn partial_pays(n: usize, len: usize) -> bool {
 /// tail-only zero-padding otherwise) after any leading whole chunks. Requires
 /// `partial_covers(chunks.len())`, `chunks.len() != 1 || partial.len() > 64`,
 /// room in `out` for `chunks.len() + 1` values, and the SHA-3 extension.
+#[cfg(test)]
 pub unsafe fn hash_chunks_with_partial(
     chunks: &[&[u8; CHUNK_LEN]],
     partial: &[u8],
@@ -1421,6 +1422,309 @@ pub unsafe fn hash_last_lanes(
         };
         done += size;
     }
+}
+
+/// Data-only selector for the active NEON hybrid kernel family (no function pointers,
+/// enabling direct Charon/Aeneas extraction of NEON batch planning into Lean 4).
+#[derive(Clone, Copy)]
+pub(crate) enum FamilyKind {
+    WithSha3,
+    Other,
+    Plain,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Plan {
+    pub(crate) len: usize,
+    pub(crate) steps: [usize; 4],
+}
+
+const fn p0() -> Plan {
+    Plan { len: 0, steps: [0, 0, 0, 0] }
+}
+
+const fn p1(a: usize) -> Plan {
+    Plan { len: 1, steps: [a, 0, 0, 0] }
+}
+
+const fn p2(a: usize, b: usize) -> Plan {
+    Plan { len: 2, steps: [a, b, 0, 0] }
+}
+
+const fn p3(a: usize, b: usize, c: usize) -> Plan {
+    Plan { len: 3, steps: [a, b, c, 0] }
+}
+
+const fn p4(a: usize, b: usize, c: usize, d: usize) -> Plan {
+    Plan { len: 4, steps: [a, b, c, d] }
+}
+
+const CHUNK_PLAN_TABLE: [Plan; 17] =
+    [p0(), p1(1), p1(2), p1(3), p1(4), p1(5), p1(6), p1(7), p1(8), p1(9), p1(10), p2(8, 3), p2(9, 3), p2(10, 3), p2(10, 4), p2(10, 5), p2(10, 6)];
+
+const PARENT_PLAN_TABLE: [Plan; 17] =
+    [p0(), p1(1), p1(2), p1(3), p1(4), p1(5), p2(3, 3), p1(7), p1(8), p1(9), p1(10), p2(9, 2), p2(10, 2), p2(10, 3), p2(10, 4), p2(10, 5), p3(10, 3, 3)];
+
+const PLAIN_PLAN_TABLE: [Plan; 17] =
+    [p0(), p1(1), p1(2), p2(2, 1), p1(4), p1(5), p1(6), p2(6, 1), p1(8), p1(9), p1(10), p2(10, 1), p2(10, 2), p2(9, 4), p2(10, 4), p2(10, 5), p2(10, 6)];
+
+const OTHER_PLAN_TABLE: [Plan; 17] = [
+    p0(),
+    p1(1),
+    p1(2),
+    p1(3),
+    p1(4),
+    p1(5),
+    p2(3, 3),
+    p2(5, 2),
+    p2(5, 3),
+    p2(5, 4),
+    p2(5, 5),
+    p3(5, 3, 3),
+    p3(5, 5, 2),
+    p3(5, 5, 3),
+    p3(5, 5, 4),
+    p3(5, 5, 5),
+    p4(5, 5, 3, 3),
+];
+
+const fn assert_plan_table_matches(table: &[Plan; 17], slices: &[&[usize]; 17]) {
+    let mut i = 0;
+    while i < 17 {
+        assert!(table[i].len == slices[i].len());
+        let mut j = 0;
+        while j < table[i].len {
+            assert!(table[i].steps[j] == slices[i][j]);
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+const _: () = {
+    assert_plan_table_matches(&CHUNK_PLAN_TABLE, &CHUNK_PLANS);
+    assert_plan_table_matches(&PARENT_PLAN_TABLE, &PARENT_PLANS);
+    assert_plan_table_matches(&PLAIN_PLAN_TABLE, &PLAIN_PLANS);
+    assert_plan_table_matches(&OTHER_PLAN_TABLE, &OTHER_PLANS);
+};
+
+#[inline(always)]
+pub(crate) fn family_kind() -> FamilyKind {
+    if !sha3_detected() {
+        FamilyKind::Plain
+    } else if apple_cores() {
+        FamilyKind::WithSha3
+    } else {
+        FamilyKind::Other
+    }
+}
+
+#[inline(always)]
+pub(crate) fn chunk_plan(kind: FamilyKind, count: usize) -> Plan {
+    match kind {
+        FamilyKind::WithSha3 => CHUNK_PLAN_TABLE[count],
+        FamilyKind::Other => OTHER_PLAN_TABLE[count],
+        FamilyKind::Plain => PLAIN_PLAN_TABLE[count],
+    }
+}
+
+#[inline(always)]
+pub(crate) fn parent_plan(kind: FamilyKind, count: usize) -> Plan {
+    match kind {
+        FamilyKind::WithSha3 | FamilyKind::Other => PARENT_PLAN_TABLE[count],
+        FamilyKind::Plain => PLAIN_PLAN_TABLE[count],
+    }
+}
+
+#[inline(always)]
+pub(crate) fn call_neon_chunk_kernel(
+    kind: FamilyKind,
+    size: usize,
+    chunks: &[[u8; CHUNK_LEN]],
+    key: &CVWords,
+    counter: u64,
+    packed_flags: u64,
+    out: &mut [u8],
+) {
+    assert!(chunks.len() == size && out.len() >= size * OUT_LEN, "chunk kernel bounds");
+    let kernels = match kind {
+        FamilyKind::WithSha3 => &CHUNK_KERNELS[..],
+        FamilyKind::Other => &OTHER_CHUNK_KERNELS[..],
+        FamilyKind::Plain => &PLAIN_CHUNK_KERNELS[..],
+    };
+    let kernel = kernels[size].expect("plan names an existing chunk kernel").run;
+    crate::ran_kernel(kernel as *const ());
+    let mut table = [core::ptr::null::<u8>(); 10];
+    let mut i = 0;
+    while i < size {
+        table[i] = chunks[i].as_ptr();
+        i += 1;
+    }
+    // Sound: NEON is baseline on AArch64 and SHA-3 was checked when `kind` selects SHA-3;
+    // `table[..size]` holds valid 1024-byte pointers and `out` holds `size * OUT_LEN` writable bytes.
+    unsafe {
+        kernel(table.as_ptr(), (CHUNK_LEN / BLOCK_LEN) as u64, key.as_ptr(), counter, packed_flags, out.as_mut_ptr());
+    }
+}
+
+#[inline(always)]
+pub(crate) fn call_neon_parent_kernel(kind: FamilyKind, size: usize, parents: &[[u8; BLOCK_LEN]], key: &CVWords, packed_flags: u64, out: &mut [u8]) {
+    assert!(parents.len() == size && out.len() >= size * OUT_LEN, "parent kernel bounds");
+    let kernels = match kind {
+        FamilyKind::WithSha3 | FamilyKind::Other => &PARENT_KERNELS[..],
+        FamilyKind::Plain => &PLAIN_PARENT_KERNELS[..],
+    };
+    let kernel = kernels[size].expect("plan names an existing parent kernel").run;
+    crate::ran_kernel(kernel as *const ());
+    let mut table = [core::ptr::null::<u8>(); 10];
+    let mut i = 0;
+    while i < size {
+        table[i] = parents[i].as_ptr();
+        i += 1;
+    }
+    // Sound: NEON is baseline on AArch64 and SHA-3 was checked when `kind` selects SHA-3;
+    // `table[..size]` holds valid 64-byte pointers and `out` holds `size * OUT_LEN` writable bytes.
+    unsafe {
+        kernel(table.as_ptr(), 1, key.as_ptr(), 0, packed_flags, out.as_mut_ptr());
+    }
+}
+
+#[inline(always)]
+pub(crate) fn call_whole_and_partial_k2_leaf(
+    first: &[u8; CHUNK_LEN],
+    partial: &[u8],
+    key: &CVWords,
+    counter: u64,
+    flags: u8,
+    flags_start: u8,
+    flags_end: u8,
+    out: &mut [u8],
+) {
+    let (out0, rest_out) = out.split_at_mut(OUT_LEN);
+    let out0: &mut [u8; OUT_LEN] = out0.try_into().unwrap();
+    let out1: &mut [u8; OUT_LEN] = (&mut rest_out[..OUT_LEN]).try_into().unwrap();
+    // Sound: caller verified `partial.len() in 65..=1023`, `out.len() >= 2 * OUT_LEN`, and SHA-3 support.
+    unsafe {
+        hash_whole_and_partial_k2::<false>(first, partial, key, counter, flags, flags_start, flags_end, out0, out1);
+    }
+}
+
+#[inline(always)]
+pub(crate) fn call_neon_partial_q(n: usize, chunks: &[[u8; CHUNK_LEN]], partial: &[u8], key: &CVWords, counter: u64, packed_flags: u64, out: &mut [u8]) {
+    assert!((2..=9).contains(&n) && chunks.len() == n && !partial.is_empty() && partial.len() < CHUNK_LEN && out.len() >= (n + 1) * OUT_LEN);
+    let kernel = partial_kernel(n);
+    crate::ran_kernel(kernel as *const ());
+    let blocks = partial.len().div_ceil(BLOCK_LEN);
+    let last_len = partial.len() - (blocks - 1) * BLOCK_LEN;
+    let mut padded = core::mem::MaybeUninit::<[u8; CHUNK_LEN]>::uninit();
+    let part_ptr = if last_len == BLOCK_LEN {
+        partial.as_ptr()
+    } else {
+        let dst = padded.as_mut_ptr().cast::<u8>();
+        // Sound: `partial.len() < blocks * BLOCK_LEN <= CHUNK_LEN`, so both the copy
+        // and the `1..=63`-byte zero pad stay within `padded`.
+        unsafe {
+            core::ptr::copy_nonoverlapping(partial.as_ptr(), dst, partial.len());
+            core::ptr::write_bytes(dst.add(partial.len()), 0, blocks * BLOCK_LEN - partial.len());
+        }
+        dst.cast_const()
+    };
+    let mut table = [core::ptr::null::<u8>(); 10];
+    let mut i = 0;
+    while i < n {
+        table[i] = chunks[i].as_ptr();
+        i += 1;
+    }
+    table[n] = part_ptr;
+    // Sound: `table[..n]` holds 1024-byte buffers, `table[n]` holds `blocks * BLOCK_LEN`
+    // initialized bytes (proved exact bound for `q2..q9` in `prove_hybrid.py`), `out` holds
+    // `n + 1` digests, and caller verified SHA-3.
+    unsafe {
+        kernel(table.as_ptr(), (CHUNK_LEN / BLOCK_LEN) as u64, key.as_ptr(), counter, packed_flags, out.as_mut_ptr(), blocks as u64 | (last_len as u64) << 8);
+    }
+}
+
+#[inline(always)]
+fn run_chunk_plan_step(kind: FamilyKind, plan: Plan, chunks: &[[u8; CHUNK_LEN]], key: &CVWords, counter: u64, packed_flags: u64, out: &mut [u8]) {
+    let mut done = 0usize;
+    let mut i = 0usize;
+    while i < plan.len {
+        let size = plan.steps[i];
+        let next_done = done + size;
+        call_neon_chunk_kernel(kind, size, &chunks[done..next_done], key, counter + done as u64, packed_flags, &mut out[done * OUT_LEN..next_done * OUT_LEN]);
+        done = next_done;
+        i += 1;
+    }
+}
+
+#[inline(always)]
+fn run_parent_plan_step(kind: FamilyKind, plan: Plan, parents: &[[u8; BLOCK_LEN]], key: &CVWords, packed_flags: u64, out: &mut [u8]) {
+    let mut done = 0usize;
+    let mut i = 0usize;
+    while i < plan.len {
+        let size = plan.steps[i];
+        let next_done = done + size;
+        call_neon_parent_kernel(kind, size, &parents[done..next_done], key, packed_flags, &mut out[done * OUT_LEN..next_done * OUT_LEN]);
+        done = next_done;
+        i += 1;
+    }
+}
+
+#[inline(always)]
+pub(crate) fn hash_many_chunks_neon(chunks: &[[u8; CHUNK_LEN]], key: &CVWords, counter: u64, flags: u8, out: &mut [u8]) {
+    let total = chunks.len();
+    assert!(total <= out.len() / OUT_LEN);
+    let kind = family_kind();
+    let packed = pack_flags(flags, crate::CHUNK_START, crate::CHUNK_END, BLOCK_LEN as u8);
+    let mut done = 0usize;
+    while done < total {
+        let count = core::cmp::min(GROUP, total - done);
+        let plan = chunk_plan(kind, count);
+        let next_done = done + count;
+        run_chunk_plan_step(kind, plan, &chunks[done..next_done], key, counter + done as u64, packed, &mut out[done * OUT_LEN..next_done * OUT_LEN]);
+        done = next_done;
+    }
+}
+
+#[inline(always)]
+pub(crate) fn hash_many_parents_neon(parents: &[[u8; BLOCK_LEN]], key: &CVWords, flags: u8, out: &mut [u8]) {
+    let total = parents.len();
+    assert!(total <= out.len() / OUT_LEN);
+    let kind = family_kind();
+    let packed = pack_flags(flags, 0, 0, BLOCK_LEN as u8);
+    let mut done = 0usize;
+    while done < total {
+        let count = core::cmp::min(GROUP, total - done);
+        let plan = parent_plan(kind, count);
+        let next_done = done + count;
+        run_parent_plan_step(kind, plan, &parents[done..next_done], key, packed, &mut out[done * OUT_LEN..next_done * OUT_LEN]);
+        done = next_done;
+    }
+}
+
+#[inline(always)]
+pub(crate) fn hash_chunks_with_partial_slices(chunks: &[[u8; CHUNK_LEN]], partial: &[u8], key: &CVWords, counter: u64, flags: u8, out: &mut [u8]) {
+    assert!(partial_covers(chunks.len()), "1 to 15 whole chunks but 10");
+    assert!(!partial.is_empty() && partial.len() < CHUNK_LEN, "a partial chunk holds 1 to 1023 bytes");
+    assert!(chunks.len() != 1 || partial.len() > BLOCK_LEN, "n == 1 requires a partial chunk of more than one block (> 64 B)");
+    assert!(out.len() >= (chunks.len() + 1) * OUT_LEN);
+    assert!(sha3_detected(), "hash_chunks_with_partial requires AArch64 SHA-3");
+    let lead = chunks.len().saturating_sub(9);
+    let packed = pack_flags(flags, crate::CHUNK_START, crate::CHUNK_END, BLOCK_LEN as u8);
+    if lead > 0 {
+        let kind = family_kind();
+        let plan = chunk_plan(kind, lead);
+        run_chunk_plan_step(kind, plan, &chunks[..lead], key, counter, packed, &mut out[..lead * OUT_LEN]);
+    }
+    let tail_chunks = &chunks[lead..];
+    let tail_counter = counter + lead as u64;
+    let tail_out = &mut out[lead * OUT_LEN..];
+    let n = tail_chunks.len();
+    if n == 1 {
+        call_whole_and_partial_k2_leaf(&tail_chunks[0], partial, key, tail_counter, flags, crate::CHUNK_START, crate::CHUNK_END, tail_out);
+        return;
+    }
+    call_neon_partial_q(n, tail_chunks, partial, key, tail_counter, packed, tail_out);
 }
 
 #[cfg(test)]

@@ -515,7 +515,7 @@ kernel layer: counts or shapes outside each harness's stated contract.
 Above the assembly kernels, **100% (`92/92`)** of `blake3-servil-core`'s
 public Rust API (enforced by CI) and `blake3-servil-multithreaded`'s
 `std::io`, owning-batch, and lane/wire/fold wrappers (`threads/`)
-are verified by the **14 Rust-to-C2SP Lean 4 API proof suites** (485 proved
+are verified by the **14 Rust-to-C2SP Lean 4 API proof suites** (486 proved
 claims, 292 planted-fault controls; live inventory in
 [`docs/verification-scorecard.md`](verification-scorecard.md) and
 [`tools/verify/api/README.md`](../tools/verify/api/README.md)),
@@ -669,7 +669,7 @@ python3 tools/verify/lean/emit.py            # Z3 compress.json & Generic.lean m
 python3 tools/unsafe_reasons.py              # Sound:/Debug-only: rationale audit
 python3 -I -B tools/verify/check_mir_drops.py --group standard  # crash-only MIR Drop audit (Sme2Turn & Failed only)
 
-# Layer 2 — Rust-to-C2SP Lean 4 API proofs (14 suites, 485 claims, dev + release + dual kernel replay):
+# Layer 2 — Rust-to-C2SP Lean 4 API proofs (14 suites, 486 claims, dev + release + dual kernel replay):
 python3 -I -B tools/verify/api/run.py --suite all --jobs 4 --arm-chunk --guarantee
 # Optional 292 planted Rust fault controls (hours): add --controls
 

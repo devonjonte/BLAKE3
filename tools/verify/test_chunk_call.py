@@ -1261,3 +1261,262 @@ add sp, sp, #224''')
             chunk.arm.Unproved, r'outside input \[0, 0\)|read from empty region',
         ):
             tweak_leaf.prove_packed_tweak_kernel(img, '_fake_k', '_fake_k_end', 16, 4, False, False)
+
+    def test_walk_leaf_rejects_planted_shim_and_atomic_faults(self):
+        """Planted-fault tests for `walk_leaf.exec_shim` and `prove_sme2_packed64_release`:
+        1. Passing a stack pointer argument below `sp` across `bl` fails `_check_call_sp`.
+        2. Saving `x29, x30` below `sp` across `bl` fails `_clobber_below_sp`.
+        3. Calling the wrong kernel target via `blr` fails closed.
+        4. Omitting `stlrb wzr, [WORKSPACE_BUSY]` leaves `WORKSPACE_BUSY == 1` and fails.
+        5. Reading `input[0]` at `groups == 0` in `_blake3_servil_sme2_packed64` fails on
+           empty-region bounds `[0, 0)`."""
+        from api import walk_leaf
+        from z3 import BitVecVal
+
+        class FakeImg:
+            def __init__(self, code, rels, ro_ptrs=None):
+                self.symbols = {'_ro_tab': 0x100}
+                self.text_syms = set()
+                self.ro_bytes = {0x100 + i: 0 for i in range(16)}
+                self.ro_ptrs = ro_ptrs or {}
+                self._code = code
+                self._rels = rels
+            def make_ro_region(self):
+                reg = chunk.arm.Region('rodata', 0x200, False, None)
+                for k, b in self.ro_bytes.items():
+                    reg.bytes[k] = BitVecVal(b, 8)
+                for vma, (target, addend) in self.ro_ptrs.items():
+                    ptr = chunk.arm.Ptr('fn:' + target, addend)
+                    for j in range(8):
+                        reg.bytes[vma + j] = (ptr, j)
+                return reg
+            def load_func(self, name):
+                return 0, self._code, self._rels
+
+        # Fault 1: stack pointer argument below `sp` across `bl`
+        bad_sp_arg = FakeImg(
+            {0: ('sub', ['x0', 'sp', '#16']), 4: ('bl', ['0x0']), 8: ('ret', [])},
+            {4: {'ARM64_RELOC_BRANCH26': ('_blake3_servil_hybrid_c1', 0)}},
+        )
+        with self.assertRaisesRegex(AssertionError, 'below SP'):
+            walk_leaf.exec_shim(bad_sp_arg, '_fake', {}, {}, [], lambda m, t, it, pc: None)
+
+        # Fault 2: saving `x29, x30` below `sp` across `bl` (red-zone violation)
+        bad_redzone = FakeImg(
+            {0: ('stp', ['x29', 'x30', '[sp, #-16]']), 4: ('bl', ['0x0']),
+             8: ('ldp', ['x29', 'x30', '[sp, #-16]']), 12: ('ret', [])},
+            {4: {'ARM64_RELOC_BRANCH26': ('_blake3_servil_hybrid_c1', 0)}},
+        )
+        with self.assertRaises((AssertionError, chunk.arm.Unproved)):
+            walk_leaf.exec_shim(bad_redzone, '_fake', {}, {}, [], lambda m, t, it, pc: None)
+
+        # Fault 3: indirect `blr` to wrong kernel symbol
+        bad_blr = FakeImg(
+            {0: ('adrp', ['x8', '0x0']), 4: ('ldr', ['x8', '[x8]']),
+             8: ('blr', ['x8']), 12: ('ret', [])},
+            {0: {'ARM64_RELOC_PAGE21': ('_ro_tab', 0)},
+             4: {'ARM64_RELOC_PAGEOFF12': ('_ro_tab', 0)}},
+            ro_ptrs={0x100: ('_blake3_servil_hybrid_k3', 0)},
+        )
+        def want_k4(m, target, is_tail, pc):
+            assert target == '_blake3_servil_hybrid_k4', f'wrong target {target}'
+        with self.assertRaisesRegex(AssertionError, 'wrong target _blake3_servil_hybrid_k3'):
+            walk_leaf.exec_shim(bad_blr, '_fake', {}, {}, [], want_k4)
+
+        # Fault 4: `casab` acquires `WORKSPACE_BUSY` (`0 -> 1`) without releasing via `stlrb`
+        no_release = FakeImg(
+            {0: ('adrp', ['x10', '0x0']), 4: ('add', ['x10', 'x10', '#0']),
+             8: ('mov', ['w8', '#0']), 12: ('mov', ['w9', '#1']),
+             16: ('casab', ['w8', 'w9', '[x10]']), 20: ('ret', [])},
+            {0: {'ARM64_RELOC_PAGE21': ('WORKSPACE_BUSY', 0)},
+             4: {'ARM64_RELOC_PAGEOFF12': ('WORKSPACE_BUSY', 0)}},
+        )
+        m_nr, _ = walk_leaf.exec_shim(no_release, '_fake', {}, {}, [], lambda *a: None, busy_init=0)
+        assert m_nr.ws_busy['cas_acquire'] == 1 and m_nr.ws_busy['stlrb_release'] == 0
+        with self.assertRaises(AssertionError):
+            walk_leaf._assert_same(m_nr.ws_busy['val'], BitVecVal(0, 8), [], 'busy must be released')
+
+        # Fault 4b (Rule 2 #5): plain non-atomic `strb wzr, [WORKSPACE_BUSY]` must fail closed!
+        non_atomic_unlock = FakeImg(
+            {0: ('adrp', ['x10', '0x0']), 4: ('add', ['x10', 'x10', '#0']),
+             8: ('strb', ['wzr', '[x10]']), 12: ('ret', [])},
+            {0: {'ARM64_RELOC_PAGE21': ('WORKSPACE_BUSY', 0)},
+             4: {'ARM64_RELOC_PAGEOFF12': ('WORKSPACE_BUSY', 0)}},
+        )
+        with self.assertRaises((KeyError, AssertionError, chunk.arm.Unproved)):
+            walk_leaf.exec_shim(non_atomic_unlock, '_fake', {}, {}, [], lambda *a: None, busy_init=1)
+
+        # Fault 5: `groups == 0` input read in `_blake3_servil_sme2_packed64` fails on `[0, 0)`
+        bad_p64 = {0: ('ldrb', ['w9', '[x0]']), 4: ('ret', [])}
+        p64_img = chunk.hybrid.Image(
+            {'_blake3_servil_sme2_packed64': 0, '_blake3_servil_sme2_packed64_end': 8},
+            {0: 0}, bad_p64,
+        )
+        with self.assertRaisesRegex(
+            chunk.arm.Unproved, r'outside input \[0, 0\)|read from empty region',
+        ):
+            walk_leaf.prove_sme2_packed64_release(p64_img, 0)
+
+        # Fault 6 (Rule 2 #3): clobbering callee-saved `v8` with a Ptr (even across `bl`) must fail `_check_abi`!
+        bad_v8_clobber = FakeImg(
+            {0: ('dup.2d', ['v8', 'x0']), 4: ('bl', ['0x0']), 8: ('ret', [])},
+            {4: {'ARM64_RELOC_BRANCH26': ('_blake3_servil_hybrid_c1', 0)}},
+        )
+        with self.assertRaises(AssertionError):
+            walk_leaf.exec_shim(bad_v8_clobber, '_fake', {}, {0: chunk.arm.Ptr('buf', 0)}, [], lambda *a: None)
+
+        # Fault 7 (Rule 2 #4): `PAGEOFF12` using wrong base register or reading bare `ADRP` token fails closed!
+        bad_pageoff_reg = FakeImg(
+            {0: ('adrp', ['x8', '0x0']), 4: ('add', ['x9', 'x10', '#0']), 8: ('ret', [])},
+            {0: {'ARM64_RELOC_PAGE21': ('_ro_tab', 0)},
+             4: {'ARM64_RELOC_PAGEOFF12': ('_ro_tab', 0)}},
+        )
+        with self.assertRaisesRegex(AssertionError, 'PAGEOFF12 base reg mismatch'):
+            walk_leaf.exec_shim(bad_pageoff_reg, '_fake', {}, {}, [], lambda *a: None)
+
+        bare_adrp = FakeImg(
+            {0: ('adrp', ['x8', '0x0']), 4: ('ldrb', ['w0', '[x8]']), 8: ('ret', [])},
+            {0: {'ARM64_RELOC_PAGE21': ('_ro_tab', 0)}},
+        )
+        with self.assertRaisesRegex(AssertionError, 'PagePtr without PAGEOFF12'):
+            walk_leaf.exec_shim(bare_adrp, '_fake', {}, {}, [], lambda *a: None)
+
+        # Fault 8 (Rule 2 #6): `orr` pointer arithmetic on unaligned region fails closed!
+        bad_orr_align = FakeImg(
+            {0: ('orr', ['x1', 'x0', '#8']), 4: ('ret', [])},
+            {},
+        )
+        unaligned_reg = chunk.arm.Region('buf', 64, False, None, alignment=4)
+        with self.assertRaisesRegex(AssertionError, 'exceeds region alignment'):
+            walk_leaf.exec_shim(bad_orr_align, '_fake', {'buf': unaligned_reg}, {0: chunk.arm.Ptr('buf', 0)}, [], lambda *a: None)
+
+        # Fault 9 (Rule 2 #4): unhandled relocation before `arm.step` fails closed!
+        bad_reloc = FakeImg(
+            {0: ('mov', ['x0', '#1']), 4: ('ret', [])},
+            {0: {'ARM64_RELOC_GOT_LOAD_PAGE21': ('_ro_tab', 0)}},
+        )
+        with self.assertRaisesRegex(AssertionError, 'unhandled relocation'):
+            walk_leaf.exec_shim(bad_reloc, '_fake', {}, {}, [], lambda *a: None)
+
+        # Fault 10 (Rule 2 #3): `arm.step` reading a `Ptr`-bearing `v64` register fails closed!
+        bad_v64_read = FakeImg(
+            {0: ('dup.2d', ['v0', 'x0']), 4: ('eor.16b', ['v1', 'v0', 'v0']), 8: ('ret', [])},
+            {},
+        )
+        with self.assertRaisesRegex(AssertionError, 'reading Ptr-bearing v64'):
+            walk_leaf.exec_shim(bad_v64_read, '_fake', {}, {0: chunk.arm.Ptr('buf', 0)}, [], lambda *a: None)
+
+        # Fault 11 (Rule 2 Round 2 #1): accessing `SME2_WORKSPACE` (`ws`) before `casab` acquire
+        # or after `stlrb` release (use-after-unlock) must fail closed!
+        ws_before_lock = FakeImg(
+            {0: ('adrp', ['x9', '0x0']), 4: ('add', ['x9', 'x9', '#0']),
+             8: ('ldrb', ['w0', '[x9]']), 12: ('ret', [])},
+            {0: {'ARM64_RELOC_PAGE21': ('SME2_WORKSPACE', 0)},
+             4: {'ARM64_RELOC_PAGEOFF12': ('SME2_WORKSPACE', 0)}},
+        )
+        ws_reg_test = chunk.arm.Region('ws', 64, True, None, alignment=4096)
+        with self.assertRaises((KeyError, AssertionError, chunk.arm.Unproved)):
+            walk_leaf.exec_shim(ws_before_lock, '_fake', {'ws': ws_reg_test}, {}, [], lambda *a: None, busy_init=0)
+
+        ws_after_unlock = FakeImg(
+            {0: ('adrp', ['x10', '0x0']), 4: ('add', ['x10', 'x10', '#0']),
+             8: ('mov', ['w8', '#0']), 12: ('mov', ['w9', '#1']),
+             16: ('casab', ['w8', 'w9', '[x10]']),
+             20: ('adrp', ['x11', '0x0']), 24: ('add', ['x11', 'x11', '#0']),
+             28: ('strb', ['w9', '[x11]']),        # valid write while lock held
+             32: ('stlrb', ['wzr', '[x10]']),      # release lock -> unmounts `ws`
+             36: ('ldrb', ['w0', '[x11]']),        # illegal use-after-unlock read!
+             40: ('ret', [])},
+            {0: {'ARM64_RELOC_PAGE21': ('WORKSPACE_BUSY', 0)},
+             4: {'ARM64_RELOC_PAGEOFF12': ('WORKSPACE_BUSY', 0)},
+             20: {'ARM64_RELOC_PAGE21': ('SME2_WORKSPACE', 0)},
+             24: {'ARM64_RELOC_PAGEOFF12': ('SME2_WORKSPACE', 0)}},
+        )
+        ws_reg_test2 = chunk.arm.Region('ws', 64, True, None, alignment=4096)
+        with self.assertRaises((KeyError, AssertionError, chunk.arm.Unproved)):
+            walk_leaf.exec_shim(ws_after_unlock, '_fake', {'ws': ws_reg_test2}, {}, [], lambda *a: None, busy_init=0)
+
+        # Fault 12 (Rule 2 Round 2 #2a): 32-bit `orr w1, w0, #8` on a `Ptr` fails closed!
+        bad_orr_32 = FakeImg(
+            {0: ('orr', ['w1', 'w0', '#8']), 4: ('ret', [])},
+            {},
+        )
+        aligned_reg = chunk.arm.Region('buf', 64, False, None, alignment=16)
+        with self.assertRaisesRegex(AssertionError, 'unsafe non-64-bit ptr orr'):
+            walk_leaf.exec_shim(bad_orr_32, '_fake', {'buf': aligned_reg}, {0: chunk.arm.Ptr('buf', 0)}, [], lambda *a: None)
+
+        # Fault 13 (Rule 2 Round 2 #2b): `PAGEOFF12` FP/SIMD `ldr d0`/`str s0` fails closed!
+        bad_pageoff_d0 = FakeImg(
+            {0: ('adrp', ['x8', '0x0']), 4: ('ldr', ['d0', '[x8]']), 8: ('ret', [])},
+            {0: {'ARM64_RELOC_PAGE21': ('_ro_tab', 0)},
+             4: {'ARM64_RELOC_PAGEOFF12': ('_ro_tab', 0)}},
+        )
+        with self.assertRaisesRegex(AssertionError, 'unhandled PAGEOFF12 ldr reg'):
+            walk_leaf.exec_shim(bad_pageoff_d0, '_fake', {}, {}, [], lambda *a: None)
+
+        bad_pageoff_s0 = FakeImg(
+            {0: ('adrp', ['x8', '0x0']), 4: ('str', ['s0', '[x8]']), 8: ('ret', [])},
+            {0: {'ARM64_RELOC_PAGE21': ('_ro_tab', 0)},
+             4: {'ARM64_RELOC_PAGEOFF12': ('_ro_tab', 0)}},
+        )
+        with self.assertRaisesRegex(AssertionError, 'unhandled PAGEOFF12 str reg'):
+            walk_leaf.exec_shim(bad_pageoff_s0, '_fake', {}, {}, [], lambda *a: None)
+
+        # Fault 14 (Rule 2 Round 2 #3): below-SP indirect stack pointer read inside `call_handler`
+        # fails closed because `_clobber_below_sp` runs before `call_handler`!
+        bad_indirect_sp = FakeImg(
+            {0:  ('sub',  ['sp', 'sp', '#32']),        # allocate 32-byte frame
+             4:  ('mov',  ['x9', 'sp']),               # x9 = buffer at [sp]
+             8:  ('mov',  ['w10', '#42']),
+             12: ('strb', ['w10', '[x9]']),            # valid write while sp covers x9
+             16: ('add',  ['sp', 'sp', '#16']),        # deallocate x9 -> now dangling below SP!
+             20: ('str',  ['x9', '[sp]']),             # store dangling pointer in live table[0]
+             24: ('mov',  ['x0', 'sp']),               # x0 = table (valid >= SP)
+             28: ('bl',   ['0x0']),
+             32: ('add',  ['sp', 'sp', '#16']),
+             36: ('ret',  [])},
+            {28: {'ARM64_RELOC_BRANCH26': ('_blake3_servil_hybrid_q2', 0)}},
+        )
+        def read_indirect(m, target, is_tail, pc):
+            p = walk_leaf._read_ptr_table(m, m.x[0], 1)[0]
+            got = m.load(p, 1)
+            walk_leaf._assert_same(got, BitVecVal(42, 8), m.assumptions, 'indirect below-sp must be clobbered')
+        with self.assertRaises((AssertionError, chunk.arm.Unproved)):
+            walk_leaf.exec_shim(bad_indirect_sp, '_fake', {}, {}, [], read_indirect)
+
+        # Fault 15 (Rule 2 Round 3): callee writing through a stack-passed below-SP output
+        # pointer must NOT survive `bl` return because `_clobber_below_sp` runs post-call too!
+        bad_post_call_sp = FakeImg(
+            {0:  ('sub',  ['sp', 'sp', '#16']),        # live 16-byte stack arg area
+             4:  ('sub',  ['x9', 'sp', '#16']),        # dangling below-SP output pointer
+             8:  ('str',  ['x9', '[sp]']),             # pass dangling ptr at [sp, #0] (not in x0..x7!)
+             12: ('bl',   ['0x0']),                    # callee writes 99 to *[sp] (below SP)
+             16: ('sub',  ['sp', 'sp', '#16']),        # re-allocate below-SP slot after return
+             20: ('ldrb', ['w0', '[sp]']),             # try to read back callee's below-SP write!
+             24: ('add',  ['sp', 'sp', '#32']),
+             28: ('ret',  [])},
+            {12: {'ARM64_RELOC_BRANCH26': ('_blake3_servil_hybrid_q2', 0)}},
+        )
+        def write_below_sp(m, target, is_tail, pc):
+            out_p = walk_leaf._read_ptr_table(m, m.x['sp'], 1)[0]
+            m.regions['stack'].bytes[out_p.offset] = BitVecVal(99, 8)
+        with self.assertRaisesRegex(chunk.arm.Unproved, 'read of unwritten'):
+            walk_leaf.exec_shim(bad_post_call_sp, '_fake', {}, {}, [], write_below_sp)
+
+    def test_walk_leaf_task_partition_complete(self):
+        """Parallel task list in `walk_leaf._leaf_shim_tasks()` is an exact
+        disjoint partition of all 12 leaf shims (zero dropped/duplicated cases)."""
+        from api import walk_leaf
+        tasks = walk_leaf._leaf_shim_tasks()
+        ws = [cfg for t in tasks if t[0] == 'ws' for cfg in t[1]]
+        pq = [t[1] for t in tasks if t[0] == 'pq']
+        want_ws = [(n, keep) for n in (32, 64, 128, 256, 512, 1024)
+                   for keep in (1, 2, 128) if keep < n]
+        self.assertEqual(sorted(ws), sorted(want_ws))
+        self.assertEqual(len(ws), len(set(ws)))
+        self.assertEqual(sorted(pq), list(range(2, 10)))
+        self.assertEqual(len(pq), len(set(pq)))
+        self.assertEqual(sum(1 for t in tasks if t == ('k2',)), 1)
+        self.assertEqual(sum(1 for t in tasks if t == ('fc',)), 1)
+        self.assertEqual(sum(1 for t in tasks if t == ('misc',)), 1)
+        self.assertEqual(len(tasks), sum(1 for t in tasks if t[0] in ('ws', 'pq', 'k2', 'fc', 'misc')))

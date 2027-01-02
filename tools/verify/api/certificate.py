@@ -226,7 +226,7 @@ def replay(path, expected, claims, definitions):
     for name in ('LEAN_PATH', 'LEAN_SRC_PATH', 'LEAN_SYSROOT'):
         env.pop(name, None)
     checkers = {}
-    for name, limit in (('leanchecker', 42), ('leanchecker-paranoid', 90)):
+    for name, limit in (('leanchecker', 120), ('leanchecker-paranoid', 180)):
         tool = tools / name
         msg = proc.check_output_bounded([tool, '--from-export', path.resolve()],
                                         timeout=limit, env=env, stderr=subprocess.STDOUT, text=True)

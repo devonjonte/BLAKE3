@@ -13,8 +13,20 @@ CUTS = {'self_test::run_checks': 'self_test.run_checks',
         'prefetch_cold': 'prefetch_cold',
         'neon_hybrid::call_in_place': 'neon_hybrid.call_in_place',
         'ffi_packed::compress_one_at_le32': 'ffi_packed.compress_one_at_le32'}
-PENDING = {f'tree::_::{n}':f'tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels.{n}'
-           for n in ('chunks','parents','children','subtree')}
+PENDING = {
+    'neon_hybrid::sha3_detected': 'neon_hybrid.sha3_detected',
+    'neon_hybrid::apple_cores': 'neon_hybrid.apple_cores',
+    'neon_hybrid::compress_blocks': 'neon_hybrid.compress_blocks',
+    'neon_hybrid::call_neon_chunk_kernel': 'neon_hybrid.call_neon_chunk_kernel',
+    'neon_hybrid::call_neon_parent_kernel': 'neon_hybrid.call_neon_parent_kernel',
+    'neon_hybrid::call_whole_and_partial_k2_leaf': 'neon_hybrid.call_whole_and_partial_k2_leaf',
+    'neon_hybrid::call_neon_partial_q': 'neon_hybrid.call_neon_partial_q',
+    'sme2::call_sme2_packed64': 'sme2.call_sme2_packed64',
+    'sme2::call_sme2_hash16_chunks': 'sme2.call_sme2_hash16_chunks',
+    'sme2::call_sme2_flat_chunks': 'sme2.call_sme2_flat_chunks',
+    'sme2::call_sme2_hash16_parents': 'sme2.call_sme2_hash16_parents',
+    'sme2::call_sme2_flat_workspace': 'sme2.call_sme2_flat_workspace',
+}
 CUTS.update(PENDING)
 TWEAK_LEAVES = {f'ffi_packed::{n}': f'ffi_packed.{n}'
                 for n in ('call_sme2_tweak19', 'call_sme2_tweak', 'call_neon_tweak', 'call_neon_tweak_tail')}
@@ -50,7 +62,9 @@ MODELS = ENTRY_MODELS | OBSERVATIONS | STARTUP | {
           'core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone.clone',
           'core.num.nonzero.NonZero.new', 'core.num.nonzero.NonZero.get',
           'core.slice.Slice.as_chunks', 'core.slice.Slice.chunks_exact_mut', 'core.slice.Slice.as_ptr',
-          'core.slice.SliceArray.as_flattened', 'core.num.U64.trailing_zeros',
+          'core.slice.SliceArray.as_flattened', 'core.slice.SliceArray.as_flattened_mut',
+          'core.slice.raw.from_ref', 'core.num.U64.trailing_zeros', 'core.num.Usize.trailing_zeros',
+          'core.num.Usize.next_multiple_of',
           CHUNKS+'.Insts.CoreIterTraitsIteratorIteratorMutASlice.next',
           'U8.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from'}
 CLAIMS = {'OneBlock.'+n: ['Ready','C1','OneBlock.Short'] for n in ('keyed','plain','derive')}
@@ -237,8 +251,8 @@ def bind_prefix(funs):
     """
     assert b'ConstRawPtr' not in funs and b'PrefixPtr' not in funs
     call = b'core.slice.Slice.as_ptr '
-    assert funs.count(call) == 2
-    for reader in (b'one_block_root', b'neon_hybrid.hash_chunk_tail'):
+    assert funs.count(call) == 3
+    for reader in (b'one_block_root', b'neon_hybrid.hash_chunk_tail', b'platform.Platform.compress_blocks'):
         header = b'def ' + reader + b'\n'
         assert funs.count(header) == 1 and funs.partition(header)[2].partition(b'\n\n')[0].count(call) == 1
     return funs
@@ -254,7 +268,7 @@ def source_files(crate, original, arm):
             seen.add(name)
     required = {'src/lib.rs', 'src/throughput.rs', 'src/ffi_packed.rs', 'src/convenience.rs',
                 'src/tree.rs', 'src/platform.rs', 'src/hasher.rs', 'src/trace.rs'}
-    required |= {'src/ffi_neon_hybrid.rs', 'src/self_test.rs'} if arm else {'src/ffi_chunk_root.rs', 'src/ffi_avx512.rs', 'src/ffi_sse41.rs'}
+    required |= {'src/ffi_neon_hybrid.rs', 'src/ffi_sme2.rs', 'src/self_test.rs'} if arm else {'src/ffi_chunk_root.rs', 'src/ffi_avx512.rs', 'src/ffi_sse41.rs'}
     assert required <= seen, required - seen
     return sorted(seen)
 
@@ -361,7 +375,7 @@ def signatures(template, funs, models, cuts=CUTS, pending=PENDING, hot=HOT):
             ty = DROPS[name]
             assert ' '.join(sig.split()) == f': {ty} → Result {ty}'
             continue
-        pointer = name in ('core.slice.Slice.as_ptr', 'neon_hybrid.hash_chunk_with')
+        pointer = name in ('core.slice.Slice.as_ptr', 'neon_hybrid.hash_chunk_with', 'neon_hybrid.compress_blocks')
         assert sig.count('ConstRawPtr') == int(pointer) and 'PrefixPtr' not in sig
         sig = sig.replace('ConstRawPtr', 'PrefixPtr')
         ext = name in cuts.values() or name in OBSERVATIONS or name in STARTUP

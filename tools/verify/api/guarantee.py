@@ -56,7 +56,15 @@ PREMISES = {
     # `HashAll.available`: the extracted `Sme2Turn::take` returns once the flag's two operations do; see DERIVED.
     'HashAll.Available': (BUNDLE, ('HashAll.Flag',)),
     'HashAll.Flag': (STD, '`AtomicBool::load` returns some value and `AtomicBool::store` returns'),
-    'Walk.Batches': (ASSUMED, 'a premise of the theorem; read it there'),
+    'Walk.Batches': (BUNDLE, ('C1', 'Walk.Leaves')),
+    'Walk.Leaves': (CHECKED, ARM, 'all 12 thin batch-walk leaf FFI shims beneath `Walk.Batches` '
+                                  '(`sha3_detected`, `apple_cores`, `compress_blocks`, `call_neon_chunk_kernel`, '
+                                  '`call_neon_parent_kernel`, `call_whole_and_partial_k2_leaf`, `call_neon_partial_q`, '
+                                  '`call_sme2_packed64`, `call_sme2_hash16_chunks`, `call_sme2_flat_chunks`, '
+                                  '`call_sme2_hash16_parents`, `call_sme2_flat_workspace`) checked against compiled '
+                                  'release code (probe build), and all release-archive NEON/SME2 chunk/parent kernels '
+                                  'proved; all Rust scheduling, plan tables, ChunkState partial hashing, SME2 flat-walk '
+                                  'reduction, and bounded-stack NEON fallback are proved inside Lean'),
     'Walk.Laws': (ASSUMED, 'a premise of the theorem; read it there'),
     'Serial.Prefetch': (CHECKED, ARM, 'compiled `prefetch_cold(len, platform, false)` returns cleanly with zero panics, '
                                       'zero non-stack writes, bounded `prfm` loops (within `.text + 512 B` stride), and preserved AAPCS64 + x18 ABI '
@@ -74,21 +82,22 @@ PREMISES = {
     'Guarantee.CallerObligation': (BUNDLE, ('Ready',)),
     'Guarantee.StdAxioms': (BUNDLE, ('HashAll.Flag',)),
     'Guarantee.MachineChecked': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true',
-                                          'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch', 'Tweak.Groups')),
+                                          'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch', 'Tweak.Groups',
+                                          'Walk.Leaves')),
     'Guarantee.MachineChecked after startup': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true',
-                                                        'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch', 'Tweak.Groups')),
-    'Guarantee.OpenAssumptions': (BUNDLE, ('Walk.Batches',)),
-    'Guarantee.OpenAssumptions after startup': (BUNDLE, ('Walk.Batches',)),
+                                                        'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch', 'Tweak.Groups',
+                                                        'Walk.Leaves')),
 }
 FAMILY = {'check.py': 'aarch64'}
-# A bundle that stands for a checked theorem: label -> (theorem, the definition its statement must name).
-# The theorem's declared premises must be exactly the bundle's members.
-DERIVED = {'C1out': ('ChunkKernel.one', 'Hot.C1out'),
-           'HashAll.Available': ('HashAll.available', 'HashAll.Available')}
-FLAG = {'aarch64': ARM}
 # The parameters through which the extracted Rust reaches anything outside it.
 SERVICES = ('actual_api.Runtime', 'actual_api.Pending', 'actual_api.RootCalls', 'actual_api.TweakGroups')
 KERNELS = 'actual_api.tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels'
+# A bundle that stands for a checked theorem: label -> (theorem, the definition its statement must name).
+# The theorem's declared premises must be exactly the bundle's members.
+DERIVED = {'C1out': ('ChunkKernel.one', 'Hot.C1out'),
+           'HashAll.Available': ('HashAll.available', 'HashAll.Available'),
+           'Walk.Batches': ('Backend.batches', KERNELS)}
+FLAG = {'aarch64': ARM}
 # For each label a driver declares on a result: the constants by which a theorem's hypotheses state it.
 # `unexplained` requires that every hypothesis constant that depends on a service is named by a declared label,
 # so a theorem cannot take a premise about the services that its driver does not declare. By name only: this
@@ -102,14 +111,12 @@ NAMED = {
     'Serial.Lower after startup': ('Serial.Lower', 'OneBlock.Ready', 'Launch.after'),
     'HashAll.Inputs': ('HashAll.Inputs',), 'HashAll.Pairs': ('HashAll.Pairs',),
     'HashAll.Available': ('HashAll.Available',), 'HashAll.Flag': ('HashAll.Flag',),
-    'Walk.Batches': (KERNELS,), 'Serial.Prefetch': ('Serial.Prefetch',), 'Tweak.Groups': ('Tweak.Groups',),
+    'Walk.Batches': (KERNELS,), 'Walk.Leaves': ('Walk.Leaves',), 'Serial.Prefetch': ('Serial.Prefetch',), 'Tweak.Groups': ('Tweak.Groups',),
     'OneBlock.Short': ('OneBlock.Short',),
     'Guarantee.CallerObligation': ('Guarantee.CallerObligation',),
     'Guarantee.StdAxioms': ('Guarantee.StdAxioms',),
     'Guarantee.MachineChecked': ('Guarantee.MachineChecked',),
     'Guarantee.MachineChecked after startup': ('Guarantee.MachineChecked', 'Launch.after'),
-    'Guarantee.OpenAssumptions': ('Guarantee.OpenAssumptions',),
-    'Guarantee.OpenAssumptions after startup': ('Guarantee.OpenAssumptions', 'Launch.after'),
 }
 
 
@@ -274,7 +281,6 @@ LEAN_BUNDLES = (
     'Guarantee.CallerObligation',
     'Guarantee.StdAxioms',
     'Guarantee.MachineChecked',
-    'Guarantee.OpenAssumptions',
 )
 
 

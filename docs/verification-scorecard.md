@@ -32,7 +32,7 @@ and assumption ledger.
 
 | Suite | Driver | Entry Roots | Proved Claims | Planted Controls |
 | --- | --- | ---: | ---: | ---: |
-| `aarch64` | `tools/verify/api/check.py` | 22 | 142 | 72 |
+| `aarch64` | `tools/verify/api/check.py` | 23 | 143 | 77 |
 | `hasher` | `tools/verify/api/hasher_check.py` | 9 | 16 | 6 |
 | `extra` | `tools/verify/api/extra_check.py` | 21 | 26 | 11 |
 | `threads` | `tools/verify/api/threads_check.py` | 24 | 26 | 12 |
@@ -46,16 +46,16 @@ and assumption ledger.
 | `core_complete` | `tools/verify/api/core_complete_check.py` | 34 | 76 | 40 |
 | `stdio` | `tools/verify/api/stdio_check.py` | 13 | 44 | 23 |
 | `x86_scalar` | `tools/verify/api/x86_scalar_check.py` | 2 | 2 | 6 |
-| **Total (14 suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **485** | **292** |
+| **Total (14 suites)** | `tools/verify/api/run.py --suite all --arm-chunk` | — | **486** | **297** |
 
 ### Reachable Guarantee Premise Ledger (`tools/verify/api/guarantee.py`)
 
-Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **142/485** claims) under release machine-code checks (`--arm-chunk`, enabled in CI). The remaining **13** suites (**343/485** claims) carry suite-local `Runtime`/`Host` contracts not aggregated in `guarantee.FAMILY`:
+Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **143/486** claims) under release machine-code checks (`--arm-chunk`, enabled in CI). The remaining **13** suites (**343/486** claims) carry suite-local `Runtime`/`Host` contracts not aggregated in `guarantee.FAMILY`:
 
 | Classification | Count | Premises |
 | --- | ---: | --- |
-| Checkable against release machine code (`--arm-chunk`, CI) | **8** | `C1`, `C1u`, `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `HashAll.Pairs`, `OneBlock.Short`, `Serial.Prefetch`, `Tweak.Groups` |
-| Open assumptions (`assumed`) | **4** | `Dispatch.Laws`, `Walk.Batches`, `Walk.Laws`, `pair result` |
+| Checkable against release machine code (`--arm-chunk`, CI) | **9** | `C1`, `C1u`, `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `HashAll.Pairs`, `OneBlock.Short`, `Serial.Prefetch`, `Tweak.Groups`, `Walk.Leaves` |
+| Open assumptions (`assumed`) | **3** | `Dispatch.Laws`, `Walk.Laws`, `pair result` |
 | Caller obligations (`caller`) | **1** | `Ready` |
 | Standard-library hypotheses (`std`) | **1** | `HashAll.Flag` |
 

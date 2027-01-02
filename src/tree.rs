@@ -181,9 +181,11 @@ impl Kernels for PlatformKernels<'_> {
         // the flat walk keeps DEGREE chaining values (see
         // sme2::compress_subtree_flat).
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.platform, Platform::SME2) && crate::sme2::flat_subtree_takes(input.len()) {
-            // Sound: startup verified FEAT_SME2; falls back to bounded-stack NEON when workspace is busy or SVL != 512 bits.
-            return Some(unsafe { crate::sme2::compress_subtree_flat(input, ahead, self.key, counter, self.flags, out.as_flattened_mut()) });
+        if let Platform::SME2 = self.platform {
+            if crate::sme2::flat_subtree_takes(input.len()) {
+                // Sound: startup verified FEAT_SME2; falls back to bounded-stack NEON when workspace is busy or SVL != 512 bits.
+                return Some(unsafe { crate::sme2::compress_subtree_flat(input, ahead, self.key, counter, self.flags, out.as_flattened_mut()) });
+            }
         }
         None
     }
@@ -194,10 +196,12 @@ impl Kernels for PlatformKernels<'_> {
         // Whole subtrees of 32 KiB to 1 MiB on SME2: the flat walk down to
         // the two children, SME2 alone (see sme2::compress_subtree_flat_to_parent).
         #[cfg(target_arch = "aarch64")]
-        if matches!(self.platform, Platform::SME2) && crate::sme2::flat_takes(input.len()) {
-            // Sound: startup verified FEAT_SME2; falls back to bounded-stack NEON when workspace is busy or SVL != 512 bits.
-            let block = unsafe { crate::sme2::compress_subtree_flat_to_parent(input, ahead, self.key, counter, self.flags) };
-            return Some([block[..OUT_LEN].try_into().unwrap(), block[OUT_LEN..].try_into().unwrap()]);
+        if let Platform::SME2 = self.platform {
+            if crate::sme2::flat_takes(input.len()) {
+                // Sound: startup verified FEAT_SME2; falls back to bounded-stack NEON when workspace is busy or SVL != 512 bits.
+                let block = unsafe { crate::sme2::compress_subtree_flat_to_parent(input, ahead, self.key, counter, self.flags) };
+                return Some([block[..OUT_LEN].try_into().unwrap(), block[OUT_LEN..].try_into().unwrap()]);
+            }
         }
         None
     }

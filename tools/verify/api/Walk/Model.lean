@@ -102,7 +102,7 @@ theorem realized (d : Domain) (w : Usize) (stop : Nat) (h : Degree w.val) :
     have eq : src.val.map unpack = xs := by simp [sv,Function.comp_def]
     simp only [exampleOps,eq]
     simpa only [layer_size] using stored out (layer d xs) (by rw [layer_size]; exact cap)
-  · intro x ahead t out a i view _ _ cap
+  · intro x ahead t out a i view _ _ cap _
     simp only [exampleOps,maybeLayer]
     split
     · rename_i test

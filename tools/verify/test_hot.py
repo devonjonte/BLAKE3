@@ -16,7 +16,7 @@ import controls
 class HotPaths(unittest.TestCase):
     def test_charon_input_bytes_match_the_checkout(self):
         common = ('lib', 'throughput', 'ffi_packed', 'platform', 'tree', 'hasher', 'trace', 'convenience')
-        for arm, native in ((True, ('ffi_neon_hybrid', 'self_test')), (False, ('ffi_chunk_root', 'ffi_avx512', 'ffi_sse41'))):
+        for arm, native in ((True, ('ffi_neon_hybrid', 'ffi_sme2', 'self_test')), (False, ('ffi_chunk_root', 'ffi_avx512', 'ffi_sse41'))):
             paths = [f'src/{p}.rs' for p in common + native]
             original = {p: sha256(p.encode()).hexdigest() for p in paths}
             files = [dict(crate_name='blake3_servil_core', name={'Local': p}, contents=p) for p in paths]
@@ -32,7 +32,13 @@ class HotPaths(unittest.TestCase):
                      'neon_hybrid::hash_chunk_tail', 'neon_hybrid::hash_chunk_slice_unrolled',
                      'throughput::_::hash_long', 'tree::_::chunk_root', 'platform::_::platform'):
             self.assertNotIn(name, block.CUTS)
-        self.assertEqual(set(block.PENDING), {'tree::_::' + name for name in ('chunks', 'parents', 'children', 'subtree')})
+        self.assertEqual(set(block.PENDING), {
+            'neon_hybrid::sha3_detected', 'neon_hybrid::apple_cores', 'neon_hybrid::compress_blocks',
+            'neon_hybrid::call_neon_chunk_kernel', 'neon_hybrid::call_neon_parent_kernel',
+            'neon_hybrid::call_whole_and_partial_k2_leaf', 'neon_hybrid::call_neon_partial_q',
+            'sme2::call_sme2_packed64', 'sme2::call_sme2_hash16_chunks', 'sme2::call_sme2_flat_chunks',
+            'sme2::call_sme2_hash16_parents', 'sme2::call_sme2_flat_workspace',
+        })
         self.assertEqual(set(block.HOT), {'neon_hybrid::hash_chunk_with', 'neon_hybrid::hash_two_chunks_unrolled'})
         self.assertNotIn('platform::_::take', block.CUTS)
         for op in ('load', 'store', 'new'):
@@ -67,7 +73,7 @@ class HotPaths(unittest.TestCase):
 
     def test_the_two_leaves_take_the_prefix_pointer_and_no_declaration_is_rewritten(self):
         use = b'core.slice.Slice.as_ptr input'
-        reads = [b'def ' + name + b'\n  ' + use for name in (b'one_block_root', b'neon_hybrid.hash_chunk_tail')]
+        reads = [b'def ' + name + b'\n  ' + use for name in (b'one_block_root', b'neon_hybrid.hash_chunk_tail', b'platform.Platform.compress_blocks')]
         raw = b'\n\n'.join(reads)
         self.assertEqual(block.bind_prefix(raw), raw)
         for bad in (raw + b' ConstRawPtr', raw + b' PrefixPtr', raw.replace(use, b'', 1), raw + use,
@@ -110,15 +116,16 @@ class HotPaths(unittest.TestCase):
         signatures[block.GUARD] = ': self_test.Failed → Result self_test.Failed'
         signatures['core.slice.Slice.as_ptr'] = '{T : Type _} : Slice T → Result (ConstRawPtr T)'
         signatures['neon_hybrid.hash_chunk_with'] = '(UNROLLED : Bool) : ConstRawPtr Std.U8 → Result Unit'
+        signatures['neon_hybrid.compress_blocks'] = ': ConstRawPtr Std.U8 → Result Unit'
         template = '\n\n'.join(f'axiom {name} {sig}' for name, sig in signatures.items())
         generated = block.signatures(template, b'', models)
         self.assertNotIn('axiom', generated)
         self.assertNotIn('ConstRawPtr', generated)
         self.assertNotIn(block.DROP, generated)
         self.assertNotIn(block.GUARD, generated)
-        self.assertEqual(generated.count('PrefixPtr'), 2)
+        self.assertEqual(generated.count('PrefixPtr'), 3)
         self.assertEqual(generated.count('example (r : RootCalls)'), 2)
-        self.assertEqual(generated.count('example (r : Pending)'), 4)
+        self.assertEqual(generated.count('example (r : Pending)'), 12)
         self.assertIn('@actual_api.neon_hybrid.hash_chunk_with r UNROLLED', generated)
         for destructor in (block.DROP, block.GUARD):
             with self.assertRaises(AssertionError):

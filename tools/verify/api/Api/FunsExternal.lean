@@ -33,6 +33,22 @@ def core.ops.range.Range.contains {I T : Type _} (_ : core.cmp.PartialOrd I I)
 def core.num.U64.trailing_zeros (n : U64) : Result U32 :=
   ok ⟨.ofNat _ n.bv.ctz.toNat⟩
 
+/-- Rust's usize::trailing_zeros returns a u32, including `Usize.numBits` on zero. -/
+def core.num.Usize.trailing_zeros (n : Usize) : Result U32 :=
+  ok ⟨.ofNat _ n.bv.ctz.toNat⟩
+
+/-- Rust's `usize::next_multiple_of`: smallest multiple of `rhs` at least `n`, panicking on 0 or overflow. -/
+def core.num.Usize.next_multiple_of (n rhs : Usize) : Result Usize :=
+  if rhs.val = 0 then fail .panic
+  else
+    let rem := n.val % rhs.val
+    let res := if rem = 0 then n.val else n.val + (rhs.val - rem)
+    if res ≤ Usize.max then ok ⟨.ofNat _ res⟩ else fail .panic
+
+/-- Single-element slice view of a reference (`core::slice::from_ref`). -/
+def core.slice.raw.from_ref {T : Type u} (x : T) : Result (Slice T) :=
+  ok (.from [x] (by simp [Usize.max]; scalar_tac))
+
 def core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone.clone
     (x : core.num.niche_types.NonZeroU64Inner) : Result core.num.niche_types.NonZeroU64Inner := ok x
 
@@ -52,6 +68,25 @@ def core.slice.SliceArray.as_flattened {T : Type u} {N : Usize} (s : Slice (Std.
     Result (Slice T) :=
   let flat := s.val.flatMap Std.Array.val
   if h : flat.length ≤ Usize.max then ok (.from flat h) else fail .panic
+
+/-- Partition a flattened byte list back into `k` fixed-size arrays of length `N`. -/
+def unflattenChunks {T : Type u} (N : Usize) : Nat → List T → List (Std.Array T N)
+  | 0, _ => []
+  | k + 1, xs =>
+      if h : (xs.take N.val).length = N.val then
+        Std.Array.from (xs.take N.val) h :: unflattenChunks N k (xs.drop N.val)
+      else []
+
+/-- Flatten a mutable slice of fixed-size arrays in order and write updates back
+    into `N`-element rows. -/
+def core.slice.SliceArray.as_flattened_mut {T : Type u} {N : Usize} (s : Slice (Std.Array T N)) :
+    Result (Slice T × (Slice T → Slice (Std.Array T N))) :=
+  let flat := s.val.flatMap Std.Array.val
+  if h : flat.length ≤ Usize.max then
+    ok (.from flat h, fun flat' =>
+      let rows := unflattenChunks N s.val.length flat'.val
+      if hr : rows.length ≤ Usize.max then .from rows hr else s)
+  else fail .panic
 
 /-- Value view of the slice backing `input`. Unlike an address token this
     records the available prefix, including the empty case. The separate
@@ -131,19 +166,49 @@ abbrev ffi_packed.call_neon_tweak [groups : TweakGroups] {N OUT : Usize} (W : Us
 abbrev ffi_packed.call_neon_tweak_tail [groups : TweakGroups] {N OUT : Usize} (W : Usize) :=
   @TweakGroups.neon_tail groups N OUT W
 
-/-- The four methods of PlatformKernels that remain open. No slots for
-    degree, either root, the generic algorithm, or hash_serial_on. -/
+/-- The thin leaf FFI boundaries beneath the four `tree::PlatformKernels` batch
+    methods (`chunks`, `parents`, `subtree`, `children`). All Rust dispatch,
+    plan-table scheduling (`CHUNK_PLAN_TABLE`, `PARENT_PLAN_TABLE`,
+    `PLAIN_PLAN_TABLE`, `OTHER_PLAN_TABLE`), partial-chunk `ChunkState`,
+    SME2 flat-walk parent reduction (`walk_in_reduce_slices`), and bounded-stack
+    NEON fallback (`walk_neon_contended`) are translated and proved directly
+    inside Lean (`WalkDispatch.lean`). -/
 class Pending where
-  chunks : tree.PlatformKernels → Slice U8 → U64 → Slice Key → Result (Usize × Slice Key)
-  parents : tree.PlatformKernels → Slice Key → Slice Key → Result (Usize × Slice Key)
-  subtree : tree.PlatformKernels → Slice U8 → Usize → U64 → Slice Key → Result (Option Usize × Slice Key)
-  children : tree.PlatformKernels → Slice U8 → Usize → U64 → Result (Option (Std.Array Key 2#usize))
+  sha3_detected : Result Bool
+  apple_cores : Result Bool
+  compress_blocks : CV → PrefixPtr U8 → Usize → U64 → U8 → U8 → Result CV
+  neon_chunk_kernel : neon_hybrid.FamilyKind → Usize → Slice (Std.Array U8 1024#usize) →
+    CV → U64 → U64 → Slice U8 → Result (Slice U8)
+  neon_parent_kernel : neon_hybrid.FamilyKind → Usize → Slice (Std.Array U8 64#usize) →
+    CV → U64 → Slice U8 → Result (Slice U8)
+  neon_whole_partial_k2 : Std.Array U8 1024#usize → Slice U8 → CV → U64 →
+    U8 → U8 → U8 → Slice U8 → Result (Slice U8)
+  neon_partial_q : Usize → Slice (Std.Array U8 1024#usize) → Slice U8 →
+    CV → U64 → U64 → Slice U8 → Result (Slice U8)
+  sme2_packed64 : Slice U8 → CV → U32 → Usize → Slice U8 → Result (Bool × Slice U8)
+  sme2_hash16_chunks : Slice (Std.Array U8 1024#usize) → CV → U64 → U32 →
+    Usize → Slice U8 → Result (Bool × Slice U8)
+  sme2_flat_chunks : Slice (Std.Array U8 1024#usize) → Slice (Std.Array U8 1024#usize) →
+    CV → U64 → U32 → Slice U8 → Slice U8 → Usize → Usize → Usize →
+    Result (Bool × Slice U8 × Slice U8)
+  sme2_hash16_parents : Slice U8 → CV → U32 → Slice U8 → Usize → Result (Bool × Slice U8)
+  sme2_flat_workspace : Option (Std.Array U8 1024#usize) → Slice U8 → Usize → CV →
+    U64 → U8 → Usize → Slice U8 → Usize → (Usize × Usize) → Usize → Usize →
+    Result (Option Usize × Slice U8)
 
-namespace tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels
+section
 variable [pending : Pending]
-abbrev chunks := pending.chunks
-abbrev parents := pending.parents
-abbrev subtree := pending.subtree
-abbrev children := pending.children
-end tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels
+abbrev neon_hybrid.sha3_detected := pending.sha3_detected
+abbrev neon_hybrid.apple_cores := pending.apple_cores
+abbrev neon_hybrid.compress_blocks := pending.compress_blocks
+abbrev neon_hybrid.call_neon_chunk_kernel := pending.neon_chunk_kernel
+abbrev neon_hybrid.call_neon_parent_kernel := pending.neon_parent_kernel
+abbrev neon_hybrid.call_whole_and_partial_k2_leaf := pending.neon_whole_partial_k2
+abbrev neon_hybrid.call_neon_partial_q := pending.neon_partial_q
+abbrev sme2.call_sme2_packed64 := pending.sme2_packed64
+abbrev sme2.call_sme2_hash16_chunks := pending.sme2_hash16_chunks
+abbrev sme2.call_sme2_flat_chunks := pending.sme2_flat_chunks
+abbrev sme2.call_sme2_hash16_parents := pending.sme2_hash16_parents
+abbrev sme2.call_sme2_flat_workspace := pending.sme2_flat_workspace
+end
 end actual_api

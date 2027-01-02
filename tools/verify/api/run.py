@@ -555,7 +555,7 @@ def main(argv: list[str] | None = None) -> int:
         chunk_jobs = max(1, args.chunk_jobs if args.chunk_jobs is not None else args.jobs)
         for suite, target in chunks.items():
             subprocess.run([sys.executable, '-I', '-B', API / 'chunk_call.py', out_dir / suite / 'release',
-                            str(chunk_jobs), target], env=env, check=True, timeout=1200)
+                            str(chunk_jobs), target], env=env, check=True, timeout=2400)
         if args.controls:
             run_controls(out_dir, env, max(1, args.jobs), discard=tmp_ctx is not None)
         if args.guarantee:

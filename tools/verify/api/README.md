@@ -131,10 +131,13 @@ kernel assumptions or standard-library premises.
 
 The arbitrary-length contract in `Guarantee.full_public_api` requires
 the caller obligation (`Ready`), standard-library atomic replies
-(`HashAll.Flag`), the `--arm-chunk`-checked packed-tweak contract
-(`Tweak.Groups`), and the open batch-worker law (`Walk.Batches`).
+(`HashAll.Flag`), and the `--arm-chunk`-checked machine-code premises
+(`C1`, `C1u`, `ChunkKernel.Calls`, `OneBlock.Short`, `HashAll.Pairs`,
+`Serial.Prefetch`, `Tweak.Groups`, and `Walk.Leaves`) — leaving zero
+open assumptions (`Walk.Batches` is proved inside Lean from `Walk.Leaves`).
 `Guarantee.full_launch` drops `Ready` after observed startup.
-`--require-closed` rejects a report with any assumed premise.
+`--require-closed` rejects a report with any assumed premise and now
+passes on every public API result under `--arm-chunk`.
 
 The report checks premise names, not their full mathematical meaning.
 It covers the entry results, not every theorem in every suite.
@@ -143,12 +146,12 @@ Other suites state their own contracts, such as the
 
 ### Where Lean meets machine code
 
-With `--arm-chunk`, [chunk_call.py](chunk_call.py) and
-[tweak_leaf.py](tweak_leaf.py) build the Arm64 macOS
-release archive from the source snapshot that passed Lean.
+With `--arm-chunk`, [chunk_call.py](chunk_call.py),
+[tweak_leaf.py](tweak_leaf.py), and [walk_leaf.py](walk_leaf.py) build the
+Arm64 macOS release archive from the source snapshot that passed Lean.
 They check the scalar chunk kernels, short-block compression, two-chunk
-workers, packed-tweak kernels (`Tweak.Groups`), cold prefetch and selected
-compiled Rust wrappers.
+workers, packed-tweak kernels (`Tweak.Groups`), batch-walk leaf kernels
+(`Walk.Leaves`), cold prefetch, and selected compiled Rust wrappers.
 
 [ChunkKernel.lean](ChunkKernel.lean) relates the compression steps used
 by the [machine-code prover](../prove_hybrid.py) to C2SP.

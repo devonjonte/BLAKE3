@@ -35,7 +35,7 @@ theorem wide {stop : Nat} (laws : Laws ops k w d stop) (x : Input) (ahead : Usiz
     have := mt (UScalar.le_equiv ..).mpr short
     unfold count; omega
   have fits : w.val ≤ out.val.length := by omega
-  rcases laws.subtree x ahead t out a i view room many fits with
+  rcases laws.subtree x ahead t out a i view room many fits flat with
     ⟨scratchOut,skip,extent⟩ | ⟨m,buf,vs,fast,fill,c,mv,two,bound,width⟩
   · obtain ⟨l,cut,prop⟩ := Split.walk x.len (by unfold count at many; omega)
     rw [eq] at prop

@@ -32,20 +32,21 @@ AENEAS = 'nightly-2026.12.12-b89ab1e'
 ROOTS = block.ROOTS + ['tree::wide', 'tree::root_children', 'tree::hash', 'throughput::Cv::at',
                        'throughput::LastCv::at', 'throughput::TreeHasher::root_hash',
                        'hash_serial_on', 'ffi_packed::run_packed_aarch64', 'throughput::TreeHasher::hash',
-                       'initialize'] + block.ENTRY
+                       'sme2::walk_in_reduce_slices', 'initialize'] + block.ENTRY
 MODELS = block.MODELS | {'Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from',
                         'core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt', 'core.ops.range.RangeInclusive.contains'}
 MODULES = ('Api/TypesExternal Api/Types Api/Block Api/Scratch Api/FunsExternal Api/Funs Signatures Blake3 Theorems '
            'Checked Dispatch Split Walk/Cut Walk/Chunks Walk/Codec Walk/Contract Walk/Steps Walk/Wide Walk/Children '
            'Walk/Hash Walk/Model Window Bytes Chaining Key Initial Publication Kernel Encode Packed Public BlockClaims '
            'Root/Place Root/Last Root/Parent Root/Join Hot ChunkInput ChunkProgram ChunkSteps ChunkKernel '
+           'Walk/Leaves Walk/NeonPlan Walk/BatchRows Walk/FlatWalk '
            'Backend HashRoute HashAll TweakDispatch Tweak Route Entry Short Initialize Started Guarantee Claims').split()
 # External correctness hypotheses, not ordinary domain conditions on inputs.
 CLAIMS = {'Split.left_len': [], 'Split.walk': [], 'Split.refused': []}
 NATIVE = ('not run here: --arm-chunk checks both scalar kernels of the release archive (separate and in place), '
-          'the b1/b1_32, compress_at16/32, k2/kn2, and all 10 packed-tweak kernels (inductively across all '
-          '0..=isize::MAX valid slice groups, plus groups=0 and SME2 SVL!=16 refusal), and all thin ABI shims '
-          '(including the 32 packed-tweak leaf shims beneath the Lean-proved hash_packed_tweak_groups ladder).')
+          'the b1/b1_32, compress_at16/32, k2/kn2, all 10 packed-tweak kernels, all NEON/SME2 batch chunk/parent '
+          'kernels, and all thin leaf ABI shims (including the 32 packed-tweak and 12 batch-walk leaf shims beneath '
+          'the Lean-proved Rust dispatch layers).')
 CLAIMS['Walk.shortcut'] = []
 for name in ('wide','finish','children','root_children','hash'):
     CLAIMS['Walk.'+name] = ['Walk.Laws']
@@ -73,7 +74,8 @@ ORDINARY, UNROLLED = 'ChunkKernel.Calls false', 'ChunkKernel.Calls true'
 CLAIMS.update({'ChunkKernel.one': [UNROLLED], 'ChunkKernel.value': [], 'ChunkKernel.child': [UNROLLED],
                'ChunkKernel.ordinary': [ORDINARY], 'ChunkKernel.unrolled': [UNROLLED]})
 CLAIMS.update({'Backend.degree': [], 'Backend.parent': ['C1'], 'Backend.chunkArgs': [], 'Backend.chunk': [ORDINARY],
-               'Backend.serial': ['C1',ORDINARY+' if length <= 1024','Walk.Batches'], 'Backend.witness': []})
+               'Backend.serial': ['C1',ORDINARY+' if length <= 1024','Walk.Batches'],
+               'Backend.batches': ['C1', 'Walk.Leaves'], 'Backend.witness': ['C1']})
 CLAIMS.update({'HashRoute.medium': [], 'HashRoute.children': ['pair result'], 'HashRoute.serial': []})
 CLAIMS.update({'HashAll.one': [UNROLLED], 'HashAll.one_plain': ['Ready',UNROLLED],
                'HashAll.same': [UNROLLED,ORDINARY],
@@ -93,15 +95,15 @@ CLAIMS['Launch.short'] = [ORDINARY]
 CLAIMS['Launch.long'] = ['Serial.Lower after startup', 'Serial.Prefetch']
 CLAIMS.update(block.entry_claims())
 CLAIMS.update({
-    'Guarantee.toLower': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked', 'Guarantee.OpenAssumptions'],
-    'Guarantee.toInputs': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked', 'Guarantee.OpenAssumptions'],
+    'Guarantee.toLower': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked'],
+    'Guarantee.toInputs': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked'],
     'Guarantee.assumptions_consistent': [],
     'Guarantee.zero_assumption_invariants': [],
     'Guarantee.machine_checked_api': ['Guarantee.MachineChecked'],
     'Guarantee.machine_checked_tweak': ['Guarantee.StdAxioms', 'Guarantee.MachineChecked'],
     'Guarantee.machine_checked_api_after_init': ['Guarantee.CallerObligation', 'Guarantee.MachineChecked'],
-    'Guarantee.full_public_api': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked', 'Guarantee.OpenAssumptions'],
-    'Guarantee.full_launch': ['Guarantee.StdAxioms', 'Guarantee.MachineChecked after startup', 'Guarantee.OpenAssumptions after startup'],
+    'Guarantee.full_public_api': ['Guarantee.CallerObligation', 'Guarantee.StdAxioms', 'Guarantee.MachineChecked'],
+    'Guarantee.full_launch': ['Guarantee.StdAxioms', 'Guarantee.MachineChecked after startup'],
 })
 REQUIRED = ['Blake3.'+n for n in ('BLAKE3_COMPRESS', 'blake3', 'keyed_hash', 'hash', 'derive_key', 'leftCount', 'tree.go')]
 REQUIRED += block.ENTRY_DEFS + ['Launch.invoke', 'Launch.expected', 'Launch.cold', 'Launch.warm',
@@ -113,9 +115,18 @@ REQUIRED += ['Hot.C1out', 'Hot.padded', 'Hot.token', 'Hot.call',
              'ChunkKernel.compress', 'ChunkKernel.Calls', 'ChunkKernel.finish', 'HashAll.Pairs', 'HashAll.Available',
              'actual_api.ffi_packed.hash_packed_tweak_groups',
              'actual_api.ffi_packed.hash_packed_tweak_neon',
-             'actual_api.ffi_packed.hash_packed_tweak_after']
-LOWERINGS = Counter({'U64.sub': 2, 'U32.sub': 3, 'U64.shl': 6, 'U64.mul': 2, 'U64.shr': 2, 'U16.add': 1,
-                     'Usize.mul': 9, 'Usize.add': 10, 'Usize.sub': 13, 'U64.add': 4, 'U32.add': 1})
+             'actual_api.ffi_packed.hash_packed_tweak_after',
+             'actual_api.neon_hybrid.hash_many_chunks_neon',
+             'actual_api.neon_hybrid.hash_many_parents_neon',
+             'actual_api.neon_hybrid.hash_chunks_with_partial_slices',
+             'actual_api.sme2.flat_walk',
+             'actual_api.sme2.walk_in_reduce_slices',
+             'actual_api.sme2.walk_neon_contended',
+             'actual_api.compress_chunks_parallel',
+             'actual_api.compress_parents_parallel']
+LOWERINGS = Counter({'U16.add': 1, 'U32.add': 2, 'U32.shl': 5, 'U32.sub': 3,
+                     'U64.add': 12, 'U64.mul': 2, 'U64.shl': 9, 'U64.shr': 2, 'U64.sub': 2,
+                     'U8.add': 3, 'Usize.add': 36, 'Usize.mul': 48, 'Usize.sub': 26})
 
 
 def digest(path):
@@ -212,19 +223,29 @@ def prefetch_delta(checked, release):
 
 
 def profile_delta(checked, release):
-    """Check the observed lowering, after both proofs. Names like `i3` are not an ABI."""
+    """Check the observed lowering token-by-token, after both proofs. Names like `i3` are not an ABI."""
     checked = prefetch_delta(checked, release)
+    tok_re = re.compile(r'[()]|[^\s()]+')
+    dt, rt = tok_re.findall(checked), tok_re.findall(release)
+    sym = {'sub': '-', 'mul': '*', 'shl': '<<<', 'add': '+', 'shr': '>>>'}
     seen = Counter()
-    for before, after in zip(checked.splitlines(), release.splitlines(), strict=True):
-        if before == after:
+    i = j = 0
+    while i < len(dt) and j < len(rt):
+        if dt[i] == rt[j]:
+            i += 1
+            j += 1
             continue
-        m = re.fullmatch(r'((?:let \w+ ← )lift|ok) \(Std\.(U\w+)\.wrapping_(\w+) (\S+) (\S+)\)', after.strip())
-        assert m, (before, after)
-        prefix, ty, op, x, y = m.groups()
-        symbol = {'sub': '-', 'mul': '*', 'shl': '<<<', 'add': '+', 'shr': '>>>'}[op]
-        assign = prefix.removesuffix('lift') if prefix != 'ok' else ''
-        assert before.strip() == f'{assign}{x} {symbol} {y}', (before, after)
+        assert (j + 6 <= len(rt) and rt[j] in ('lift', 'ok') and rt[j + 1] == '(' and rt[j + 5] == ')'), (
+            dt[i:i + 5], rt[j:j + 7])
+        m = re.fullmatch(r'Std\.(U\w+)\.wrapping_(\w+)', rt[j + 2])
+        assert m, (dt[i:i + 5], rt[j:j + 7])
+        ty, op = m.groups()
+        x, y = rt[j + 3], rt[j + 4]
+        assert dt[i:i + 3] == [x, sym[op], y], (dt[i:i + 5], rt[j:j + 7])
         seen[f'{ty}.{op}'] += 1
+        i += 3
+        j += 6
+    assert i == len(dt) and j == len(rt), (dt[i:i + 5], rt[j:j + 5])
     assert seen == LOWERINGS, f'review profile lowering changes: {seen}'
 
 

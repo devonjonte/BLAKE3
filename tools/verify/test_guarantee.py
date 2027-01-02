@@ -22,8 +22,7 @@ DEFAULT_LEAN_BUNDLE_CTORS = {
     'Guarantee.CallerObligation.mk': ['OneBlock.Ready'],
     'Guarantee.StdAxioms.mk': ['HashAll.Flag'],
     'Guarantee.MachineChecked.mk': ['OneBlock.C1', 'Top.C1u', 'ChunkKernel.Calls', 'OneBlock.Short',
-                                    'HashAll.Pairs', 'Serial.Prefetch', 'Tweak.Groups'],
-    'Guarantee.OpenAssumptions.mk': [guarantee.KERNELS],
+                                    'HashAll.Pairs', 'Serial.Prefetch', 'Tweak.Groups', 'Walk.Leaves'],
 }
 
 
@@ -105,14 +104,14 @@ class GuaranteeTests(unittest.TestCase):
 
     def test_premises_expand_and_none_is_dropped(self):
         checked, assumed = guarantee.classify(['Serial.Lower', 'Serial.Prefetch if cold'], 'aarch64', {'arm-chunk'})
-        self.assertEqual(set(checked), {'ChunkKernel.Calls false', 'C1', 'Serial.Prefetch'})
+        self.assertEqual(set(checked), {'ChunkKernel.Calls false', 'C1', 'Serial.Prefetch', 'Walk.Leaves'})
         # Without the separate groups, the caller's obligation and the library reply count as assumed.
-        self.assertEqual(set(assumed), {'Ready', 'HashAll.Flag', 'Walk.Batches'})
+        self.assertEqual(set(assumed), {'Ready', 'HashAll.Flag'})
         caller, library = {}, {}
         assumed = guarantee.classify(['Serial.Lower', 'Serial.Prefetch if cold'], 'aarch64', {'arm-chunk'}, caller, library)[1]
-        self.assertEqual((set(caller), set(library), set(assumed)), ({'Ready'}, {'HashAll.Flag'}, {'Walk.Batches'}))
+        self.assertEqual((set(caller), set(library), set(assumed)), ({'Ready'}, {'HashAll.Flag'}, set()))
         # The machine-checked Arm64 kernel/shim premises need the Arm64 archive check of the same run.
-        for label in ('C1', 'C1u', 'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch'):
+        for label in ('C1', 'C1u', 'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch', 'Walk.Leaves'):
             self.assertEqual(list(guarantee.classify([label], 'aarch64', {'arm-chunk'})[0]), [label])
             self.assertIn('needs --arm-chunk', guarantee.classify([label], 'aarch64', set())[1][label])
         # With --arm-chunk, OneBlock.compress_at, compress_at_16, scalar, Hot.same, HashAll.two, and Tweak.finish have zero assumed premises.
@@ -170,13 +169,15 @@ class GuaranteeTests(unittest.TestCase):
                      'ChunkKernel.one': (['ChunkKernel.Calls', 'Hot.C1out'], ['Nat']),
                      'Top.configured': (['actual_api.throughput.TreeHasher.root_hash', SPEC], ['Nat']),
                      'Entry.context': (['actual_api.ContextKey.new', 'Serial.Lower'], ['Nat']),
-                     'HashAll.available': (['HashAll.Available', 'HashAll.Flag'], ['Nat'])}
+                     'HashAll.available': (['HashAll.Available', 'HashAll.Flag'], ['Nat']),
+                     'Backend.batches': (['OneBlock.C1', 'Walk.Leaves', guarantee.KERNELS], ['Nat'])}
             hyps = {'Launch.short': ['ChunkKernel.Calls'], 'Entry.plain': ['Serial.Lower'],
                      'OneBlock.plain': ['OneBlock.Ready', 'OneBlock.C1'], 'Hot.hash': ['OneBlock.Ready', 'Hot.C1out'],
                      'ChunkKernel.one': ['ChunkKernel.Calls'],
                      'Top.configured': ['OneBlock.Ready', 'Top.C1u'],
                      'Entry.context': ['Serial.Lower'],
-                     'HashAll.available': ['HashAll.Flag']}
+                     'HashAll.available': ['HashAll.Flag'],
+                     'Backend.batches': ['OneBlock.C1', 'Walk.Leaves']}
             for profile in ('dev', 'release'):
                 export(Path(td) / 'aarch64' / profile, terms, hyps)
             saved = check.CLAIMS
@@ -185,22 +186,22 @@ class GuaranteeTests(unittest.TestCase):
                       'ChunkKernel.one': ['ChunkKernel.Calls true'],
                       'Top.configured': ['Ready', 'C1u'],
                       'Entry.context': ['Serial.Lower'],
-                      'HashAll.available': ['HashAll.Flag']}
+                      'HashAll.available': ['HashAll.Flag'],
+                      'Backend.batches': ['C1', 'Walk.Leaves']}
             check.CLAIMS = claims
             try:
                 lines, n, given = guarantee.report(td, 'aarch64', 'check.py', {'arm-chunk'})
-                # `Entry.plain` keeps an assumption (the batch kernels; the turn is `HashAll.available`
-                # over two standard-library replies). `Top.configured`, `OneBlock.plain`, and `Hot.hash`
-                # need nothing but the caller's `initialize()`; `Launch.short` needs nothing.
-                self.assertEqual((n, given), (1, 3))
-                self.assertEqual(sum('STILL ASSUMED' in line for line in lines), 1)
+                # With `Backend.batches` deriving `Walk.Batches` from `C1` + `Walk.Leaves`,
+                # `Entry.plain` closes completely under `--arm-chunk`: 0 assumed premises!
+                self.assertEqual((n, given), (0, 4))
+                self.assertEqual(sum('STILL ASSUMED' in line for line in lines), 0)
                 self.assertEqual(sum('taken from the standard library: HashAll.Flag' in line for line in lines), 1)
                 self.assertEqual(sum("the caller's obligation: Ready" in line for line in lines), 4)
-                self.assertEqual(sum('checked against' in line for line in lines), 6)
-                # `C1out` and `Available` are reported through the theorems that derive them.
-                self.assertFalse(any('C1out' in line or 'Available' in line for line in lines))
+                self.assertEqual(sum('checked against' in line for line in lines), 7)
+                # `C1out`, `Available`, and `Walk.Batches` are reported through the theorems that derive them.
+                self.assertFalse(any('C1out' in line or 'Available' in line or ': Walk.Batches' in line for line in lines))
                 self.assertEqual(guarantee.report(td, 'aarch64', 'check.py', set())[1:], (5, 0))
-                for name, label in (('HashAll.available', 'HashAll.Available'),):
+                for name, label in (('HashAll.available', 'HashAll.Available'), ('Backend.batches', 'Walk.Batches')):
                     check.CLAIMS = {**claims, name: ['Serial.Lower', 'Serial.Prefetch']}
                     with self.assertRaisesRegex(AssertionError, 'must derive ' + label):
                         guarantee.report(td, 'aarch64', 'check.py', {'arm-chunk'})
@@ -215,8 +216,12 @@ class GuaranteeTests(unittest.TestCase):
                     guarantee.report(td, 'aarch64', 'check.py', {'arm-chunk'})
                 check.CLAIMS = claims
                 scripts = {'aarch64': ('check.py',), 'hasher': ('hasher_check.py',)}
-                with self.assertRaises(SystemExit), redirect_stdout(StringIO()):
+                # With `--arm-chunk`, `--require-closed` now SUCCEEDS (0 open assumptions)!
+                with redirect_stdout(StringIO()):
                     guarantee.main(td, ['aarch64'], {'aarch64': {'arm-chunk'}}, scripts, require_closed=True)
+                # Without `--arm-chunk`, `--require-closed` MUST still fail closed!
+                with self.assertRaises(SystemExit), redirect_stdout(StringIO()):
+                    guarantee.main(td, ['aarch64'], {'aarch64': set()}, scripts, require_closed=True)
                 with self.assertRaisesRegex(AssertionError, 'entry suite'), redirect_stdout(StringIO()):
                     guarantee.main(td, ['hasher'], {'hasher': set()}, scripts)
                 export(Path(td) / 'aarch64' / 'release', {**terms, 'ChunkKernel.one': (['ChunkKernel.Calls'], ['Hot.C1out'])}, hyps)
@@ -258,7 +263,7 @@ class GuaranteeTests(unittest.TestCase):
         caller, library = {}, {}
         checked, assumed = guarantee.classify(check.CLAIMS['Guarantee.machine_checked_api'], 'aarch64', {'arm-chunk'}, caller, library)
         expected_checked = {'C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true',
-                            'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch', 'Tweak.Groups'}
+                            'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch', 'Tweak.Groups', 'Walk.Leaves'}
         self.assertEqual(set(checked), expected_checked)
         self.assertEqual((assumed, caller, library), ({}, {}, {}))
         caller, library = {}, {}
@@ -272,7 +277,7 @@ class GuaranteeTests(unittest.TestCase):
         caller, library = {}, {}
         checked, assumed = guarantee.classify(check.CLAIMS['Guarantee.full_launch'], 'aarch64', {'arm-chunk'}, caller, library)
         self.assertEqual(set(checked), expected_checked)
-        self.assertEqual(set(assumed), {'Walk.Batches'})
+        self.assertEqual(set(assumed), set())
         self.assertEqual((caller, set(library)), ({}, {'HashAll.Flag'}))
         # `verify_lean_bundles` holds each `Guarantee.*.mk` Lean constructor to exact 1-to-1 field equality.
         with tempfile.TemporaryDirectory() as td:
@@ -284,9 +289,9 @@ class GuaranteeTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, r"Guarantee\.MachineChecked\.mk smuggles undeclared premise field\(s\):"):
                 guarantee.verify_lean_bundles(guarantee.Export(smuggled_path), 'aarch64')
             missing_field = {**DEFAULT_LEAN_BUNDLE_CTORS,
-                             'Guarantee.OpenAssumptions.mk': []}
+                             'Guarantee.MachineChecked.mk': DEFAULT_LEAN_BUNDLE_CTORS['Guarantee.MachineChecked.mk'][:-1]}
             missing_field_path = export(Path(td) / 'missing_field', {'T.a': ([HASH, SPEC], ['Nat'])}, ctors=missing_field)
-            with self.assertRaisesRegex(AssertionError, r"Guarantee\.OpenAssumptions\.mk lacks declared premise field\(s\):"):
+            with self.assertRaisesRegex(AssertionError, r"Guarantee\.MachineChecked\.mk lacks declared premise field\(s\):"):
                 guarantee.verify_lean_bundles(guarantee.Export(missing_field_path), 'aarch64')
             missing_ctor = {k: v for k, v in DEFAULT_LEAN_BUNDLE_CTORS.items() if k != 'Guarantee.StdAxioms.mk'}
             missing_ctor_path = export(Path(td) / 'missing_ctor', {'T.a': ([HASH, SPEC], ['Nat'])}, ctors=missing_ctor)

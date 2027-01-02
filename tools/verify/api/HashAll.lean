@@ -141,7 +141,7 @@ theorem realized (p : platform.Platform) :
       core.sync.atomic.AtomicBoolAlign1U8.new,core.sync.atomic.AtomicBoolAlign1U8.load,
       core.sync.atomic.AtomicBoolAlign1U8.store,r,trace.ran]
   exact ⟨h,Backend.exampleRows,r,detected,⟨⟨p,detected⟩,scalar true,pairs,c1u,
-    turns,c1,Backend.witness h r⟩,scalar false⟩
+    turns,c1,Backend.witness h c1 r⟩,scalar false⟩
 
 variable [host : Runtime] [pending : Pending] [hot : RootCalls]
 

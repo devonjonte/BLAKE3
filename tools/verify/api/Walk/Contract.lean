@@ -42,7 +42,7 @@ structure Batches {K : Type} (ops : tree.Kernels K) (k : K) (w : Usize) (d : Dom
     2 ≤ xs.length → xs.length ≤ 2*w.val → (xs.length+1)/2 ≤ out.val.length → Flat out →
     ∃ n buf, ops.parents k src out = ok (n,buf) ∧ n.val = (xs.length+1)/2 ∧ Filled out buf (layer d xs)
   subtree : ∀ (x : Input) (ahead : Usize) (t : U64) (out : Row) (a : Forest) (i : Nat),
-    View d a i x t → Room x ahead t i stop → w.val < count x → w.val ≤ out.val.length →
+    View d a i x t → Room x ahead t i stop → w.val < count x → w.val ≤ out.val.length → Flat out →
     (∃ buf, ops.subtree k x ahead t out = ok (none,buf) ∧ buf.val.length = out.val.length) ∨
       ∃ m buf vs, ops.subtree k x ahead t out = ok (some m,buf) ∧ Filled out buf vs ∧
         Cut d a i (count x) vs ∧ m.val = vs.length ∧ 2 ≤ m.val ∧ m.val ≤ w.val ∧

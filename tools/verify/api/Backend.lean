@@ -1,9 +1,11 @@
 import Root.Parent
 import ChunkKernel
+import Walk.FlatWalk
 
-/-! Three methods of the concrete library adapter: degree, parent root
-    and the single-chunk root. The four remaining batch methods are
-    hypotheses, not axioms or replacements for the generic walk. -/
+/-! All seven methods of the concrete library adapter (`PlatformKernels`):
+    `degree`, `parent_root`, `chunk_root`, and the four batch operations
+    (`chunks`, `parents`, `subtree`, `children`) proved in Lean 4 down to the
+    12 thin leaf FFI boundaries in `Walk.Leaves`. -/
 open Aeneas Aeneas.Std Result actual_api OneBlock Walk
 namespace Backend
 open tree.PlatformKernels.Insts
@@ -76,15 +78,24 @@ theorem serial (native : C1 host) (x : Input) (key : CV) (flags : U8) (p : platf
   rw [hash_serial_on,run,bind_ok]
 end
 
--- The reference instance supplies only the four open batch operations.
-abbrev exampleRows : Pending where
-  chunks k := (exampleOps (domain k) (width k.platform)).chunks ()
-  parents k := (exampleOps (domain k) (width k.platform)).parents ()
-  subtree k := (exampleOps (domain k) (width k.platform)).subtree ()
-  children k := (exampleOps (domain k) (width k.platform)).children ()
+/-- Pure Lean 4 derivation of `Walk.Batches` for `tree::PlatformKernels` from
+    `OneBlock.C1` and the 12 thin leaf FFI contracts in `Walk.Leaves`. -/
+theorem batches [leaves : Pending] [hot : RootCalls] {host : Runtime}
+    (hc1 : C1 host) (hl : Walk.Leaves host leaves) (k : K) (stop : Nat) :
+    Batches (@Blake3_servil_coreTreeKernels host leaves hot) k (width k.platform) (domain k) stop :=
+  ⟨fun x t out hp hw hc ho hf =>
+     Walk.chunks_spec hc1 hl k x t out hp (by cases h : k.platform <;> simpa [h, width] using hw) hc ho hf,
+   fun xs src out hs hlo hhi ho hf =>
+     Walk.parents_spec hl k xs src out hs hlo (by cases h : k.platform <;> simpa [h, width] using hhi) ho hf,
+   fun x ahead t out a i hv hr hw ho hf =>
+     Walk.subtree_spec hc1 hl k stop x ahead t out a i hv hr hw ho hf,
+   fun x ahead t a i hv hr hge =>
+     Walk.children_spec hc1 hl k stop x ahead t a i hv hr hge⟩
 
-theorem witness (r : Runtime) (hot : RootCalls) (k : K) (stop : Nat) :
-    Batches (@Blake3_servil_coreTreeKernels r exampleRows hot) k (width k.platform) (domain k) stop := by
-  have h := realized (domain k) _ stop (degree k).2
-  exact ⟨h.chunks,h.parents,h.subtree,h.children⟩
+-- The reference instance supplies only the 12 thin leaf FFI wrappers.
+abbrev exampleRows : Pending := Walk.leavesModel
+
+theorem witness (r : Runtime) (hc1 : C1 r) (hot : RootCalls) (k : K) (stop : Nat) :
+    Batches (@Blake3_servil_coreTreeKernels r exampleRows hot) k (width k.platform) (domain k) stop :=
+  @batches exampleRows hot r hc1 (Walk.leaves_realized r) k stop
 end Backend
