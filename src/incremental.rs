@@ -715,10 +715,10 @@ impl Hasher {
     // `Hasher::new` call (+39%..+119% on cold `IncrementalMessage | 64 B`).
     #[inline(always)]
     pub fn new(mode: Mode) -> Self {
-        let domain = Domain::from_mode(mode);
+        let dom = Domain::from_mode(mode);
         let platform = Platform::detect();
-        let chunk_state = ChunkState::new(domain.key(), 0, domain.flags(), platform);
-        Self { core: HasherCore { domain, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new() }
+        let chunk_state = ChunkState::new(dom.key(), 0, dom.flags(), platform);
+        Self { core: HasherCore { domain: dom, chunk_state, cv_stack: CvStack::new() }, stage: stage::Stage::new() }
     }
 
     /// Construct a `Hasher` directly from a prepared [`Domain`] and explicit

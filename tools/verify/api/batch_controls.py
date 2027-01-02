@@ -214,7 +214,7 @@ def reject(folder: Path, name: str, rel: str, old: str, new: str, expected_mod: 
         '-dest', str(w / 'raw'), str(w / 'api.llbc'),
     ], cwd=staged, env=c_env, out=w / 'aeneas.log', timeout=120)
 
-    batch_check.prepare_generated(w / 'raw', w / 'gen' / 'Api', release=(prof == 'release'))
+    batch_check.prepare_generated(w / 'raw', w / 'gen' / 'Api')
 
     libs = [str(w / 'obj'), str(aeb / '.lake/build/lib/lean')]
     for pkg in sorted((aeb / '.lake/packages').iterdir()):

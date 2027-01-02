@@ -615,10 +615,11 @@ theorem refutes : hasher.CvStack.clear (sampleStack 3#usize 0#u64) ≠ ok (sampl
 theorem refutes :
     hasher.CvStack.value (sampleStack 0#usize 1#u64) zeroRows8 0#usize ≠ fail .assertionFailure := by
   unfold hasher.CvStack.value hasher.CvStack.is_row hasher.ROWS sampleStack zeroRows8
-  have hsh : (1#u64 >>> 0#usize) = ok 1#u64 := by
-    change UScalar.shiftRight_UScalar 1#u64 0#usize = ok 1#u64
+  have hsh : (1#u64 >>> UScalar.cast .U32 0#usize) = ok 1#u64 := by
+    have hcast : (UScalar.cast .U32 0#usize).val = 0 := by simp [UScalar.cast_val_eq]
+    change UScalar.shiftRight_UScalar 1#u64 (UScalar.cast .U32 0#usize) = ok 1#u64
     unfold UScalar.shiftRight_UScalar UScalar.shiftRight
-    simp only [UScalarTy.U64_numBits_eq, show (0#usize).val < 64 by decide, ↓reduceIte]; rfl
+    simp only [UScalarTy.U64_numBits_eq, hcast, show (0 : Nat) < 64 by decide, ↓reduceIte]; rfl
   have hmod : (0#usize % 8#usize) = ok 0#usize := by
     change UScalar.rem 0#usize 8#usize = ok 0#usize
     unfold UScalar.rem
@@ -663,10 +664,11 @@ theorem refutes :
     have hi : Array.index_usize (Array.repeat 55#usize (none : Option (Array U8 32#usize))) 0#usize = ok none := by
       unfold Array.index_usize; rfl
     rw [hi]; exact Aeneas.Std.bind_ok _ _
-  have hshl : (1#u64 <<< 0#usize) = ok 1#u64 := by
-    change UScalar.shiftLeft_UScalar 1#u64 0#usize = ok 1#u64
+  have hshl : (1#u64 <<< UScalar.cast .U32 0#usize) = ok 1#u64 := by
+    have hcast : (UScalar.cast .U32 0#usize).val = 0 := by simp [UScalar.cast_val_eq]
+    change UScalar.shiftLeft_UScalar 1#u64 (UScalar.cast .U32 0#usize) = ok 1#u64
     unfold UScalar.shiftLeft_UScalar UScalar.shiftLeft
-    simp only [UScalarTy.U64_numBits_eq, show (0#usize).val < 64 by decide, ↓reduceIte]; rfl
+    simp only [UScalarTy.U64_numBits_eq, hcast, show (0 : Nat) < 64 by decide, ↓reduceIte]; rfl
   have hadd : (0#usize + 1#usize) = ok 1#usize := by
     change UScalar.add 0#usize 1#usize = ok 1#usize
     have hchk : UScalar.check_bounds UScalarTy.Usize ((0#usize).val + (1#usize).val) = true := by

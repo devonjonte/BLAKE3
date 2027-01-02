@@ -6,16 +6,9 @@ the exported proof certificate with leanchecker in both dev and release profiles
 Run from the repository root:
     python3 tools/verify/api/merkle_check.py [OUTPUT_DIR] [TARGET]
 """
-from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import re
 import shutil
-import subprocess
 import sys
-import tempfile
-import time
 
 if not __debug__:
     raise SystemExit('Proof checks require Python assertions; do not use -O')
@@ -24,14 +17,9 @@ ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / 'tools' / 'verify' / 'api'
 MERKLE_DIR = API / 'merkle'
 sys.path.insert(0, str(API))
-import proc
 import certificate
-
-RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
-CHARON = '0.1.341'
-AENEAS = 'nightly-2026.12.12-b89ab1e'
-LEAN = '611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9'
-SPEC_SHA256 = 'ef233d0586e1ba85ea3634be9fefb6721937504579ec50d73b47f300d092fd65'
+import driver
+from driver import AENEAS, CHARON, LEAN, RUST, SPEC_SHA256, ensure_disjoint_from_root, pinned, run, stage_workspace
 NS = 'merkle_api'
 
 START_FROM = (
@@ -355,47 +343,8 @@ open Aeneas Aeneas.Std Result merkle_api MerkleVerify
 """
 
 
-def run(cmd, *, cwd=None, env=None, out=None, timeout=None):
-    p = proc.run_bounded(cmd, timeout=timeout, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if out:
-        Path(out).write_text(p.stdout)
-    if p.returncode != 0:
-        sys.stderr.write(p.stdout)
-        raise SystemExit(p.returncode)
-    return p.stdout
-
-
-def stage_workspace(src_root: Path, dst: Path) -> Path:
-    shutil.copytree(
-        src_root, dst, symlinks=True,
-        ignore=shutil.ignore_patterns('.git', 'target', '.lake', '__pycache__', 'tmp'),
-    )
-    shutil.copy2(src_root / 'tools' / 'release' / 'Cargo.lock', dst / 'Cargo.lock')
-    return dst
-
-
-def pinned(env, aeb, leanbin):
-    assert f'commit-hash: {RUST}' in run(['rustc', '-vV'], env=env)
-    assert CHARON in run(['charon', 'version'], env=env)
-    assert AENEAS in run(['aeneas', '-version'], env=env)
-    assert LEAN in run([str(leanbin / 'lean'), '--version'], env=env)
-    spec = ROOT / 'c2sp' / 'BLAKE3' / 'Blake3.lean'
-    assert sha256(spec.read_bytes()).hexdigest() == SPEC_SHA256
-    assert (aeb / '.lake/build/lib/lean/Aeneas.olean').is_file()
-
-
 def check_axioms(text):
-    seen = {}
-    for m in re.finditer(r"'([^']+)' depends on axioms: \[([^\]]*)\]", text):
-        seen[m.group(1)] = {x.strip() for x in m.group(2).split(',') if x.strip()}
-    for m in re.finditer(r"'([^']+)' does not depend on any axioms", text):
-        seen[m.group(1)] = set()
-    missing = [c for c in CLAIMS if c not in seen]
-    assert not missing, f'missing #print axioms for: {missing}'
-    for c in CLAIMS:
-        bad = seen[c] - certificate.AXIOMS
-        assert not bad, f'{c} depends on non-standard axioms: {bad}'
-    return {c: sorted(seen[c]) for c in CLAIMS}
+    return driver.check_axioms(text, CLAIMS)
 
 
 def bind_merkle(raw_funs: str, prof: str) -> str:
@@ -405,10 +354,9 @@ def bind_merkle(raw_funs: str, prof: str) -> str:
     - Scope `variable [MerkleHost]` at `namespace merkle_api`.
     - Qualify the 6 shadowed `| platform.Platform.` patterns and 2 `=> ok platform.Platform.`
       constructors where a local `platform` variable shadows the `platform` namespace.
-    - In `release` only, insert `IScalar.hcast .U32 1#i32` on the single
-      `Std.U64.wrapping_shr i5 1#i32` shift in `throughput.parent_place` (matching
-      `batch_check.py`).
     """
+    if prof not in ('dev', 'release'):
+        raise RuntimeError(f'bind_merkle: unexpected profile {prof!r}')
     lines = raw_funs.splitlines()
     if lines.count('public import Api.Types') != 1:
         raise RuntimeError(f'bind_merkle: expected 1 `public import Api.Types` line, got {lines.count("public import Api.Types")}')
@@ -427,35 +375,7 @@ def bind_merkle(raw_funs: str, prof: str) -> str:
     if raw_funs.count(p2) != 2:
         raise RuntimeError(f'bind_merkle: expected 2 `=> ok platform.Platform.` constructors, got {raw_funs.count(p2)}')
     bound = raw_funs.replace(ns_line, ns_bound, 1).replace(p1, q1).replace(p2, q2)
-    if prof == 'release':
-        hdr = 'def throughput.parent_place\n'
-        shift = '  let i6 ← lift (Std.U64.wrapping_shr i5 1#i32)'
-        cast = '  let i6 ← lift (Std.U64.wrapping_shr i5 (IScalar.hcast .U32 1#i32))'
-        if cast in bound:
-            raise RuntimeError('bind_merkle: release cast already present')
-        blines = bound.splitlines(keepends=True)
-        hdr_idxs = [i for i, ln in enumerate(blines) if ln == hdr]
-        if len(hdr_idxs) != 1:
-            raise RuntimeError(f'bind_merkle: expected 1 `def throughput.parent_place` header, got {len(hdr_idxs)}')
-        start_i = hdr_idxs[0]
-        end_i = start_i + 1
-        while end_i < len(blines) and blines[end_i].startswith('  '):
-            end_i += 1
-        pre_lines, body_lines, post_lines = blines[:start_i], blines[start_i:end_i], blines[end_i:]
-        shift_nl = shift + '\n'
-        cast_nl = cast + '\n'
-        body_hits = [i for i, ln in enumerate(body_lines) if ln == shift_nl]
-        outside_hits = sum(1 for ln in (*pre_lines, *post_lines) if shift in ln)
-        if len(body_hits) != 1 or outside_hits != 0:
-            raise RuntimeError(
-                f'bind_merkle: expected 1 shift strictly inside throughput.parent_place '
-                f'(body={len(body_hits)}, outside={outside_hits})'
-            )
-        body_lines[body_hits[0]] = cast_nl
-        bound = ''.join((*pre_lines, *body_lines, *post_lines))
-        restored = bound.replace(cast_nl, shift_nl, 1).replace(ns_bound, ns_line, 1).replace(q1, p1).replace(q2, p2)
-    else:
-        restored = bound.replace(ns_bound, ns_line, 1).replace(q1, p1).replace(q2, p2)
+    restored = bound.replace(ns_bound, ns_line, 1).replace(q1, p1).replace(q2, p2)
     if restored != raw_funs:
         raise RuntimeError('bind_merkle: replacement is not reversible against raw Funs.lean')
     return bound
@@ -488,126 +408,29 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     }
 
 
+SPEC = driver.SuiteSpec(
+    name='merkle',
+    suite_dir=MERKLE_DIR,
+    ns=NS,
+    start_from=START_FROM,
+    opaque=OPAQUE,
+    modules=MODULES,
+    claims=CLAIMS,
+    definitions=DEFINITIONS,
+    signatures=SIGNATURES,
+    prepare_generated=prepare_generated,
+    check_profile_delta=lambda dev, rel, _res: check_profile_delta(dev, rel),
+    blake3_spec=None,
+    disable_name_check=True,
+)
+
+
 def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env: dict, aeb: Path, leanbin: Path, *, replay: bool = True):
-    t0 = time.monotonic()
-    w = out_dir / prof
-    shutil.rmtree(w, ignore_errors=True)
-    for d in ('raw', 'gen/Api', 'obj/Api'):
-        (w / d).mkdir(parents=True, exist_ok=True)
-    c_env = dict(env, CARGO_TARGET_DIR=str(out_dir / 'cargo-target'), CARGO_NET_OFFLINE='true')
-    charon_cmd = [
-        'charon', 'cargo', '--sysroot', 'default', '--preset=aeneas',
-        '--dest-file', str(w / 'api.llbc'),
-    ]
-    for s in START_FROM:
-        charon_cmd += ['--start-from', s]
-    for o in OPAQUE:
-        charon_cmd += ['--opaque', o]
-    charon_cmd += ['--', '--lib', '--locked', '--target', target]
-    if prof == 'release':
-        charon_cmd.append('--release')
-    run(charon_cmd, cwd=staged_src, env=c_env, out=w / 'charon.log', timeout=180)
-    run([
-        'aeneas', '-backend', 'lean', '-namespace', NS, '-split-files',
-        '-no-progress-bar', '-emit-json', '-max-heartbeats', '8000000',
-        '-max-recdepth', '16000', '-print-error-emitters', '-filter-trait-methods',
-        '-dest', str(w / 'raw'), str(w / 'api.llbc'),
-    ], cwd=staged_src, env=c_env, out=w / 'aeneas.log', timeout=120)
-
-    prepare_generated(w / 'raw', w / 'gen' / 'Api', prof)
-
-    libs = [str(w / 'obj'), str(aeb / '.lake/build/lib/lean')]
-    for pkg in sorted((aeb / '.lake/packages').iterdir()):
-        lib = pkg / '.lake/build/lib/lean'
-        if lib.is_dir():
-            libs.append(str(lib))
-    l_env = dict(env, LEAN_PATH=':'.join(libs))
-
-    def compile_lean(src: Path, obj: Path, log: Path, *, root: Path):
-        return run([
-            str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
-            '-Dweak.linter.concreteInstances=false', '-Dweak.linter.style.nameCheck=false',
-            '-DwarningAsError=true',
-            '-o', str(obj), str(src),
-        ], env=l_env, out=log, timeout=180)
-
-    compile_lean(API / 'Checked.lean', w / 'obj' / 'Checked.olean', w / 'Checked.log', root=API)
-    compile_lean(w / 'gen' / 'Api' / 'TypesExternal.lean', w / 'obj' / 'Api' / 'TypesExternal.olean', w / 'TypesExternal.log', root=w / 'gen')
-    compile_lean(w / 'gen' / 'Api' / 'Types.lean', w / 'obj' / 'Api' / 'Types.olean', w / 'Types.log', root=w / 'gen')
-    compile_lean(w / 'gen' / 'Api' / 'FunsExternal.lean', w / 'obj' / 'Api' / 'FunsExternal.olean', w / 'FunsExternal.log', root=w / 'gen')
-    compile_lean(w / 'gen' / 'Api' / 'Funs.lean', w / 'obj' / 'Api' / 'Funs.olean', w / 'Funs.log', root=w / 'gen')
-
-    claims_out = ''
-    for m in MODULES:
-        out = compile_lean(MERKLE_DIR / f'{m}.lean', w / 'obj' / f'{m}.olean', w / f'{m}.log', root=MERKLE_DIR)
-        if m == 'Claims':
-            claims_out = out
-
-    sig = w / 'Signatures.lean'
-    sig.write_text(SIGNATURES)
-    compile_lean(sig, w / 'obj' / 'Signatures.olean', w / 'Signatures.log', root=w)
-    axioms = check_axioms(claims_out)
-
-    rec = {'profile': prof, 'target': target, 'claims': len(CLAIMS), 'axioms': axioms, 'seconds': round(time.monotonic() - t0, 2)}
-    if replay:
-        ndjson = w / 'proof.ndjson'
-        with ndjson.open('wb') as fh:
-            p = proc.run_bounded(
-                [str(leanbin / 'leanexport'), 'Claims', '--', *CLAIMS],
-                timeout=180, env=l_env, stdout=fh, stderr=subprocess.PIPE,
-            )
-        if p.returncode != 0:
-            sys.stderr.write(p.stderr.decode(errors='replace'))
-            raise SystemExit(p.returncode)
-        digest = sha256(ndjson.read_bytes()).hexdigest()
-        rec['certificate'] = certificate.replay(ndjson, digest, CLAIMS, DEFINITIONS)
-    print(f'[{target}][merkle] {prof} passed in {rec["seconds"]}s ({rec.get("certificate", {}).get("sha256", "")[:16]})', flush=True)
-    return rec
-
-
-def ensure_disjoint_from_root(path: Path) -> Path:
-    root = ROOT.resolve()
-    cand = path.resolve()
-    if cand.is_relative_to(root) or root.is_relative_to(cand):
-        raise SystemExit(f'work directory {cand} must be disjoint from repository root {root}')
-    # Walk existing ancestors using os.path.samefile so case-insensitive macOS
-    # paths (e.g. /work/BLAKE3 vs /work/blake3) cannot bypass.
-    cur = cand
-    while not cur.exists() and cur != cur.parent:
-        cur = cur.parent
-    if cur.exists():
-        for anc in (cur, *cur.parents):
-            if anc.samefile(root):
-                raise SystemExit(f'work directory {cand} is inside repository root {root}')
-        if cur == cand:
-            for ranc in (root, *root.parents):
-                if cur.samefile(ranc):
-                    raise SystemExit(f'work directory {cand} contains repository root {root}')
-    return cand
+    return driver.verify_profile(SPEC, prof, target, out_dir, staged_src, env, aeb, leanbin, replay=replay)
 
 
 def main():
-    if len(sys.argv) > 1:
-        out_dir = ensure_disjoint_from_root(Path(sys.argv[1]))
-        out_dir.mkdir(parents=True, exist_ok=False)
-    else:
-        tmp = Path(tempfile.mkdtemp(prefix='blake3-merkle-verify-'))
-        try:
-            out_dir = ensure_disjoint_from_root(tmp)
-        except SystemExit:
-            tmp.rmdir()
-            raise
-    target = sys.argv[2] if len(sys.argv) > 2 else 'aarch64-apple-darwin'
-    aeb = Path(os.environ['AEB']).resolve()
-    leanbin = Path(os.environ['LEANBIN']).resolve()
-    env = dict(os.environ)
-    pinned(env, aeb, leanbin)
-    staged = stage_workspace(ROOT, out_dir / 'src')
-    res = {p: verify_profile(p, target, out_dir, staged, env, aeb, leanbin, replay=True) for p in ('dev', 'release')}
-    delta = check_profile_delta(out_dir / 'dev', out_dir / 'release')
-    summary = {'target': target, 'claims': len(CLAIMS), 'definitions': len(DEFINITIONS), 'profile_delta': delta, 'profiles': res}
-    (out_dir / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
-    print(f'[merkle-verify] PASS: {len(CLAIMS)} claims, {len(DEFINITIONS)} defs replayed on dev+release ({target})')
+    driver.run_main(SPEC)
 
 
 if __name__ == '__main__':

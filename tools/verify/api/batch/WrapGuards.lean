@@ -73,20 +73,21 @@ private theorem ord_usize_min_val (a b : Usize) :
 
 private theorem u32_shr1_ok (x : U32) :
     ∃ y : U32,
-      (x >>> 1#i32 = ok y ∧
-       Std.U32.wrapping_shr x (IScalar.hcast .U32 1#i32) = y ∧
+      (x >>> 1#u32 = ok y ∧
+       Std.U32.wrapping_shr x 1#u32 = y ∧
        Std.lift y = ok y) ∧
       y.val = x.val / 2 := by
-  have h1i : (1#i32).val = 1 := rfl
-  have h1n : (1#i32).toNat = 1 := rfl
-  have h1c : (IScalar.hcast .U32 1#i32).val = 1 := by decide
-  obtain ⟨y, hy, hyv, hbv⟩ := Checked.succeeds (U32.ShiftRight_IScalar_spec x 1#i32 (by omega) (by omega))
-  have hw : Std.U32.wrapping_shr x (IScalar.hcast .U32 1#i32) = y := by
+  have hy : x >>> 1#u32 = ok ⟨x.bv >>> 1⟩ := by
+    change UScalar.shiftRight_UScalar x 1#u32 = ok ⟨x.bv >>> 1⟩
+    unfold UScalar.shiftRight_UScalar UScalar.shiftRight
+    simp only [UScalarTy.U32_numBits_eq, show (1#u32).val < 32 by decide, ↓reduceIte]; rfl
+  have hw : Std.U32.wrapping_shr x 1#u32 = ⟨x.bv >>> 1⟩ := by
     apply UScalar.eq_of_val_eq
-    change (Std.U32.wrapping_shr x (IScalar.hcast .U32 1#i32)).bv.toNat = y.bv.toNat
-    rw [U32.wrapping_shr_bv_eq, h1c, hbv, h1n]; rfl
-  refine ⟨y, ⟨hy, hw, rfl⟩, ?_⟩
-  rw [hyv, h1n, Nat.shiftRight_eq_div_pow]
+    change (Std.U32.wrapping_shr x 1#u32).bv.toNat = (x.bv >>> 1).toNat
+    rw [U32.wrapping_shr_bv_eq]; rfl
+  refine ⟨⟨x.bv >>> 1⟩, ⟨hy, hw, rfl⟩, ?_⟩
+  change (x.bv >>> 1).toNat = x.val / 2
+  rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]; rfl
 
 /-! ## 1. `ffi_packed::non_wrap_u32_len` -/
 

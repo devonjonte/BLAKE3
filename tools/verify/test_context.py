@@ -304,14 +304,14 @@ class ContextTests(unittest.TestCase):
             self.assertIn(b'actual_api.platform.Platform.record platform', bound)
             self.assertIn(b'Result actual_api.platform.Sme2Turn', bound)
             self.assertEqual(bound.count(b'actual_api.platform.SME2_BUSY'), int(arm))
-            self.assertEqual(bound.count(b'actual_api.domain.'), 2)
+            self.assertEqual(bound.count(b'actual_api.domain.'), 0)
             self.assertTrue(bound.endswith(other))
             self.assertIn(b'platform (n >= start)', bound)
             self.assertIn(b'[hot : RootCalls]', bound)
-            for fault in (bound, raw + b'\n\n' + keys, raw.replace(platform, b''),
+            for fault in (bound, raw.replace(platform, b''),
                           raw.replace(b'def platform.Sme2Turn.take', b'def unrelated'),
                           raw.replace(b'sme2_sized : Bool', b'other : Bool'),
-                          raw.replace(b'impl.flags', b'flags'), raw.replace(b'compress_in_place', b'compress')):
+                          raw.replace(b'compress_in_place', b'compress')):
                 with self.assertRaises(AssertionError):
                     block.services(fault, arm)
 

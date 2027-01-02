@@ -597,10 +597,12 @@ private theorem u64_and_one_eq_one (v : U64) :
 
 @[local simp]
 private theorem u64_shr_ok (w : U64) (i : Usize) (hi : i.val < 64) :
-    (w >>> i) = ok ⟨w.bv >>> i.val⟩ := by
-  change UScalar.shiftRight_UScalar w i = ok ⟨w.bv >>> i.val⟩
+    (w >>> (UScalar.cast .U32 i)) = ok ⟨w.bv >>> i.val⟩ := by
+  have hcast : (UScalar.cast .U32 i).val = i.val := by
+    simp [UScalar.cast_val_eq]; omega
+  change UScalar.shiftRight_UScalar w (UScalar.cast .U32 i) = ok ⟨w.bv >>> i.val⟩
   unfold UScalar.shiftRight_UScalar UScalar.shiftRight
-  simp only [UScalarTy.U64_numBits_eq, hi, ↓reduceIte]; rfl
+  simp only [UScalarTy.U64_numBits_eq, hcast, hi, ↓reduceIte]; rfl
 
 @[local simp]
 private theorem u64_wrapping_shr_cast (w : U64) (i : Usize) (hi : i.val < 64) :
@@ -688,10 +690,17 @@ theorem cv_stack_push_refuses_full (self : hasher.CvStack) (cv : Bytes32)
 
 @[local simp]
 private theorem u64_shl1_ok (n : Usize) (hn : n.val < 64) :
-    (1#u64 <<< n) = ok ⟨(1#u64).bv <<< n.val⟩ := by
-  change UScalar.shiftLeft_UScalar 1#u64 n = ok ⟨(1#u64).bv <<< n.val⟩
+    (1#u64 <<< (UScalar.cast .U32 n)) = ok ⟨(1#u64).bv <<< n.val⟩ := by
+  have hcast : (UScalar.cast .U32 n).val = n.val := by
+    simp [UScalar.cast_val_eq]; omega
+  change UScalar.shiftLeft_UScalar 1#u64 (UScalar.cast .U32 n) = ok ⟨(1#u64).bv <<< n.val⟩
   unfold UScalar.shiftLeft_UScalar UScalar.shiftLeft
-  simp only [UScalarTy.U64_numBits_eq, hn, ↓reduceIte]; rfl
+  simp only [UScalarTy.U64_numBits_eq, hcast, hn, ↓reduceIte]; rfl
+
+@[local simp]
+private theorem bv64_shl1_mod (n : Nat) (hn : n < 64) :
+    ((1#64 : BitVec 64) <<< (n % 64)) = (1#64 : BitVec 64) <<< n := by
+  rw [Nat.mod_eq_of_lt hn]
 
 @[local simp]
 private theorem u64_wrapping_shl1_cast (n : Usize) (hn : n.val < 64) :

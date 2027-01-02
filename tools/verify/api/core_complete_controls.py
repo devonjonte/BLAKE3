@@ -14,6 +14,7 @@ staging directory and verifies:
      neutral mutations such as `self.len.wrapping_add(0)`).
 """
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from hashlib import sha256
 import json
 import os
 import re
@@ -42,8 +43,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'hasher_new_nonzero_counter',
         'src/incremental.rs',
-        '        let chunk_state = ChunkState::new(domain.key(), 0, domain.flags(), platform);',
-        '        let chunk_state = ChunkState::new(domain.key(), 1, domain.flags(), platform);',
+        '        let chunk_state = ChunkState::new(dom.key(), 0, dom.flags(), platform);',
+        '        let chunk_state = ChunkState::new(dom.key(), 1, dom.flags(), platform);',
         'XofAndHasher',
         'dev',
     ),
@@ -634,70 +635,116 @@ _STRICT_TACTIC_PREFIXES = (
     "'change' tactic failed",
     'rfl',
 )
-_DECL_MODIFIERS = frozenset(('private', 'protected', 'noncomputable', 'partial', 'unsafe', 'local', 'scoped'))
-_NAMED_DECL_KEYWORDS = frozenset((
-    'theorem', 'lemma', 'def', 'impl_def', 'abbrev', 'structure', 'inductive',
-    'coinductive', 'gen_inductive', 'class', 'opaque', 'axiom', 'alias',
-))
-_ANON_CMD_KEYWORDS = frozenset((
-    'example', 'instance', 'open', 'namespace', 'section', 'end', 'variable',
-    'universe', 'set_option', 'import', 'export', 'attribute', 'macro',
-    'macro_rules', 'syntax', 'declare_syntax_cat', 'elab', 'elab_rules',
-    'notation', 'prefix', 'infix', 'infixl', 'infixr', 'postfix',
-    'run_cmd', 'run_elab', 'run_meta', 'initialize', 'builtin_initialize',
-    'mutual', 'register_simp_attr', 'deriving', 'recall', 'show_term',
-    'add_decl_doc', 'assert_not_exists', 'assert_not_imported',
-    'irreducible_def', 'seal', 'unseal', 'initialize_simps_projections',
-))
-# Complete inventory of non-`#` leading command tokens registered in Lean 4.36.0 +
-# Mathlib + Aeneas (`Parser.command` `leadingTable`) that never legitimately appear in
-# `XofAndHasher.lean`, `BlockAndBatch.lean`, or `TreeAndEach.lean`. Any occurrence
-# (along with any `#...` hash command) causes `_declaration_spans` to fail closed.
-_FORBIDDEN_PROOF_MOD_CMDS = frozenset((
-    'add_aesop_rules', 'add_decl_doc', 'alias', 'allow_unused_tactic',
-    'assert_not_exists', 'assert_not_imported', 'axiom', 'binder_predicate',
-    'builtin_cbv_simproc', 'builtin_cbv_simproc_decl', 'builtin_cbv_simproc_pattern',
-    'builtin_dsimproc', 'builtin_dsimproc_decl', 'builtin_grind_propagator',
-    'builtin_initialize', 'builtin_simproc', 'builtin_simproc_decl',
-    'builtin_simproc_pattern', 'cbv_simproc', 'cbv_simproc_decl',
-    'cbv_simproc_pattern', 'coinductive', 'compile_def', 'compile_inductive',
-    'declare_aesop_rule_sets', 'declare_bitwise_int_theorems',
-    'declare_bitwise_uint_theorems', 'declare_command_config_elab',
-    'declare_command_config_elab_legacy', 'declare_config_elab',
-    'declare_config_elab_legacy', 'declare_core_config_elab',
-    'declare_decidable_int_quantifiers', 'declare_decidable_uint_quantifiers',
-    'declare_eval_bin', 'declare_eval_bin_bitwise', 'declare_eval_bin_bool_pred',
-    'declare_int_theorems', 'declare_option_config_elab', 'declare_simp_like_tactic',
-    'declare_sint_simprocs', 'declare_syntax_cat', 'declare_term_config_elab',
-    'declare_uint_simprocs', 'declare_uint_theorems', 'def_eval_config_item',
-    'def_wanted', 'deprecate', 'deprecated_module', 'deprecated_syntax', 'deriving',
-    'docs_to_verso', 'dsimproc', 'dsimproc_decl', 'elab', 'elab_rules',
-    'elab_stx_quot', 'erase_aesop_rules', 'export', 'extend_docs',
-    'gen_inductive', 'gen_injective_theorems', 'grind_annotated', 'grind_pattern',
-    'grind_propagator', 'guard_min_heartbeats', 'impl_def', 'include', 'infix',
-    'infixl', 'infixr', 'init_grind_norm', 'init_quot', 'initialize',
-    'initialize_simps_projections', 'initialize_simps_projections?',
-    'insert_to_additive_translation', 'insert_to_dual_translation',
-    'instance_wanted', 'irreducible_def', 'library_note', 'local', 'macro',
-    'macro_rules', 'meta', 'mk_iff_of_inductive_prop', 'mutual', 'nonrec',
-    'norm_cast_add_elim', 'notation', 'notation3', 'omit', 'opaque', 'partial',
-    'postfix', 'prefix', 'print_decl', 'progress_array_spec', 'proof_wanted',
-    'public', 'recall', 'recall?', 'recommended_spelling',
-    'register_builtin_option', 'register_error_explanation', 'register_grind_attr',
-    "register_grind_attr'", 'register_hint', 'register_label_attr',
-    'register_linter_set', 'register_option', 'register_simp_attr',
-    "register_simp_attr'", 'register_sym_dsimp', 'register_sym_simp',
-    'register_sym_simp_attr', 'register_tactic_tag', 'register_try?_tactic',
-    'reprove', 'reset_grind_attrs', 'run_cmd', 'run_elab', 'run_meta', 'scoped',
-    'seal', 'set_library_suggestions', 'show_panel_widgets', 'show_term',
-    'simproc', 'simproc_decl', 'simproc_pattern', 'step_array_spec', 'sudo',
-    'syntax', 'tactic_extension', 'test_extern', 'theorem_wanted',
-    'to_additive_name_hint', 'to_dual_for', 'to_dual_insert_cast',
-    'to_dual_insert_cast_fun', 'to_dual_name_hint', 'unif_hint', 'universe',
-    'unlock_limits', 'unsafe', 'unseal', 'unset_option', 'variable?', 'variables',
-    'whatsnew', 'with_weak_namespace',
-))
-_ALL_CMD_KEYWORDS = _DECL_MODIFIERS | _NAMED_DECL_KEYWORDS | _ANON_CMD_KEYWORDS | _FORBIDDEN_PROOF_MOD_CMDS
+_LEAN_SPAN_DUMPER = '''import Lean
+import Aeneas
+open Lean Parser
+
+def extractDeclId (declStx : Syntax) : MetaM (Option Name) := do
+  let mods := declStx[0]
+  for m in mods.getArgs do
+    for child in m.getArgs do
+      let mk := child.getKind
+      if mk == `Lean.Parser.Command.unsafe || mk == `Lean.Parser.Command.partial || mk == `Lean.Parser.Command.meta then
+        throwError "disallowed declaration modifier {mk}"
+  let body := declStx[1]
+  let bk := body.getKind
+  if bk == `Lean.Parser.Command.axiom || bk == `Lean.Parser.Command.opaque then
+    throwError "disallowed declaration kind {bk}"
+  if bk == `Lean.Parser.Command.example then
+    return none
+  let mut idOpt : Option Syntax := none
+  if bk == `Lean.Parser.Command.theorem || bk == `Lean.Parser.Command.definition || bk == `Lean.Parser.Command.abbrev then
+    idOpt := some body[1]
+  else if bk == `Lean.Parser.Command.structure || bk == `Lean.Parser.Command.inductive then
+    idOpt := some body[1]
+  else if bk == `Lean.Parser.Command.instance then
+    if !body[3].isNone then idOpt := some body[3][0]
+  else
+    throwError "unsupported declaration body kind {bk}"
+  match idOpt with
+  | none => return none
+  | some idStx =>
+    if idStx.getKind != `Lean.Parser.Command.declId then
+      return none
+    match idStx[0] with
+    | .ident _ _ val _ => return some val
+    | _ => return none
+
+def dumpSpans (path : System.FilePath) : MetaM Unit := do
+  let env ← getEnv
+  let input ← IO.FS.readFile path
+  let fileMap := FileMap.ofString input
+  let ictx := mkInputContext input path.toString
+  let (_hdr, ps, msgs) ← parseHeader ictx
+  if msgs.hasErrors then
+    throwError "parseHeader error in {path}"
+  let pmctx : ParserModuleContext := { env := env, options := {} }
+  let mut ps := ps
+  let mut scopes : List (Bool × List Name) := []
+  let mut out : Array Json := #[]
+  let mut seen : Std.HashSet String := {}
+  let allowedKinds : Std.HashSet Name := Std.HashSet.ofList [
+    `Lean.Parser.Command.open,
+    `Lean.Parser.Command.set_option,
+    `Lean.Parser.Command.namespace,
+    `Lean.Parser.Command.section,
+    `Lean.Parser.Command.end,
+    `Lean.Parser.Command.declaration,
+    `Lean.Parser.Command.variable,
+    `Lean.Parser.Command.universe,
+    `Lean.Parser.Command.moduleDoc
+  ]
+  repeat
+    let (stx, ps2, msgs2) := parseCommand ictx pmctx ps {}
+    if msgs2.hasErrors then
+      throwError "parseCommand error in {path}"
+    ps := ps2
+    if isTerminalCommand stx then break
+    let k := stx.getKind
+    if !allowedKinds.contains k then
+      throwError "disallowed command kind {k} in {path}"
+    if k == `Lean.Parser.Command.namespace then
+      scopes := (true, stx[1].getId.components) :: scopes
+    else if k == `Lean.Parser.Command.section then
+      let segs := if stx[1].isNone then [] else stx[1][0].getId.components
+      scopes := (false, segs) :: scopes
+    else if k == `Lean.Parser.Command.end then
+      let endSegs := if stx[1].isNone then [] else stx[1][0].getId.components
+      match scopes with
+      | [] => throwError "unmatched end in {path}"
+      | (_isNs, topSegs) :: rest =>
+        if endSegs != topSegs then
+          throwError "mismatched end {endSegs} (expected {topSegs}) in {path}"
+        scopes := rest
+    else if k == `Lean.Parser.Command.declaration then
+      let some p0 := stx.getPos?.map fileMap.toPosition
+        | throwError "missing start position on declaration in {path}"
+      let some p1 := stx.getTailPos?.map fileMap.toPosition
+        | throwError "missing end position on declaration in {path}"
+      let activeNs := scopes.reverse.foldl (fun acc (isNs, segs) => if isNs then acc ++ segs else acc) []
+      let idOpt ← extractDeclId stx
+      let nameOpt : Option String :=
+        match idOpt with
+        | some id =>
+          if activeNs == [`CoreVerify] && id.getPrefix.isAnonymous then
+            some id.toString
+          else
+            none
+        | none => none
+      if let some nm := nameOpt then
+        if seen.contains nm then
+          throwError "duplicate CoreVerify declaration {nm}"
+        seen := seen.insert nm
+      let nameJson : Json := match nameOpt with | some s => Json.str s | none => Json.null
+      out := out.push (Json.arr #[nameJson, Json.num p0.line, Json.num p0.column, Json.num p1.line, Json.num p1.column])
+  if !scopes.isEmpty then
+    throwError "unclosed namespace/section scope in {path}"
+  IO.println (Json.arr out).compress
+
+#eval dumpSpans %PATH%
+'''
+
+_DECL_SPANS_CACHE: dict[str, tuple[list[str], list[tuple[str | None, tuple[int, int], tuple[int, int]]]]] = {}
 
 
 def _is_rfl_companion_error(first_line: str, body: str) -> bool:
@@ -725,248 +772,76 @@ def _is_strict_int(val: object) -> bool:
     return type(val) is int
 
 
-def _declaration_spans(source_path: Path) -> tuple[list[str], list[tuple[str | None, tuple[int, int], tuple[int, int]]]]:
-    """Compute `(lines, named_spans)` at exact `(line, col)` source coordinates for all
-    Lean declarations/commands in `source_path`.
-
-    Uses Lean-4-aware lexical masking and full-stream tokenization so:
-    - Same-line commands (e.g. `:= rfl example ...`) start distinct anonymous spans
-      at their exact column coordinate,
-    - Inline or indented attributes (e.g. `  @[simp] theorem ...`) and indented
-      declarations terminate preceding spans as anonymous (`decl_name = None`),
-    - Unicode-suffixed names (e.g. `blocks_len_exact₁`) are captured in full, and
-    - Doc-comment backtracking never crosses any line containing live code or any
-      preceding declaration/command entry.
-
-    Each span is `(decl_name, start_pos, end_pos)` covering half-open `[start_pos, end_pos)`.
-    """
-    raw_text = source_path.read_text(encoding='utf-8')
-    lines = raw_text.splitlines()
-    code = cc.mask_lean_code_strict(raw_text)
-    code_lines = code.splitlines()
-    if len(lines) != len(code_lines):
-        raise RuntimeError(f'_declaration_spans: line count mismatch in {source_path}')
-    total = len(lines)
-    tokens = cc._scan_lean_tokens(code, label='core_complete_controls')
-    for tk_k, tk_t, tk_ln, tk_col in tokens:
-        if tk_k == 'hash' or (tk_k == 'ident' and tk_t in _FORBIDDEN_PROOF_MOD_CMDS):
-            raise RuntimeError(
-                f'_declaration_spans: forbidden metaprogramming/scope command `{tk_t}` at {source_path}:{tk_ln}:{tk_col}'
-            )
-    entries: list[tuple[str | None, tuple[int, int]]] = []
-    scope_stack: list[tuple[str, str | None]] = []
-    scope_corrupt = False
-    seen_coreverify_decls: set[str] = set()
-    idx, ntok = 0, len(tokens)
-    while idx < ntok:
-        kind, text, ln, col = tokens[idx]
-        start_pos = (ln, col)
-        attr_end = idx
-        has_attr = False
-        if kind == 'punct' and text == '@' and idx + 1 < ntok and tokens[idx + 1][:2] == ('punct', '['):
-            # Scan balanced `@[...]` attribute block; multiple consecutive `@[...]` blocks supported.
-            k = idx
-            while k + 1 < ntok and tokens[k][:2] == ('punct', '@') and tokens[k + 1][:2] == ('punct', '['):
-                depth = 0
-                j = k + 1
-                while j < ntok:
-                    if tokens[j][:2] == ('punct', '['):
-                        depth += 1
-                    elif tokens[j][:2] == ('punct', ']'):
-                        depth -= 1
-                        if depth == 0:
-                            break
-                    j += 1
-                if j >= ntok or depth != 0:
-                    raise RuntimeError(f'_declaration_spans: unterminated `@[...]` at {source_path}:{ln}:{col}')
-                k = j + 1
-            attr_end = k
-            has_attr = True
-        k = attr_end
-        while k < ntok and tokens[k][0] == 'ident' and tokens[k][1] in _DECL_MODIFIERS:
-            k += 1
-        if k >= ntok:
-            idx += 1
-            continue
-        head_kind, head_text, _, _ = tokens[k]
-        is_named_kw = head_kind == 'ident' and head_text in _NAMED_DECL_KEYWORDS
-        is_anon_kw = head_kind == 'hash' or (head_kind == 'ident' and head_text in _ANON_CMD_KEYWORDS)
-        if not (is_named_kw or is_anon_kw):
-            # Fail closed on any unrecognized column-0 token (e.g., an unknown Lean/Mathlib command
-            # starting a new top-level item) so it can never be attributed to the preceding theorem.
-            if col == 0 and not (kind == 'punct' and text in ('|', '·', '}', ')', ']')):
-                entries.append((None, start_pos))
-            idx += 1
-            continue
-        # Maintain exact Lean `namespace` / `section` / `mutual` / `end` scope stack so a
-        # declaration inside a nested or alternate namespace (`namespace Foo`, `mutual ... end`,
-        # `section namespace Foo`) can NEVER collide with `CoreVerify.<decl>`.
-        if head_kind == 'ident' and head_text == 'namespace':
-            if (
-                k + 1 < ntok
-                and tokens[k + 1][0] == 'ident'
-                and tokens[k + 1][1] not in _ALL_CMD_KEYWORDS
-            ):
-                for seg in tokens[k + 1][1].split('.'):
-                    scope_stack.append(('namespace', seg))
-                next_idx = k + 2
-            else:
-                scope_corrupt = True
-                next_idx = k + 1
-            entries.append((None, start_pos))
-            idx = next_idx
-            continue
-        if head_kind == 'ident' and head_text == 'mutual':
-            scope_stack.append(('mutual', None))
-            entries.append((None, start_pos))
-            idx = k + 1
-            continue
-        if head_kind == 'ident' and head_text == 'section':
-            if (
-                k + 1 < ntok
-                and tokens[k + 1][0] == 'ident'
-                and tokens[k + 1][2] == tokens[k][2]
-                and tokens[k + 1][1] not in _ALL_CMD_KEYWORDS
-            ):
-                scope_stack.append(('section', tokens[k + 1][1]))
-                next_idx = k + 2
-            else:
-                scope_stack.append(('section', None))
-                next_idx = k + 1
-            entries.append((None, start_pos))
-            idx = next_idx
-            continue
-        if head_kind == 'ident' and head_text == 'end':
-            if (
-                k + 1 < ntok
-                and tokens[k + 1][0] == 'ident'
-                and (tokens[k + 1][2] == tokens[k][2] or tokens[k + 1][3] > tokens[k][3])
-                and tokens[k + 1][1] not in _ALL_CMD_KEYWORDS
-            ):
-                segs = tokens[k + 1][1].split('.')
-                for seg in reversed(segs):
-                    if scope_stack and scope_stack[-1][1] == seg:
-                        scope_stack.pop()
-                    else:
-                        scope_corrupt = True
-                next_idx = k + 2
-            else:
-                if scope_stack:
-                    scope_stack.pop()
-                else:
-                    scope_corrupt = True
-                next_idx = k + 1
-            entries.append((None, start_pos))
-            idx = next_idx
-            continue
-        active_ns = [n for sk, n in scope_stack if sk == 'namespace' and n is not None]
-        in_mutual = any(sk == 'mutual' for sk, _ in scope_stack)
-        # Only column-0 unqualified named declarations directly inside `namespace CoreVerify`
-        # (not inside `mutual`, not `impl_def`, and not duplicate names) receive a bare
-        # `CASE_DECLS`-eligible name.
-        if (
-            is_named_kw
-            and head_text != 'impl_def'
-            and not scope_corrupt
-            and not in_mutual
-            and active_ns == ['CoreVerify']
-            and col == 0
-            and k + 1 < ntok
-            and tokens[k + 1][0] == 'ident'
-            and '.' not in tokens[k + 1][1]
-        ):
-            raw_name = tokens[k + 1][1]
-            if raw_name in seen_coreverify_decls:
-                raise RuntimeError(f'_declaration_spans: duplicate CoreVerify declaration `{raw_name}` at {source_path}:{ln}')
-            seen_coreverify_decls.add(raw_name)
-            decl_name: str | None = raw_name
-            next_idx = k + 2
-        else:
-            decl_name = None
-            next_idx = k + 2 if (is_named_kw and k + 1 < ntok and tokens[k + 1][0] == 'ident') else k + 1
-        # Walk back strictly over pure comment-only `/-- ... -/` doc-comment lines
-        # immediately above column-0 declarations (never crossing live code or an earlier entry).
-        if col == 0 and (decl_name is not None or head_text in ('example', 'instance') or has_attr):
-            min_ln = (entries[-1][1][0] + 1) if entries else 1
-            s_ln = ln
-            prev = ln - 1
-            in_doc = False
-            while prev >= min_ln:
-                if code_lines[prev - 1].strip():
-                    break
-                pln = lines[prev - 1].strip()
-                if not pln:
-                    break
-                if in_doc:
-                    s_ln = prev
-                    if pln.startswith('/--'):
-                        in_doc = False
-                    prev -= 1
-                    continue
-                if pln.endswith('-/'):
-                    s_ln = prev
-                    if not pln.startswith('/--'):
-                        in_doc = True
-                    prev -= 1
-                    continue
-                break
-            if not in_doc and s_ln < ln:
-                start_pos = (s_ln, 0)
-        entries.append((decl_name, start_pos))
-        # For a term-mode `:= rfl` theorem, terminate its span right after `rfl` (strictly
-        # at bracket depth 0, never matching `:= rfl` inside `(by have ... := rfl; ...)`
-        # type-signature subterms) so any subsequent token on the same or indented next line
-        # can never be attributed to the `:= rfl` theorem.
-        if decl_name is not None and head_text in ('theorem', 'lemma'):
-            scan = next_idx
-            bdepth = 0
-            in_let_have = False
-            while scan + 2 < ntok:
-                tk_k, tk_t, tk_ln, tk_col = tokens[scan]
-                if tk_col == 0 and (tk_k == 'hash' or (tk_k == 'ident' and tk_t in _ALL_CMD_KEYWORDS)):
-                    break
-                if tk_k == 'punct' and tk_t in '([{':
-                    bdepth += 1
-                    scan += 1
-                    continue
-                if tk_k == 'punct' and tk_t in ')]}':
-                    bdepth = max(0, bdepth - 1)
-                    scan += 1
-                    continue
-                if bdepth == 0 and tk_k == 'ident' and tk_t in ('let', 'have', 'letI', 'haveI'):
-                    in_let_have = True
-                    scan += 1
-                    continue
-                if bdepth == 0 and tokens[scan][:2] == ('punct', ':') and tokens[scan + 1][:2] == ('punct', '='):
-                    rhs = tokens[scan + 2]
-                    if in_let_have:
-                        in_let_have = False
-                        scan += 2
-                        continue
-                    if rhs[:2] == ('ident', 'rfl'):
-                        if scan + 3 < ntok:
-                            _, _, after_ln, after_col = tokens[scan + 3]
-                            if not (after_col == 0 and (tokens[scan + 3][0] == 'hash' or tokens[scan + 3][1] in _ALL_CMD_KEYWORDS)):
-                                entries.append((None, (after_ln, after_col)))
-                                next_idx = scan + 3
-                        break
-                    if rhs[:2] == ('ident', 'by'):
-                        break
-                scan += 1
-        idx = next_idx
-    spans: list[tuple[str | None, tuple[int, int], tuple[int, int]]] = []
-    for i, (decl_name, s_pos) in enumerate(entries):
-        e_pos = entries[i + 1][1] if i + 1 < len(entries) else (total + 1, 0)
-        if e_pos > s_pos:
-            spans.append((decl_name, s_pos, e_pos))
-    return lines, spans
-
+def lean_declaration_spans(
+    source_path: Path,
+    *,
+    leanbin: Path | None = None,
+    aeb: Path | None = None,
+) -> tuple[list[str], list[tuple[str | None, tuple[int, int], tuple[int, int]]]]:
+    """Extract exact `(decl_name_or_none, (start_line, start_col), (end_line, end_col))`
+    declaration spans directly from Lean 4's official `Lean.Parser.parseCommand` AST
+    (zero Python Lean lexing; strict command-kind allowlist; duplicate-decl rejection)."""
+    raw_bytes = source_path.read_bytes()
+    if b'\r' in raw_bytes:
+        raise RuntimeError(f'lean_declaration_spans: CR/CRLF forbidden in {source_path}')
+    key = sha256(raw_bytes).hexdigest()
+    cached = _DECL_SPANS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    lines = raw_bytes.decode('utf-8').splitlines()
+    lb = (leanbin or Path(os.environ['LEANBIN'])).resolve()
+    ab = (aeb or Path(os.environ['AEB'])).resolve()
+    libs = [str(ab / '.lake/build/lib/lean')]
+    for pkg in sorted((ab / '.lake/packages').iterdir()):
+        lib = pkg / '.lake/build/lib/lean'
+        if lib.is_dir():
+            libs.append(str(lib))
+    env = dict(os.environ, LEAN_PATH=':'.join(libs))
+    script = _LEAN_SPAN_DUMPER.replace('%PATH%', json.dumps(str(source_path.resolve())))
+    with tempfile.TemporaryDirectory(prefix='blake3-lean-spans-') as td:
+        p = Path(td) / 'DumpSpans.lean'
+        p.write_text(script, encoding='utf-8')
+        r = proc.run_bounded(
+            [str(lb / 'lean'), str(p)],
+            timeout=60, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+    if r.returncode != 0:
+        raise RuntimeError(f'lean_declaration_spans failed on {source_path}:\n{r.stdout[:1800]}')
+    out_lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+    if len(out_lines) != 1:
+        raise RuntimeError(f'lean_declaration_spans: expected 1 JSON line, got {len(out_lines)}: {r.stdout[:600]}')
+    raw_spans = json.loads(out_lines[0])
+    spans: list[tuple[str | None, tuple[int, int], tuple[int, int]]] = [
+        (nm, (int(l0), int(c0)), (int(l1), int(c1)))
+        for nm, l0, c0, l1, c1 in raw_spans
+    ]
+    res = (lines, spans)
+    _DECL_SPANS_CACHE[key] = res
+    return res
 
 def _decl_for_pos(pos: tuple[int, int], spans: list[tuple[str | None, tuple[int, int], tuple[int, int]]]) -> str | None:
     for decl_name, s_pos, e_pos in spans:
         if s_pos <= pos < e_pos:
             return decl_name
     return None
+
+
+def _decl_for_range(
+    pos: tuple[int, int],
+    end_pos: tuple[int, int] | None,
+    spans: list[tuple[str | None, tuple[int, int], tuple[int, int]]],
+) -> tuple[str | None, str | None]:
+    """Return `(start_decl, end_decl)` for half-open diagnostic range `[pos, end_pos)`.
+    When `pos` falls inside `[s_pos, e_pos)`, `end_pos` matches that same declaration iff
+    `end_pos <= e_pos`; any overflow past `e_pos` resolves independently."""
+    if end_pos is not None and end_pos < pos:
+        return None, None
+    for decl_name, s_pos, e_pos in spans:
+        if s_pos <= pos < e_pos:
+            if end_pos is None or end_pos <= e_pos:
+                return decl_name, decl_name
+            return decl_name, _decl_for_pos(end_pos, spans)
+    return None, (_decl_for_pos(end_pos, spans) if end_pos is not None else None)
 
 
 def _check_compat_axioms(text: str) -> dict[str, list[str]]:
@@ -1039,6 +914,7 @@ def _extract_json_proof_errors(
     output: str,
     *,
     expected_file: Path | None = None,
+    decl_spans: list[tuple[str | None, tuple[int, int], tuple[int, int]]] | None = None,
 ) -> list[tuple[tuple[int, int], tuple[int, int] | None, str | None, str | None, bool, str, str, str]]:
     """Parse Lean `--json` output strictly record-by-record with schema, column/range,
     `(line, col)` declaration-span, and canonical-path checks.
@@ -1058,7 +934,10 @@ def _extract_json_proof_errors(
     canon_expected = target_path.resolve()
     if not canon_expected.is_file():
         raise refusal(f'expected Lean proof file does not exist: {canon_expected}')
-    lines, decl_spans = _declaration_spans(canon_expected)
+    if decl_spans is None:
+        lines, decl_spans = lean_declaration_spans(canon_expected)
+    else:
+        lines = canon_expected.read_text(encoding='utf-8').splitlines()
     max_line = len(lines)
     records: list[tuple[tuple[int, int], tuple[int, int] | None, str | None, str | None, bool, str, str, str]] = []
     for raw_ln in output.splitlines():
@@ -1127,8 +1006,7 @@ def _extract_json_proof_errors(
             raise refusal(data)
         if not (is_secondary or first_line.startswith(control_result._PROOF_ERRORS) or first_line.startswith(_STRICT_TACTIC_PREFIXES)):
             raise refusal(data)
-        decl_name = _decl_for_pos(pos_tuple, decl_spans)
-        end_decl_name = _decl_for_pos(end_tuple, decl_spans) if end_tuple is not None else decl_name
+        decl_name, end_decl_name = _decl_for_range(pos_tuple, end_tuple, decl_spans)
         loc = f'{expected_mod}.lean:{pos_tuple[0]}:{pos_tuple[1]}: error: {first_line}'
         records.append((pos_tuple, end_tuple, decl_name, end_decl_name, is_secondary, loc, first_line, ' '.join(data.split())))
     if not records:
@@ -1143,8 +1021,9 @@ def verify_rejection(
     output: str,
     *,
     expected_file: Path | None = None,
+    decl_spans: list[tuple[str | None, tuple[int, int], tuple[int, int]]] | None = None,
 ) -> tuple[str, list[str]]:
-    records = _extract_json_proof_errors(name, expected_mod, rc, output, expected_file=expected_file)
+    records = _extract_json_proof_errors(name, expected_mod, rc, output, expected_file=expected_file, decl_spans=decl_spans)
     required_groups = CASE_EVIDENCE.get(name)
     if not required_groups:
         raise RuntimeError(f'{name}: missing CASE_EVIDENCE entry (sample body: {records[0][7][:300]!r})')
@@ -1369,9 +1248,10 @@ def reject(
     raise RuntimeError(f'{name}: expected_mod {expected_mod!r} not in MODULES')
 
 
-def validate_case_inventory() -> None:
-    """Verify exact 1-to-1 consistency across CASES, CASE_ROOTS, CASE_EVIDENCE, CASE_DECLS, and WITNESSES,
-    and verify every declaration name in CASE_DECLS exists in its target proof module."""
+def validate_case_inventory(*, leanbin: Path | None = None, aeb: Path | None = None) -> None:
+    """Verify exact 1-to-1 consistency across CASES, CASE_ROOTS, CASE_EVIDENCE, CASE_DECLS, and WITNESSES.
+    When `leanbin` and `aeb` are available (all live control runs), also parse every proof module
+    through Lean 4's official `Lean.Parser.parseCommand` AST to confirm every `CASE_DECLS` name exists."""
     names = [c[0] for c in CASES]
     if len(names) != len(set(names)):
         raise RuntimeError('core_complete_controls: duplicate case name in CASES')
@@ -1387,22 +1267,24 @@ def validate_case_inventory() -> None:
                 f'core_complete_controls: {label} key mismatch: '
                 f'missing={sorted(name_set - set(mapping))}, extra={sorted(set(mapping) - name_set)}'
             )
-    mod_decls: dict[str, set[str]] = {}
-    for mod in ('XofAndHasher', 'BlockAndBatch', 'TreeAndEach'):
-        _, spans = _declaration_spans(CORE_DIR / f'{mod}.lean')
-        mod_decls[mod] = {d for d, _, _ in spans if d is not None}
+    valid_mods = {'XofAndHasher', 'BlockAndBatch', 'TreeAndEach'}
     for name, _, _, _, mod, _ in CASES:
-        if mod not in mod_decls:
+        if mod not in valid_mods:
             raise RuntimeError(f'core_complete_controls: {name} targets unknown module {mod!r}')
-        missing = CASE_DECLS[name] - mod_decls[mod]
-        if missing:
-            raise RuntimeError(
-                f'core_complete_controls: {name} CASE_DECLS references missing decl(s) in {mod}.lean: {sorted(missing)}'
-            )
+    if leanbin is not None and aeb is not None:
+        mod_decls: dict[str, set[str]] = {}
+        for mod in sorted(valid_mods):
+            _, spans = lean_declaration_spans(CORE_DIR / f'{mod}.lean', leanbin=leanbin, aeb=aeb)
+            mod_decls[mod] = {d for d, _, _ in spans if d is not None}
+        for name, _, _, _, mod, _ in CASES:
+            missing = CASE_DECLS[name] - mod_decls[mod]
+            if missing:
+                raise RuntimeError(
+                    f'core_complete_controls: {name} CASE_DECLS references missing decl(s) in {mod}.lean: {sorted(missing)}'
+                )
 
 
 def main():
-    validate_case_inventory()
     target = cc.validate_target(sys.argv[2] if len(sys.argv) > 2 else 'aarch64-apple-darwin')
     if len(sys.argv) > 1:
         out_dir = oc.ensure_disjoint_from_root(Path(sys.argv[1]))
@@ -1417,6 +1299,7 @@ def main():
     aeb = Path(os.environ['AEB']).resolve()
     leanbin = Path(os.environ['LEANBIN']).resolve()
     oc.pinned(dict(os.environ), aeb, leanbin)
+    validate_case_inventory(leanbin=leanbin, aeb=aeb)
 
     t0 = time.monotonic()
     jobs = max(1, min(int(os.environ.get('JOBS', '6')), len(CASES)))

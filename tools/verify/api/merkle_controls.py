@@ -172,8 +172,8 @@ CASES: tuple[tuple[str, str, str, str, str, str], ...] = (
     (
         'parent_place_wrong_level_inc',
         'src/throughput.rs',
-        '    nonzero_u64((p & !INDEX_MASK) + (1 << LEVEL_SHIFT) + ((p & INDEX_MASK) >> 1))',
-        '    nonzero_u64((p & !INDEX_MASK) + (2 << LEVEL_SHIFT) + ((p & INDEX_MASK) >> 1))',
+        '    nonzero_u64((p & !INDEX_MASK) + (1 << LEVEL_SHIFT) + ((p & INDEX_MASK) >> 1u32))',
+        '    nonzero_u64((p & !INDEX_MASK) + (2 << LEVEL_SHIFT) + ((p & INDEX_MASK) >> 1u32))',
         'Parents',
         'release',
     ),

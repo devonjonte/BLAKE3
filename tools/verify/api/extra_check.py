@@ -6,28 +6,17 @@ the exported proof certificate with leanchecker in both dev and release profiles
 Run from the repository root:
     python3 tools/verify/api/extra_check.py [OUTPUT_DIR] [TARGET]
 """
-from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import re
 import shutil
-import subprocess
 import sys
-import time
 
 ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / 'tools' / 'verify' / 'api'
 EXTRA_DIR = API / 'extra'
 sys.path.insert(0, str(API))
-import proc
 import certificate
-
-RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
-CHARON = '0.1.341'
-AENEAS = 'nightly-2026.12.12-b89ab1e'
-LEAN = '611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9'
-SPEC_SHA256 = 'ef233d0586e1ba85ea3634be9fefb6721937504579ec50d73b47f300d092fd65'
+import driver
+from driver import AENEAS, CHARON, LEAN, RUST, SPEC_SHA256, ensure_disjoint_from_root, pinned, run, stage_workspace
 NS = 'extra_api'
 
 START_FROM = (
@@ -173,49 +162,8 @@ open Aeneas Aeneas.Std Result extra_api ExtraVerify
 """
 
 
-def run(cmd, *, cwd=None, env=None, out=None, timeout=None):
-    p = proc.run_bounded(cmd, timeout=timeout, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if out:
-        Path(out).write_text(p.stdout)
-    if p.returncode != 0:
-        sys.stderr.write(p.stdout)
-        raise SystemExit(p.returncode)
-    return p.stdout
-
-
-def stage_workspace(src_root: Path, dst: Path) -> Path:
-    shutil.copytree(
-        src_root, dst, symlinks=True,
-        ignore=shutil.ignore_patterns('.git', 'target', '.lake', '__pycache__', 'tmp'),
-    )
-    shutil.copy2(src_root / 'tools' / 'release' / 'Cargo.lock', dst / 'Cargo.lock')
-    return dst
-
-
-def pinned(env, aeb, leanbin):
-    assert f'commit-hash: {RUST}' in run(['rustc', '-vV'], env=env)
-    assert CHARON in run(['charon', 'version'], env=env)
-    assert AENEAS in run(['aeneas', '-version'], env=env)
-    assert LEAN in run([str(leanbin / 'lean'), '--version'], env=env)
-    spec = ROOT / 'c2sp' / 'BLAKE3' / 'Blake3.lean'
-    assert sha256(spec.read_bytes()).hexdigest() == SPEC_SHA256
-    assert (aeb / '.lake/build/lib/lean/Aeneas.olean').is_file()
-
-
 def check_axioms(text):
-    seen = {}
-    for line in text.splitlines():
-        m = re.match(r"'([^']+)' depends on axioms: \[([^\]]*)\]", line)
-        if m:
-            seen[m.group(1)] = {x.strip() for x in m.group(2).split(',') if x.strip()}
-        elif 'does not depend on any axioms' in line:
-            seen[line.split("'")[1]] = set()
-    missing = [c for c in CLAIMS if c not in seen]
-    assert not missing, f'missing #print axioms for: {missing}'
-    for c in CLAIMS:
-        bad = seen[c] - certificate.AXIOMS
-        assert not bad, f'{c} depends on non-standard axioms: {bad}'
-    return {c: sorted(seen[c]) for c in CLAIMS}
+    return driver.check_axioms(text, CLAIMS)
 
 
 def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
@@ -237,106 +185,42 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     }
 
 
-def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env: dict, aeb: Path, leanbin: Path, *, replay: bool = True):
-    t0 = time.monotonic()
-    w = out_dir / prof
-    shutil.rmtree(w, ignore_errors=True)
-    for d in ('raw', 'gen/Api', 'obj/Api'):
-        (w / d).mkdir(parents=True, exist_ok=True)
-    c_env = dict(env, CARGO_TARGET_DIR=str(out_dir / 'cargo-target'))
-    charon_cmd = [
-        'charon', 'cargo', '--sysroot', 'default', '--preset=aeneas',
-        '--dest-file', str(w / 'api.llbc'),
-    ]
-    for s in START_FROM:
-        charon_cmd += ['--start-from', s]
-    for o in OPAQUE:
-        charon_cmd += ['--opaque', o]
-    charon_cmd += ['--', '--lib', '--locked', '--target', target]
-    if prof == 'release':
-        charon_cmd.append('--release')
-    run(charon_cmd, cwd=staged_src, env=c_env, out=w / 'charon.log', timeout=180)
-    run([
-        'aeneas', '-backend', 'lean', '-namespace', NS, '-split-files',
-        '-no-progress-bar', '-emit-json', '-max-heartbeats', '8000000',
-        '-max-recdepth', '16000', '-print-error-emitters', '-filter-trait-methods',
-        '-dest', str(w / 'raw'), str(w / 'api.llbc'),
-    ], cwd=staged_src, env=c_env, out=w / 'aeneas.log', timeout=120)
-
-    shutil.copy2(EXTRA_DIR / 'Api' / 'TypesExternal.lean', w / 'gen' / 'Api' / 'TypesExternal.lean')
-    shutil.copy2(EXTRA_DIR / 'Api' / 'FunsExternal.lean', w / 'gen' / 'Api' / 'FunsExternal.lean')
-    types = (w / 'raw' / 'Types.lean').read_text().replace('public import TypesExternal', 'public import Api.TypesExternal')
-    funs = (w / 'raw' / 'Funs.lean').read_text()
+def prepare_generated(raw_dir: Path, gen_api: Path):
+    shutil.copy2(EXTRA_DIR / 'Api' / 'TypesExternal.lean', gen_api / 'TypesExternal.lean')
+    shutil.copy2(EXTRA_DIR / 'Api' / 'FunsExternal.lean', gen_api / 'FunsExternal.lean')
+    types = (raw_dir / 'Types.lean').read_text().replace('public import TypesExternal', 'public import Api.TypesExternal')
+    funs = (raw_dir / 'Funs.lean').read_text()
     funs = funs.replace('public import Types', 'public import Api.Types')
     funs = funs.replace('public import FunsExternal', 'public import Api.FunsExternal')
     types, funs = certificate.fix_nonzero_trait(types, funs)
-    (w / 'gen' / 'Api' / 'Types.lean').write_text(types)
+    (gen_api / 'Types.lean').write_text(types)
     marker = f'namespace {NS}\n'
     assert marker in funs
     funs = funs.replace(marker, marker + 'variable [rt : ExtraRuntime]\n', 1)
-    (w / 'gen' / 'Api' / 'Funs.lean').write_text(funs)
+    (gen_api / 'Funs.lean').write_text(funs)
 
-    libs = [str(w / 'obj'), str(aeb / '.lake/build/lib/lean')]
-    for pkg in sorted((aeb / '.lake/packages').iterdir()):
-        lib = pkg / '.lake/build/lib/lean'
-        if lib.is_dir():
-            libs.append(str(lib))
-    l_env = dict(env, LEAN_PATH=':'.join(libs))
 
-    def compile_lean(src: Path, obj: Path, log: Path, *, root: Path):
-        return run([
-            str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
-            '-Dweak.linter.concreteInstances=false', '-DwarningAsError=true',
-            '-o', str(obj), str(src),
-        ], env=l_env, out=log, timeout=120)
+SPEC = driver.SuiteSpec(
+    name='extra',
+    suite_dir=EXTRA_DIR,
+    ns=NS,
+    start_from=START_FROM,
+    opaque=OPAQUE,
+    modules=MODULES,
+    claims=CLAIMS,
+    definitions=DEFINITIONS,
+    signatures=SIGNATURES,
+    prepare_generated=lambda raw, gen, _prof: prepare_generated(raw, gen),
+    check_profile_delta=lambda dev, rel, _res: check_profile_delta(dev, rel),
+)
 
-    compile_lean(ROOT / 'c2sp' / 'BLAKE3' / 'Blake3.lean', w / 'obj' / 'Blake3.olean', w / 'Blake3.log', root=ROOT / 'c2sp' / 'BLAKE3')
-    compile_lean(API / 'Checked.lean', w / 'obj' / 'Checked.olean', w / 'Checked.log', root=API)
-    for m in ('TypesExternal', 'Types', 'FunsExternal', 'Funs'):
-        compile_lean(w / 'gen' / 'Api' / f'{m}.lean', w / 'obj' / 'Api' / f'{m}.olean', w / f'Api.{m}.log', root=w / 'gen')
 
-    axioms = None
-    for m in MODULES:
-        out = compile_lean(EXTRA_DIR / f'{m}.lean', w / 'obj' / f'{m}.olean', w / f'{m}.log', root=EXTRA_DIR)
-        if m == 'Claims':
-            axioms = check_axioms(out)
-
-    sig = w / 'Signatures.lean'
-    sig.write_text(SIGNATURES)
-    compile_lean(sig, w / 'obj' / 'Signatures.olean', w / 'Signatures.log', root=w)
-
-    rec = {'profile': prof, 'target': target, 'claims': len(CLAIMS), 'axioms': axioms, 'seconds': round(time.monotonic() - t0, 2)}
-    if replay:
-        ndjson = w / 'proof.ndjson'
-        with ndjson.open('wb') as fh:
-            p = proc.run_bounded(
-                [str(leanbin / 'leanexport'), 'Claims', '--', *CLAIMS],
-                timeout=180, env=l_env, stdout=fh, stderr=subprocess.PIPE,
-            )
-        if p.returncode != 0:
-            sys.stderr.write(p.stderr.decode(errors='replace'))
-            raise SystemExit(p.returncode)
-        digest = sha256(ndjson.read_bytes()).hexdigest()
-        rec['certificate'] = certificate.replay(ndjson, digest, CLAIMS, DEFINITIONS)
-    print(f'[{target}][extra] {prof} passed in {rec["seconds"]}s ({rec.get("certificate", {}).get("sha256", "")[:16]})', flush=True)
-    return rec
+def verify_profile(prof: str, target: str, out_dir: Path, staged_src: Path, env: dict, aeb: Path, leanbin: Path, *, replay: bool = True):
+    return driver.verify_profile(SPEC, prof, target, out_dir, staged_src, env, aeb, leanbin, replay=replay)
 
 
 def main():
-    out_dir = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else (ROOT / 'target' / 'verify-extra')
-    target = sys.argv[2] if len(sys.argv) > 2 else 'aarch64-apple-darwin'
-    shutil.rmtree(out_dir, ignore_errors=True)
-    out_dir.mkdir(parents=True)
-    aeb = Path(os.environ['AEB']).resolve()
-    leanbin = Path(os.environ['LEANBIN']).resolve()
-    env = dict(os.environ)
-    pinned(env, aeb, leanbin)
-    staged = stage_workspace(ROOT, out_dir / 'src')
-    res = {p: verify_profile(p, target, out_dir, staged, env, aeb, leanbin, replay=True) for p in ('dev', 'release')}
-    delta = check_profile_delta(out_dir / 'dev', out_dir / 'release')
-    summary = {'target': target, 'claims': len(CLAIMS), 'definitions': len(DEFINITIONS), 'profile_delta': delta, 'profiles': res}
-    (out_dir / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
-    print(f'[extra-verify] PASS: {len(CLAIMS)} claims, {len(DEFINITIONS)} defs replayed on dev+release ({target})')
+    driver.run_main(SPEC)
 
 
 if __name__ == '__main__':

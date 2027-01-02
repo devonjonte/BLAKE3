@@ -119,7 +119,7 @@ impl CvStack {
     }
 
     fn is_row(&self, i: usize) -> bool {
-        self.wide >> i & 1 == 1
+        self.wide >> (i as u32) & 1 == 1
     }
 
     /// Entry `i`'s row (it is one).
@@ -285,7 +285,7 @@ impl CvStack {
         self.set(self.len, cv);
         // (A bit at the length or above is left from an entry merged
         // away: each push sets its own.)
-        self.wide &= !(1 << self.len);
+        self.wide &= !(1u64 << (self.len as u32));
         self.len += 1;
     }
 

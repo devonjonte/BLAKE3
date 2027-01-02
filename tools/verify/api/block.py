@@ -294,8 +294,7 @@ def services(funs, arm):
     record = 'let (platform, checked) ← self_test.run_checks\n  platform.Platform.record platform'.encode()
     assert bound.count(record) == 1
     bound = bound.replace(record, record.replace(b'platform.Platform.', b'actual_api.platform.Platform.'))
-    for name, prefix, count in ((b'hash_serial_from', b'platform.Sme2Turn.', 3 if arm else 2),
-                                (b'Mode.key_and_flags', b'domain.Domain.impl.', 2)):
+    for name, prefix, count in ((b'hash_serial_from', b'platform.Sme2Turn.', 3 if arm else 2),):
         header = b'def ' + name + b'\n'
         assert bound.count(header) == 1
         before, _, rest = bound.partition(header)

@@ -1861,24 +1861,23 @@ theorem throughput_finalize_each_many [host : CoreHost] {H : Type}
   simp only [heq, ↓reduceIte, hne0, decide_false, Bool.false_eq_true, hne1, hloop, Bind.bind, bind_ok]
 
 theorem u64_shr1_ok (x : U64) :
-    x >>> 1#i32 = ok (UScalar.ofNatCore (x.val / 2) (by
+    x >>> 1#u32 = ok (UScalar.ofNatCore (x.val / 2) (by
       have := Nat.div_le_self x.val 2; have := x.hBounds; omega)) := by
-  change UScalar.shiftRight_IScalar x 1#i32 = _
-  unfold UScalar.shiftRight_IScalar UScalar.shiftRight
-  have h0 : (1#i32 : I32).val ≥ 0 := by decide
-  have hlt : (1#i32 : I32).val.toNat < UScalarTy.U64.numBits := by decide
-  rw [ite_pos h0, ite_pos hlt]
+  change UScalar.shiftRight_UScalar x 1#u32 = _
+  unfold UScalar.shiftRight_UScalar UScalar.shiftRight
+  have hlt : (1#u32 : U32).val < UScalarTy.U64.numBits := by decide
+  rw [ite_pos hlt]
   congr 1
 
 theorem u64_wshr1_eq (x : U64) :
-    U64.wrapping_shr x (IScalar.hcast .U32 1#i32) =
+    U64.wrapping_shr x 1#u32 =
       UScalar.ofNatCore (x.val / 2) (by
         have := Nat.div_le_self x.val 2; have := x.hBounds; omega) := by
   apply UScalar.eq_of_val_eq
   rw [UScalar.ofNatCore_val_eq]
   unfold U64.wrapping_shr UScalar.wrapping_shr
-  change (x.bv >>> ((IScalar.hcast .U32 1#i32).val % 64)).toNat = x.val / 2
-  have h1 : (IScalar.hcast .U32 1#i32).val % 64 = 1 := by decide
+  change (x.bv >>> ((1#u32 : U32).val % 64)).toNat = x.val / 2
+  have h1 : (1#u32 : U32).val % 64 = 1 := by decide
   rw [h1, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, Nat.pow_one]
   rfl
 

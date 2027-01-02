@@ -236,7 +236,7 @@ const fn half_places(level: u32, index: u64) -> [core::num::NonZeroU64; 2] {
 /// The place of the parent of the whole subtree at `place` (an even index).
 const fn parent_place(place: core::num::NonZeroU64) -> core::num::NonZeroU64 {
     let p = place.get();
-    nonzero_u64((p & !INDEX_MASK) + (1 << LEVEL_SHIFT) + ((p & INDEX_MASK) >> 1))
+    nonzero_u64((p & !INDEX_MASK) + (1 << LEVEL_SHIFT) + ((p & INDEX_MASK) >> 1u32))
 }
 
 /// The most bytes the last subtree that begins at `first_chunk` can hold:

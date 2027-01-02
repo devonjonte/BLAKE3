@@ -62,7 +62,6 @@ class CoverageEntry:
     lean_def: str
     lean_symbol: str
     claims: tuple[str, ...]
-    unfolds: tuple[str, ...] = ()
 
 
 # Complete authoritative mapping of all 96 public callables of blake3-servil-core
@@ -225,7 +224,6 @@ PUBLIC_API_COVERAGE: dict[str, CoverageEntry] = {
         'batch', 'crate::block::Batch::part', 'batch_api.block.Batch.part',
         'block.Prepared.part.default',
         ('BatchVerify.prepared_part_exact', 'BatchVerify.prepared_part_refuses_inverted', 'BatchVerify.prepared_part_refuses_oob'),
-        unfolds=('block.Batch.part',),
     ),
     'method:throughput::Batch::slot': CoverageEntry(
         'core_complete', 'crate::block::Batch::slot', 'core_api.block.Batch.impl.slot',
@@ -1178,66 +1176,66 @@ def extract_rustdoc_public_api(
     return pub_items
 
 
-def _scan_type_item_end(masked: str, start: int) -> int | None:
-    """Given the index of `type` at an item start, return the inclusive index of its
-    terminating `;` at balanced brace/paren/bracket/angle depth 0, or None."""
-    n = len(masked)
-    p = start + 4
-    bdepth = 0
-    adepth = 0
-    while p < n:
-        ch = masked[p]
-        if ch == '-' and p + 1 < n and masked[p + 1] == '>':
-            p += 2
+def _assert_ast_tree_no_dyn_impl(ast_tree: str, *, profile: str, require_canary: bool = True) -> None:
+    """Inspect compiler-parsed, macro-expanded `rustc -Z unpretty=ast-tree,expanded`
+    output for ANY `kind: TraitObject(` inside an `Impl { ... }` header (before
+    `items: [`) or anywhere inside a `TyAlias { ... }` item (generic parameters,
+    defaults, bounds, `where` clauses, RHS, and associated types included).
+
+    Because `rustc` itself formats `ast-tree` with Rust `Debug` escaping (all
+    string/char literal newlines escaped as `\\n`), this requires zero Rust lexing
+    and closes rustdoc JSON's omission of inherent `impl dyn Trait` blocks even
+    behind macros, `include!`, or `#[cfg(not(debug_assertions))]`.
+    """
+    _require(
+        ast_tree.lstrip().startswith('Crate {'),
+        f'compiler-expanded `{profile}` ast-tree output does not start with `Crate {{`',
+    )
+    # Stack frames: [indent_spaces, kind ("Impl" | "TyAlias"), in_items_bool]
+    stack: list[list] = []
+    saw_impl = False
+    saw_items = False
+    saw_root_close = False
+    for lineno, line in enumerate(ast_tree.splitlines(), 1):
+        stripped = line.lstrip(' ')
+        if not stripped:
             continue
-        if ch in '{([':
-            bdepth += 1
-        elif ch in '})]':
-            if bdepth == 0:
-                return None
-            bdepth -= 1
-        elif bdepth == 0 and ch == '<':
-            adepth += 1
-        elif bdepth == 0 and ch == '>' and adepth > 0:
-            adepth -= 1
-        elif bdepth == 0 and adepth == 0 and ch == ';':
-            return p
-        p += 1
-    return None
-
-
-def _assert_expanded_no_dyn_impl(expanded_src: str, *, profile: str) -> None:
-    """Scan compiler-expanded Rust source (`rustc -Z unpretty=expanded`) for ANY
-    `dyn` token inside an `impl` header or ANY `type ...;` item (generic parameters,
-    defaults, bounds, `where` clauses, RHS, and associated types included), closing
-    rustdoc JSON's omission of inherent `impl dyn Trait` blocks even behind macros,
-    `include!`, nested generics, defaulted alias parameters, or `#[cfg(not(debug_assertions))]`."""
-    masked = mask_rust_code(expanded_src)
-    for m in re.finditer(r'\bimpl\b', masked):
-        if _is_item_start_before(masked, m.start()):
-            parsed = _parse_impl_header(masked, m.start())
-            _require(
-                parsed is not None,
-                f'compiler-expanded `{profile}` source contains unparseable `impl` header near `{masked[m.start():m.start() + 80].strip()}`',
-            )
-            head, brace = parsed[0], parsed[3]
-            full_hdr = masked[m.start():brace]
-            _require(
-                not re.search(r'\bdyn\b', full_hdr),
-                f'compiler-expanded `{profile}` source contains unsupported trait-object `impl {head}`',
-            )
-    for m in re.finditer(r'\btype\b', masked):
-        if _is_item_start_before(masked, m.start()):
-            end_semi = _scan_type_item_end(masked, m.start())
-            _require(
-                end_semi is not None,
-                f'compiler-expanded `{profile}` source contains unparseable `type` item near `{masked[m.start():m.start() + 80].strip()}`',
-            )
-            decl = masked[m.start():end_semi + 1]
-            _require(
-                not re.search(r'\bdyn\b', decl),
-                f'compiler-expanded `{profile}` source contains unsupported trait-object type item `{" ".join(decl.split())}`',
-            )
+        indent = len(line) - len(stripped)
+        if indent == 0 and stripped == '}':
+            _require(not stack, f'compiler-expanded `{profile}` ast-tree closed root `Crate` with unclosed scopes at line {lineno}')
+            saw_root_close = True
+            continue
+        while stack and indent < stack[-1][0]:
+            stack.pop()
+        if stack and indent == stack[-1][0] and stripped.startswith('}'):
+            stack.pop()
+            continue
+        if stripped == 'Impl {':
+            saw_impl = True
+            stack.append([indent, 'Impl', False])
+        elif stripped == 'TyAlias {':
+            stack.append([indent, 'TyAlias', False])
+        elif stack and stack[-1][1] == 'Impl' and indent == stack[-1][0] + 4 and stripped.startswith('items: ['):
+            saw_items = True
+            stack[-1][2] = True
+        elif stripped == 'kind: TraitObject(':
+            in_ty_alias = any(frame[1] == 'TyAlias' for frame in stack)
+            in_impl_hdr = bool(stack) and stack[-1][1] == 'Impl' and not stack[-1][2]
+            if in_ty_alias or in_impl_hdr:
+                scope = 'TyAlias' if in_ty_alias else 'Impl'
+                raise RuntimeError(
+                    f'check_public_coverage: compiler-expanded `{profile}` AST contains unsupported '
+                    f'trait-object `{scope}` (ast-tree line {lineno})'
+                )
+    _require(
+        not stack and saw_root_close,
+        f'compiler-expanded `{profile}` ast-tree truncated or unclosed (remaining_scopes={len(stack)}, saw_root_close={saw_root_close})',
+    )
+    if require_canary:
+        _require(
+            saw_impl and saw_items,
+            f'compiler-expanded `{profile}` ast-tree canary failed (saw_impl={saw_impl}, saw_items={saw_items})',
+        )
 
 
 _ALLOWED_ASM_INCLUDE_LINE_RE = re.compile(
@@ -1351,7 +1349,14 @@ def run_rustdoc_json_profiles(
             )
             if dev_exp.returncode != 0:
                 raise RuntimeError(f'check_public_coverage: dev unpretty=expanded ({target}) failed (rc={dev_exp.returncode}):\n{dev_exp.stderr[-2000:]}')
-            _assert_expanded_no_dyn_impl(dev_exp.stdout, profile=f'{target}/dev-expanded')
+            dev_ast = subprocess.run(
+                ['cargo', f'+{tc}', 'rustc', '-p', 'blake3-servil-core', '--lib', '--offline',
+                 '--target', target, '--target-dir', str(target_dir), '--', '-Z', 'unpretty=ast-tree,expanded'],
+                cwd=stage, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            if dev_ast.returncode != 0:
+                raise RuntimeError(f'check_public_coverage: dev unpretty=ast-tree,expanded ({target}) failed (rc={dev_ast.returncode}):\n{dev_ast.stderr[-2000:]}')
+            _assert_ast_tree_no_dyn_impl(dev_ast.stdout, profile=f'{target}/dev-expanded')
 
             # Feed non-doc `dev` expanded output through rustdoc JSON so items gated on
             # `#[cfg(all(not(doc), debug_assertions))]` are visible to the gate too.
@@ -1399,7 +1404,14 @@ def run_rustdoc_json_profiles(
             )
             if rel_exp.returncode != 0:
                 raise RuntimeError(f'check_public_coverage: release unpretty=expanded ({target}) failed (rc={rel_exp.returncode}):\n{rel_exp.stderr[-2000:]}')
-            _assert_expanded_no_dyn_impl(rel_exp.stdout, profile=f'{target}/release')
+            rel_ast = subprocess.run(
+                ['cargo', f'+{tc}', 'rustc', '-p', 'blake3-servil-core', '--lib', '--offline', '--release',
+                 '--target', target, '--target-dir', str(target_dir), '--', '-C', 'panic=abort', '-Z', 'unpretty=ast-tree,expanded'],
+                cwd=stage, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            if rel_ast.returncode != 0:
+                raise RuntimeError(f'check_public_coverage: release unpretty=ast-tree,expanded ({target}) failed (rc={rel_ast.returncode}):\n{rel_ast.stderr[-2000:]}')
+            _assert_ast_tree_no_dyn_impl(rel_ast.stdout, profile=f'{target}/release')
             _verify_generated_asm_includes(target_dir, target)
 
             exp_rs = Path(td) / f'expanded_release_{target}.rs'
@@ -1427,172 +1439,6 @@ def run_rustdoc_json_profiles(
         return results
 
 
-# --- Minimal Rust-syntax helpers (used only on `rustc -Z unpretty=expanded` and Charon paths) ---
-
-_NON_ASCII_RUST_WS_RE = re.compile(r'[\u0085\u200e\u200f\u2028\u2029\ufeff\u202a-\u202e\u2066-\u2069]')
-
-def _reject_bom_or_shebang(text: str) -> None:
-    """Reject UTF-8 BOM, Rust shebang lines (`#!...` other than `#![...]`), and
-    non-ASCII Rust Pattern_White_Space / Unicode bidi/format characters (such as
-    U+200E LEFT-TO-RIGHT MARK) that `rustc` treats as whitespace/invisible."""
-    _require(not text.startswith('\ufeff'), 'unsupported UTF-8 BOM in Rust source')
-    _require(
-        not (text.startswith('#!') and not text.startswith('#![')),
-        'unsupported Rust shebang line (`#!...`) in Rust source',
-    )
-    _require(
-        not text.lstrip(' \t\r\n').startswith('---'),
-        'unsupported Rust frontmatter (`---`) in Rust source',
-    )
-    m_ws = _NON_ASCII_RUST_WS_RE.search(text)
-    _require(
-        m_ws is None,
-        f'unsupported non-ASCII whitespace or Unicode format character U+{ord(m_ws.group(0)):04X} in Rust source' if m_ws else '',
-    )
-
-def mask_rust_code(text: str) -> str:
-    """Replace Rust comments and string/char literal contents with spaces while
-    preserving exact line/column structure (and preserving lifetimes like `'a`)."""
-    _reject_bom_or_shebang(text)
-    out: list[str] = []
-    i, n = 0, len(text)
-    block_depth = 0
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ''
-        if block_depth > 0:
-            if ch == '/' and nxt == '*':
-                block_depth += 1
-                out.append('  ')
-                i += 2
-            elif ch == '*' and nxt == '/':
-                block_depth -= 1
-                out.append('  ')
-                i += 2
-            else:
-                out.append('\n' if ch == '\n' else ' ')
-                i += 1
-            continue
-        if ch == '/' and nxt == '/':
-            while i < n and text[i] not in ('\n', '\r'):
-                out.append(' ')
-                i += 1
-            continue
-        if ch == '/' and nxt == '*':
-            block_depth = 1
-            out.append('  ')
-            i += 2
-            continue
-        # Raw strings: `r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`.
-        if ch in ('r', 'b', 'c'):
-            raw_start = i
-            if ch in ('b', 'c') and nxt == 'r':
-                r_idx = i + 1
-            elif ch == 'r':
-                r_idx = i
-            else:
-                r_idx = -1
-            if r_idx != -1 and (raw_start == 0 or not (text[raw_start - 1].isalnum() or text[raw_start - 1] in "_'")):
-                h = r_idx + 1
-                while h < n and text[h] == '#':
-                    h += 1
-                if h < n and text[h] == '"':
-                    hashes = h - (r_idx + 1)
-                    out.append(' ' * (h - i + 1))
-                    i = h + 1
-                    closing = '"' + ('#' * hashes)
-                    while i < n:
-                        if text.startswith(closing, i):
-                            out.append(' ' * len(closing))
-                            i += len(closing)
-                            break
-                        out.append('\n' if text[i] == '\n' else ' ')
-                        i += 1
-                    while i < n and (text[i].isalnum() or text[i] == '_'):
-                        out.append(' ')
-                        i += 1
-                    continue
-        if ch == '"':
-            out.append('"')
-            i += 1
-            while i < n:
-                sc = text[i]
-                if sc == '\\' and i + 1 < n:
-                    if text[i + 1] == '\n':
-                        out.append(' \n')
-                    else:
-                        out.append('  ')
-                    i += 2
-                elif sc == '"':
-                    out.append('"')
-                    i += 1
-                    break
-                else:
-                    out.append('\n' if sc == '\n' else ' ')
-                    i += 1
-            while i < n and (text[i].isalnum() or text[i] == '_'):
-                out.append(' ')
-                i += 1
-            continue
-        if ch == "'":
-            # Distinguish char literal (`'a'`, `'\n'`, `'\''`, `'\\'`) from lifetime (`'a`, `'_`).
-            # Preserve benign alnum/underscore char literals verbatim (so `Prepared<'b'>` matches rustdoc),
-            # and replace delimiter/escape char literals with same-length `'?'` / `'??'` tokens.
-            if nxt == '\\' and i + 2 < n:
-                j = i + 2
-                if text[j] in ("'", '"', '\\'):
-                    j += 1
-                while j < n and text[j] != "'" and text[j] != '\n':
-                    j += 1
-                if j < n and text[j] == "'":
-                    span = j - i + 1
-                    out.append("'" + ('?' * max(1, span - 2)) + "'")
-                    i = j + 1
-                    while i < n and (text[i].isalnum() or text[i] == '_'):
-                        out.append(' ')
-                        i += 1
-                    continue
-            elif i + 2 < n and text[i + 2] == "'" and nxt != '\n':
-                if nxt not in '\'"\\{}()[];,/<>\r\n':
-                    out.append(text[i:i + 3])
-                else:
-                    out.append("'?'")
-                i += 3
-                while i < n and (text[i].isalnum() or text[i] == '_'):
-                    out.append(' ')
-                    i += 1
-                continue
-            elif nxt.isalpha() or nxt == '_':
-                # Consume Rust lifetime `'ident` atomically so `'r"..."` / `'br"..."` / `'cr"..."`
-                # can never be misread as `'` followed by a raw/byte/c string literal.
-                j = i + 1
-                while j < n and (text[j].isalnum() or text[j] == '_'):
-                    j += 1
-                out.append(text[i:j])
-                i = j
-                continue
-        out.append(ch)
-        i += 1
-    _require(block_depth == 0, 'unterminated Rust block comment')
-    masked_out = ''.join(out)
-    m_non_ascii = re.search(r'[^\x00-\x7f]', masked_out)
-    _require(
-        m_non_ascii is None,
-        f'unsupported non-ASCII character U+{ord(m_non_ascii.group(0)):04X} outside comments/strings in Rust source' if m_non_ascii else '',
-    )
-    return masked_out
-
-def _find_matching_brace(text: str, open_idx: int) -> int:
-    _require(open_idx < len(text) and text[open_idx] == '{', 'expected `{`')
-    depth = 0
-    for i in range(open_idx, len(text)):
-        if text[i] == '{':
-            depth += 1
-        elif text[i] == '}':
-            depth -= 1
-            if depth == 0:
-                return i
-    raise RuntimeError('check_public_coverage: unterminated `{` block in Rust source')
 
 def _split_top_level_commas(expr: str) -> list[str]:
     parts: list[str] = []
@@ -1614,118 +1460,8 @@ def _split_top_level_commas(expr: str) -> list[str]:
         parts.append(''.join(cur).strip())
     return [p for p in parts if p]
 
-def _parse_impl_header(code: str, start: int) -> tuple[str, str, str, int] | None:
-    """Parse an `impl<...> Target [where ...] {` header starting at `impl`,
-    preserving `;` inside array types such as `[u8; 128]` and ignoring `<`/`>`
-    comparison/shift operators inside `(...)`, `[...]`, and const-generic `{...}`.
-    Returns `(head, generics_raw, where_clause, brace_index)`."""
-    n = len(code)
-    j = start + 4
-    while j < n and code[j].isspace():
-        j += 1
-    generics_raw = ''
-    if j < n and code[j] == '<':
-        g_start = j + 1
-        ang = 0
-        br = 0
-        while j < n:
-            ch = code[j]
-            if ch == '-' and j + 1 < n and code[j + 1] == '>':
-                j += 2
-                continue
-            if ch in '([{':
-                br += 1
-            elif ch in ')]}':
-                br = max(0, br - 1)
-            elif br == 0 and ch == '<':
-                ang += 1
-            elif br == 0 and ch == '>':
-                ang -= 1
-                if ang == 0:
-                    generics_raw = code[g_start:j]
-                    j += 1
-                    break
-            j += 1
-        while j < n and code[j].isspace():
-            j += 1
-    head_start = j
-    br_depth = 0
-    ang_depth = 0
-    while j < n:
-        ch = code[j]
-        if ch == '-' and j + 1 < n and code[j + 1] == '>':
-            j += 2
-            continue
-        if ch in '([':
-            br_depth += 1
-        elif ch in ')]':
-            br_depth = max(0, br_depth - 1)
-        elif br_depth == 0 and ch == '<':
-            ang_depth += 1
-        elif br_depth == 0 and ch == '>' and ang_depth > 0:
-            ang_depth -= 1
-        elif br_depth == 0 and ang_depth == 0 and ch == '{':
-            raw_head = code[head_start:j]
-            m_w = re.search(r'\bwhere\b', raw_head)
-            if m_w:
-                head = raw_head[:m_w.start()].strip()
-                where_clause = raw_head[m_w.end():].strip()
-            else:
-                head = raw_head.strip()
-                where_clause = ''
-            return head, generics_raw, where_clause, j
-        elif br_depth == 0 and ch == '{' and ang_depth > 0:
-            # Const generic block inside `<...>` (e.g. `Foo<{ 1 > 0 }>`).
-            j = _find_matching_brace(code, j) + 1
-            continue
-        elif br_depth == 0 and ang_depth == 0 and ch == ';':
-            return None
-        j += 1
-    return None
-
-def _is_item_start_before(code: str, pos: int) -> bool:
-    """Return True if `pos` is preceded only by start-of-file, `;`, `{`, `}`, `]`,
-    or item modifiers/visibility (`pub`, `pub(...)`, `unsafe`, `const`, `async`, `default`)."""
-    k = pos - 1
-    while k >= 0:
-        while k >= 0 and code[k].isspace():
-            k -= 1
-        if k < 0 or code[k] in ';{}]':
-            return True
-        if code[k] == ')':
-            # Allow `pub(...)` visibility prefix right before an item keyword.
-            d = 1
-            q = k - 1
-            while q >= 0 and d > 0:
-                if code[q] == ')':
-                    d += 1
-                elif code[q] == '(':
-                    d -= 1
-                q -= 1
-            if d == 0:
-                r = q
-                while r >= 0 and code[r].isspace():
-                    r -= 1
-                if r >= 2 and code[r - 2:r + 1] == 'pub' and (r == 2 or not (code[r - 3].isalnum() or code[r - 3] == '_')):
-                    k = r - 3
-                    continue
-            return False
-        matched_kw = False
-        for kw in ('unsafe', 'default', 'const', 'async', 'pub'):
-            kl = len(kw)
-            if k >= kl - 1 and code[k - kl + 1:k + 1] == kw and (
-                k == kl - 1 or not (code[k - kl].isalnum() or code[k - kl] == '_')
-            ):
-                k -= kl
-                matched_kw = True
-                break
-        if matched_kw:
-            continue
-        return False
-    return True
 
 def _strip_generics(type_expr: str) -> str:
-    """Strip `<...>` lifetime/generic arguments from a Rust type head (used for inherent type name lookup)."""
     out: list[str] = []
     depth = 0
     for ch in type_expr:
@@ -1737,139 +1473,6 @@ def _strip_generics(type_expr: str) -> str:
             out.append(ch)
     return ''.join(out).strip()
 
-
-
-def _mask_lean_comments(text: str) -> str:
-    """Mask Lean 4 comments (`--`, nested `/- ... -/`), raw strings (`r#"..."#`,
-    `r##"..."##`), ordinary strings (`"..."`), and char literals (`'...'`) atomically
-    so literals and comments can never supply theorem/unfold/symbol evidence."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    depth = 0
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ''
-        if depth > 0:
-            if ch == '/' and nxt == '-':
-                depth += 1
-                out.append('  ')
-                i += 2
-            elif ch == '-' and nxt == '/':
-                depth -= 1
-                out.append('  ')
-                i += 2
-            else:
-                out.append('\n' if ch == '\n' else ' ')
-                i += 1
-            continue
-        if ch == '/' and nxt == '-':
-            depth = 1
-            out.append('  ')
-            i += 2
-            continue
-        if ch == '-' and nxt == '-':
-            while i < n and text[i] != '\n':
-                out.append(' ')
-                i += 1
-            continue
-        # Lean 4 raw string literal: `r#"..."#`, `r##"..."##`, etc.
-        if ch == 'r' and nxt == '#' and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in '_.\'!?«»')):
-            j = i + 1
-            while j < n and text[j] == '#':
-                j += 1
-            if j < n and text[j] == '"':
-                hashes = j - (i + 1)
-                closing = '"' + ('#' * hashes)
-                end_pos = text.find(closing, j + 1)
-                _require(end_pos != -1, 'unterminated Lean raw string literal')
-                span_end = end_pos + len(closing)
-                out.append(''.join('\n' if c == '\n' else ' ' for c in text[i:span_end]))
-                i = span_end
-                continue
-        if ch == '«':
-            end_q = text.find('»', i + 1)
-            _require(end_q != -1, 'unterminated Lean «...» identifier')
-            _require('\n' not in text[i:end_q], 'newline inside Lean «...» identifier')
-            out.append(text[i:end_q + 1])
-            i = end_q + 1
-            continue
-        if ch == '`':
-            raise RuntimeError(
-                'check_public_coverage: unsupported Lean syntax/name quotation (backtick) in compiled proof module'
-            )
-        if ch == '!':
-            # Reject Lean interpolated strings (`s!"..."`, `s! "..."`, `s! /- gap -/ "..."`,
-            # `m! ...`, `f! ...`, or any macro `!` followed across whitespace/comments by `"` or `r#`).
-            k = i + 1
-            while k < n:
-                if text[k].isspace():
-                    k += 1
-                elif text[k] == '-' and k + 1 < n and text[k + 1] == '-':
-                    while k < n and text[k] != '\n':
-                        k += 1
-                elif text[k] == '/' and k + 1 < n and text[k + 1] == '-':
-                    cdepth = 1
-                    k += 2
-                    while k < n and cdepth > 0:
-                        if text[k] == '/' and k + 1 < n and text[k + 1] == '-':
-                            cdepth += 1
-                            k += 2
-                        elif text[k] == '-' and k + 1 < n and text[k + 1] == '/':
-                            cdepth -= 1
-                            k += 2
-                        else:
-                            k += 1
-                else:
-                    break
-            if k < n and (text[k] == '"' or (text[k] == 'r' and k + 1 < n and text[k + 1] == '#')):
-                raise RuntimeError(
-                    'check_public_coverage: unsupported Lean interpolated string (`! ... "..."`) in compiled proof module'
-                )
-        if ch == '"':
-            out.append('"')
-            i += 1
-            while i < n:
-                sc = text[i]
-                if sc == '\\' and i + 1 < n:
-                    out.append(' \n' if text[i + 1] == '\n' else '  ')
-                    i += 2
-                elif sc == '"':
-                    out.append('"')
-                    i += 1
-                    break
-                else:
-                    out.append('\n' if sc == '\n' else ' ')
-                    i += 1
-            continue
-        if ch == "'" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in '_«»')):
-            if nxt == '\\' and i + 2 < n:
-                j = i + 2
-                if text[j] in ("'", '"', '\\'):
-                    j += 1
-                while j < n and text[j] != "'" and text[j] != '\n':
-                    j += 1
-                if j < n and text[j] == "'":
-                    out.append(' ' * (j - i + 1))
-                    i = j + 1
-                    continue
-            elif i + 2 < n and text[i + 2] == "'" and nxt != '\n':
-                out.append('   ')
-                i += 3
-                continue
-        out.append(ch)
-        i += 1
-    _require(depth == 0, 'unterminated Lean block comment')
-    masked_out = ''.join(out)
-    _require(
-        not re.search(r'\bdbg_trace\b', masked_out),
-        'unsupported `dbg_trace` (non-`!` interpolated string) in compiled proof module',
-    )
-    return masked_out
-
-
-_GENERATED_AARCH64_MODS = frozenset({
-    'Api/Types', 'Api/Funs', 'Signatures', 'Blake3', 'Theorems', 'ChunkSteps',
-})
 _SUITE_LEAN_PREFIX = {
     'aarch64': 'actual_api',
     'batch': 'batch_api',
@@ -1882,340 +1485,6 @@ _SUITE_LEAN_PREFIX = {
     'range': 'range_api',
     'tree': 'tree_api',
 }
-
-
-def _suite_lean_sources(api_dir: Path, suite: str, mod: object) -> tuple[list[str], list[str]]:
-    """Return `(proof_texts, signature_texts)` containing ONLY the comment-masked
-    compiled modules listed in `mod.MODULES` (plus `mod.SIGNATURES` if defined).
-    Excludes generated/spec-copied AArch64 modules BEFORE any local lookup so
-    colliding stray files (`Signatures.lean`, `Api/Funs.lean`, `Blake3.lean`, etc.)
-    under `tools/verify/api/` can never supply evidence."""
-    mods = getattr(mod, 'MODULES', None)
-    _require(bool(mods), f'suite {suite!r} driver is missing compiled MODULES list')
-    dir_attrs = [getattr(mod, a) for a in dir(mod) if a.endswith('_DIR') and isinstance(getattr(mod, a), Path)]
-    base_dir = dir_attrs[0] if dir_attrs else api_dir
-
-    proof_texts: list[str] = []
-    for mod_name in mods:
-        _require(isinstance(mod_name, str), f'suite {suite!r} has non-string MODULES entry {mod_name!r}')
-        if suite == 'aarch64' and mod_name in _GENERATED_AARCH64_MODS:
-            continue
-        p = base_dir / f'{mod_name}.lean'
-        if not p.is_file():
-            p = base_dir / (mod_name.replace('.', '/') + '.lean')
-        _require(p.is_file(), f'compiled module `{mod_name}` missing at {p} for suite {suite!r}')
-        proof_texts.append(_mask_lean_comments(p.read_text(encoding='utf-8')))
-
-    sig_texts: list[str] = []
-    sig = getattr(mod, 'SIGNATURES', None)
-    if isinstance(sig, str) and sig.strip():
-        sig_texts.append(_mask_lean_comments(sig))
-    return proof_texts, sig_texts
-
-
-def _find_depth0_assign(txt: str, start: int) -> int:
-    """Find the first `:=` at bracket depth 0 starting at `start` (skipping `:=`
-    inside `{ x with f := v }` struct updates or `(let ... := ...)` subterms)."""
-    depth = 0
-    i, n = start, len(txt)
-    while i + 1 < n:
-        ch = txt[i]
-        if ch == '«':
-            end_q = txt.find('»', i + 1)
-            _require(end_q != -1, 'unterminated Lean «...» identifier')
-            i = end_q + 1
-            continue
-        if ch in '([{':
-            depth += 1
-        elif ch in ')]}':
-            depth = max(0, depth - 1)
-        elif depth == 0 and ch == ':' and txt[i + 1] == '=':
-            return i
-        i += 1
-    return -1
-
-
-_LEAN_ID_SEG = r"(?:«[^»]+»|[^\W\d][\w'!?]*)"
-_LEAN_QNAME = rf'{_LEAN_ID_SEG}(?:\.{_LEAN_ID_SEG})*'
-
-
-def _unquote_lean_qname(qname: str) -> str:
-    return '.'.join(seg[1:-1] if (seg.startswith('«') and seg.endswith('»')) else seg for seg in qname.split('.'))
-
-
-_LEAN_CMD_ALTS = (
-    r'theorem|lemma|example|def|abbrev|opaque|axiom|inductive|structure|class|instance|'
-    r'namespace|section|end|open|variable|universe|attribute|export|mutual|'
-    r'run_cmd|run_elab|run_meta|macro|macro_rules|syntax|elab|elab_rules|notation|'
-    r'infix|infixl|infixr|prefix|postfix|declare_syntax_cat|initialize|builtin_initialize|'
-    r'register_simp_attr|deriving|import|set_option|#[A-Za-z_][A-Za-z0-9_]*'
-)
-_DECL_MODIFIERS = frozenset({
-    'private', 'protected', 'noncomputable', 'unsafe', 'partial', 'nonrec', 'local', 'scoped', 'public', 'meta',
-})
-_TOP_DECL_OR_CMD_RE = re.compile(
-    rf'^(?:@\[[^\]]*\]\s*)*'
-    rf'(?:(?:private|protected|noncomputable|partial|unsafe|nonrec|scoped|local|public|meta)\s+)*'
-    rf'(?:{_LEAN_CMD_ALTS})\b'
-)
-# Unified mid-line command boundary (same grammar minus `end`/`open`/`in`-style tactic tokens
-# that can appear inside proof terms; `initialize` IS included here!).
-_MIDLINE_CMD_ALTS = (
-    r'theorem|lemma|example|def|abbrev|opaque|axiom|inductive|structure|class|instance|'
-    r'namespace|section|run_cmd|run_elab|run_meta|macro|macro_rules|syntax|elab|elab_rules|'
-    r'notation|infix|infixl|infixr|prefix|postfix|declare_syntax_cat|initialize|builtin_initialize|'
-    r'register_simp_attr|deriving|set_option|#[A-Za-z_][A-Za-z0-9_]*'
-)
-_MIDLINE_CMD_RE = re.compile(rf"(?<![\w.'!?«»])(?:{_MIDLINE_CMD_ALTS})(?![\w.'!?«»])")
-_ALLOWED_COL0_PROOF_LINE_RE = re.compile(r'^(?:termination_by|decreasing_by|omit\b|@\[)')
-_NS_OPEN_RE = re.compile(rf'^namespace\s+({_LEAN_QNAME})(?=\s|$)')
-_SEC_OPEN_RE = re.compile(
-    rf'^(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|partial|nonrec|local|scoped|public|meta)\s+)*'
-    rf'(section)(?:\s+({_LEAN_QNAME}))?(?=\s|$)'
-)
-_MUTUAL_OPEN_RE = re.compile(r'^mutual(?:\s|$)')
-_BLOCK_END_RE = re.compile(rf'^end(?:\s+({_LEAN_QNAME}))?(?=\s|$)')
-_MODULE_HDR_RE = re.compile(r'^module(?![\w.\'!?«»])')
-_THM_LINE_RE = re.compile(
-    rf'^(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|partial|nonrec|local|scoped|public|meta)\s+)*'
-    rf'(theorem|lemma)\s+({_LEAN_QNAME})(?=[\s:({{\[])'
-)
-
-
-def _decl_modifiers_before(txt: str, kw_pos: int) -> set[str]:
-    """Walk backwards from a declaration/section keyword across arbitrary whitespace,
-    balanced `@[...]` attribute blocks (including multi-line and nested brackets),
-    and Lean declaration modifiers; return the set of attached modifiers."""
-    mods: set[str] = set()
-    p = kw_pos
-    while p > 0:
-        while p > 0 and txt[p - 1].isspace():
-            p -= 1
-        if p == 0:
-            break
-        if txt[p - 1] == ']':
-            depth = 1
-            q = p - 2
-            while q >= 0 and depth > 0:
-                if txt[q] == ']':
-                    depth += 1
-                elif txt[q] == '[':
-                    depth -= 1
-                q -= 1
-            if depth == 0 and q >= 0 and txt[q] == '@':
-                p = q
-                continue
-            break
-        q = p
-        while q > 0 and (txt[q - 1].isalnum() or txt[q - 1] in "_'"):
-            q -= 1
-        tok = txt[q:p]
-        if tok in _DECL_MODIFIERS and (q == 0 or txt[q - 1] not in '.«»'):
-            mods.add(tok)
-            p = q
-            continue
-        break
-    return mods
-_LEAN_QNAME_TOKEN_RE = re.compile(rf'(?<![\w.\'!?«»])({_LEAN_QNAME})(?![\w.\'!?«»])')
-
-
-def _extract_lean_qnames(text: str) -> set[str]:
-    """Extract whole Lean qualified identifier tokens (unquoting `«...»` per segment
-    ONLY on exact parsed qnames so `«initialize-aux»` stays `'initialize-aux'` and
-    NEVER matches `'initialize'`, while `«initialize»` matches `'initialize'`)."""
-    return {_unquote_lean_qname(m.group(1)) for m in _LEAN_QNAME_TOKEN_RE.finditer(text)}
-
-
-def _truncate_at_midline_command(proof_body: str) -> str:
-    """Truncate a proof body at any column-0 non-tactic command line OR any depth-0
-    mid-line Lean declaration/command (skipping `«...»` quoted identifiers atomically)."""
-    lines = proof_body.splitlines(keepends=True)
-    kept: list[str] = []
-    for i_ln, ln in enumerate(lines):
-        if i_ln > 0 and ln and ln[0] not in (' ', '\t', '\r', '\n'):
-            if not _ALLOWED_COL0_PROOF_LINE_RE.match(ln):
-                break
-        kept.append(ln)
-    body = ''.join(kept)
-    depth = 0
-    n = len(body)
-    i = 0
-    while i < n:
-        ch = body[i]
-        if ch == '«':
-            end_q = body.find('»', i + 1)
-            _require(end_q != -1, 'unterminated Lean «...» identifier')
-            i = end_q + 1
-            continue
-        if ch in '([{':
-            depth += 1
-            i += 1
-            continue
-        if ch in ')]}':
-            depth = max(0, depth - 1)
-            i += 1
-            continue
-        if depth == 0:
-            m = _MIDLINE_CMD_RE.match(body, i)
-            if m and (i == 0 or not re.match(r"[\w.'!?«»]", body[i - 1])):
-                return body[:i]
-        i += 1
-    return body
-
-
-def _extract_lean_theorems(txt: str) -> dict[str, tuple[str, str]]:
-    """Parse `theorem`/`lemma` declarations in a comment/string-masked Lean file,
-    tracking the exact enclosing `namespace`/`section`/`end` stack (regardless of
-    leading indentation), full Lean identifiers including `'` and `«...»`, and
-    exact proof-body boundaries terminated by any subsequent declaration/command
-    (including `example`)."""
-    lines = txt.splitlines(keepends=True)
-    offsets: list[int] = []
-    pos = 0
-    for ln in lines:
-        offsets.append(pos)
-        pos += len(ln)
-
-    stack: list[tuple[str, list[str], bool]] = []
-    decls: list[tuple[int, str, int]] = []
-    top_cmd_lines: list[int] = []
-    is_module = False
-    saw_first_line = False
-
-    for idx, raw_line in enumerate(lines):
-        stripped = raw_line.lstrip(' \t').rstrip('\r\n')
-        if not stripped:
-            continue
-        lead = len(raw_line) - len(raw_line.lstrip(' \t'))
-        if not saw_first_line:
-            saw_first_line = True
-            m_mod = _MODULE_HDR_RE.match(stripped)
-            if m_mod:
-                is_module = True
-                rest = stripped[m_mod.end():]
-                rest_stripped = rest.lstrip(' \t')
-                if not rest_stripped:
-                    continue
-                lead += m_mod.end() + (len(rest) - len(rest_stripped))
-                stripped = rest_stripped
-        if _TOP_DECL_OR_CMD_RE.match(stripped):
-            top_cmd_lines.append(idx)
-        m_ns = _NS_OPEN_RE.match(stripped)
-        if m_ns:
-            stack.append(('ns', _unquote_lean_qname(m_ns.group(1)).split('.'), False))
-            continue
-        m_sec = _SEC_OPEN_RE.match(stripped)
-        if m_sec:
-            sec_kw_pos = offsets[idx] + lead + m_sec.start(1)
-            sec_is_pub = 'public' in _decl_modifiers_before(txt, sec_kw_pos)
-            name = _unquote_lean_qname(m_sec.group(2)) if m_sec.group(2) else ''
-            stack.append(('sec', name.split('.') if name else [], sec_is_pub))
-            continue
-        if _MUTUAL_OPEN_RE.match(stripped):
-            stack.append(('mutual', [], False))
-            continue
-        m_end = _BLOCK_END_RE.match(stripped)
-        if m_end:
-            end_name = _unquote_lean_qname(m_end.group(1)) if m_end.group(1) else ''
-            if stack:
-                if not end_name:
-                    stack.pop()
-                else:
-                    end_parts = end_name.split('.')
-                    kind, parts, is_pub = stack[-1]
-                    if parts == end_parts:
-                        stack.pop()
-                    elif kind == 'ns' and len(end_parts) < len(parts) and parts[-len(end_parts):] == end_parts:
-                        stack[-1] = (kind, parts[:-len(end_parts)], is_pub)
-                    else:
-                        raise RuntimeError(
-                            f'check_public_coverage: mismatched Lean `end {end_name}` (expected {parts!r})'
-                        )
-            elif end_name:
-                raise RuntimeError(
-                    f'check_public_coverage: unmatched Lean `end {end_name}` with empty scope stack'
-                )
-            continue
-        m_thm = _THM_LINE_RE.match(stripped)
-        if m_thm:
-            kw_abs_pos = offsets[idx] + lead + m_thm.start(1)
-            mods = _decl_modifiers_before(txt, kw_abs_pos)
-            if 'private' in mods:
-                continue
-            if is_module and 'public' not in mods and not any(pub for _, _, pub in stack):
-                continue
-            decl_name = _unquote_lean_qname(m_thm.group(2))
-            ns_parts = [p for kind, pts, _ in stack if kind == 'ns' for p in pts]
-            full_name = '.'.join(ns_parts + [decl_name]) if ns_parts else decl_name
-            decls.append((idx, full_name, offsets[idx] + lead + m_thm.end()))
-
-    out: dict[str, tuple[str, str]] = {}
-    for line_idx, full_name, header_start in decls:
-        next_end = len(txt)
-        for cmd_line in top_cmd_lines:
-            if cmd_line > line_idx:
-                next_end = offsets[cmd_line]
-                break
-        assign_idx = _find_depth0_assign(txt, header_start)
-        if assign_idx == -1 or assign_idx >= next_end:
-            continue
-        stmt = txt[header_start:assign_idx]
-        proof_body = _truncate_at_midline_command(txt[assign_idx + 2:next_end])
-        _require(full_name not in out, f'duplicate Lean theorem/lemma `{full_name}`')
-        out[full_name] = (stmt, proof_body)
-    return out
-
-
-def _extract_unfold_targets(proof_body: str) -> set[str]:
-    """Extract ONLY the exact Lean identifiers passed as targets to `unfold` tactics
-    in `proof_body`, skipping `«...»` quoted identifiers atomically so a quoted local
-    name like `«unfold block.Batch.part here»` is NEVER parsed as an `unfold` tactic."""
-    targets: set[str] = set()
-    id_re = re.compile(rf'^{_LEAN_QNAME}$')
-    i, n = 0, len(proof_body)
-    while i < n:
-        if proof_body[i] == '«':
-            end_q = proof_body.find('»', i + 1)
-            _require(end_q != -1, 'unterminated Lean «...» identifier in proof body')
-            i = end_q + 1
-            continue
-        if proof_body.startswith('unfold', i):
-            prev_ok = (i == 0 or not re.match(r"[\w.'!?«»]", proof_body[i - 1]))
-            nxt_idx = i + 6
-            nxt_ok = (nxt_idx < n and proof_body[nxt_idx].isspace())
-            if prev_ok and nxt_ok:
-                tail = proof_body[nxt_idx:]
-                line_part = re.split(r'[\n\r;|·]|<;>|:=', tail, maxsplit=1)[0]
-                for tok in line_part.split():
-                    if tok == 'at':
-                        break
-                    if not id_re.match(tok):
-                        break
-                    targets.add(_unquote_lean_qname(tok))
-                i = nxt_idx
-                continue
-        i += 1
-    return targets
-
-
-def _find_sig_check_statement(sig_texts: list[str], full_claim: str) -> str | None:
-    """Locate an EXACT qualified `#check (@<full_claim> : ...)` in compiled signature text
-    using exact Lean qualified identifier matching (without lossy guillemet stripping)."""
-    chk_re = re.compile(rf'#check\s+\(@({_LEAN_QNAME})\s*:')
-    for txt in sig_texts:
-        for m in chk_re.finditer(txt):
-            if _unquote_lean_qname(m.group(1)) != full_claim:
-                continue
-            open_p = txt.index('(', m.start())
-            depth = 0
-            for idx in range(open_p, len(txt)):
-                if txt[idx] == '(':
-                    depth += 1
-                elif txt[idx] == ')':
-                    depth -= 1
-                    if depth == 0:
-                        return txt[m.end():idx]
-    return None
 
 
 def _split_charon_segments(path: str) -> list[str]:
@@ -2502,8 +1771,8 @@ def _verify_entry_correspondence(
     # 3. `lean_symbol` must match `rel_def` (with explicit checked exceptions).
     if item == 'method:throughput::Batch::part':
         _require(
-            entry.lean_symbol == 'block.Prepared.part.default' and 'block.Batch.part' in entry.unfolds,
-            f'{item}: delegated Part::part entry must reference `block.Prepared.part.default` and unfold `block.Batch.part`',
+            entry.lean_symbol == 'block.Prepared.part.default',
+            f'{item}: delegated Part::part entry must reference `block.Prepared.part.default`',
         )
     elif entry.suite == 'aarch64' and rel_def.startswith('throughput.') and entry.lean_symbol == rel_def[len('throughput.'):]:
         pass
@@ -2522,135 +1791,19 @@ _PREPARED_AS_PART_CONCRETE_TUPLES: frozenset[tuple[str, ...]] = frozenset({
 })
 
 
-class _KernelExport:
-    """Strict `lean4export` 3.1.0 NDJSON reader preserving exact declaration tags
-    (`def` vs `opaque` vs `axiom` vs `thm`) and structured Lean name component tuples
-    (`tuple[str | int, ...]`, never flattening with `'.'.join`)."""
-
-    def __init__(self, path: Path) -> None:
-        self.names: dict[int, tuple[str | int, ...]] = {0: ()}
-        self.exprs: dict[int, tuple] = {}
-        self.defs: dict[tuple[str | int, ...], int] = {}
-        self.thms: dict[tuple[str | int, ...], int] = {}
-        self.seen_decls: dict[tuple[str | int, ...], str] = {}
-        saw_meta = False
-        with path.open('r', encoding='utf-8') as fh:
-            for lineno, raw in enumerate(fh, 1):
-                line = raw.strip()
-                if not line:
-                    continue
-                rec = json.loads(line)
-                _require(isinstance(rec, dict), f'malformed NDJSON record at {path}:{lineno}')
-                if 'meta' in rec:
-                    meta = rec['meta']
-                    _require(isinstance(meta, dict), f'malformed meta record at {path}:{lineno}')
-                    exp = meta.get('exporter')
-                    fmt = meta.get('format')
-                    _require(
-                        isinstance(exp, dict) and exp.get('name') == 'lean4export',
-                        f'unexpected lean4export exporter metadata {exp!r} in {path}',
-                    )
-                    _require(
-                        isinstance(fmt, dict) and fmt.get('version') == '3.1.0',
-                        f'unsupported lean4export format version {fmt!r} in {path} (expected 3.1.0)',
-                    )
-                    saw_meta = True
-                    continue
-                if 'in' in rec:
-                    idx = rec['in']
-                    _require(type(idx) is int and idx > 0 and idx not in self.names, f'invalid name index `{idx}` at {path}:{lineno}')
-                    if 'str' in rec:
-                        srec = rec['str']
-                        pre, seg = srec['pre'], srec['str']
-                        _require(pre in self.names and type(seg) is str, f'malformed str name at {path}:{lineno}')
-                        self.names[idx] = self.names[pre] + (seg,)
-                    elif 'num' in rec:
-                        nrec = rec['num']
-                        pre, seg = nrec['pre'], nrec['i']
-                        _require(pre in self.names and type(seg) is int, f'malformed num name at {path}:{lineno}')
-                        self.names[idx] = self.names[pre] + (seg,)
-                    else:
-                        raise RuntimeError(f'check_public_coverage: unknown name record {sorted(rec)!r} at {path}:{lineno}')
-                    continue
-                if 'ie' in rec:
-                    ie = rec['ie']
-                    _require(type(ie) is int and ie >= 0 and ie not in self.exprs, f'invalid expr index `{ie}` at {path}:{lineno}')
-                    if 'const' in rec:
-                        self.exprs[ie] = ('const', rec['const']['name'])
-                    elif 'app' in rec:
-                        self.exprs[ie] = ('kids', rec['app']['fn'], rec['app']['arg'])
-                    elif 'forallE' in rec:
-                        self.exprs[ie] = ('kids', rec['forallE']['type'], rec['forallE']['body'])
-                    elif 'lam' in rec:
-                        self.exprs[ie] = ('kids', rec['lam']['type'], rec['lam']['body'])
-                    elif 'letE' in rec:
-                        self.exprs[ie] = ('kids', rec['letE']['type'], rec['letE']['value'], rec['letE']['body'])
-                    elif 'proj' in rec:
-                        self.exprs[ie] = ('proj', rec['proj']['typeName'], rec['proj']['struct'])
-                    elif any(k in rec for k in ('bvar', 'sort', 'natVal', 'strVal')):
-                        self.exprs[ie] = ('leaf',)
-                    else:
-                        raise RuntimeError(f'check_public_coverage: unknown expr record {sorted(rec)!r} at {path}:{lineno}')
-                    continue
-                if 'il' in rec:
-                    continue
-                for tag in ('def', 'thm', 'opaque', 'axiom'):
-                    if tag in rec:
-                        d = rec[tag]
-                        nid = d['name']
-                        _require(nid in self.names, f'dangling decl name id `{nid}` at {path}:{lineno}')
-                        nm = self.names[nid]
-                        _require(nm not in self.seen_decls, f'duplicate declaration `{nm!r}` in {path}')
-                        self.seen_decls[nm] = tag
-                        if tag == 'def':
-                            _require(d.get('safety') == 'safe', f'non-safe def `{nm!r}` (safety={d.get("safety")!r}) in {path}')
-                            val_ie = d.get('value')
-                            _require(type(val_ie) is int and val_ie in self.exprs, f'def `{nm!r}` missing valid value expr in {path}')
-                            self.defs[nm] = val_ie
-                        elif tag == 'thm':
-                            ty_ie = d.get('type')
-                            _require(type(ty_ie) is int and ty_ie in self.exprs, f'thm `{nm!r}` missing valid type expr in {path}')
-                            self.thms[nm] = ty_ie
-                        break
-        _require(saw_meta, f'missing meta header in {path}')
-
-    def expr_consts(self, root_ie: int) -> set[tuple[str | int, ...]]:
-        out: set[tuple[str | int, ...]] = set()
-        seen: set[int] = set()
-        stack: list[int] = [root_ie]
-        while stack:
-            ie = stack.pop()
-            if ie in seen:
-                continue
-            seen.add(ie)
-            _require(ie in self.exprs, f'dangling expr id `{ie}` in proof export')
-            node = self.exprs[ie]
-            tag = node[0]
-            if tag == 'const':
-                nid = node[1]
-                _require(nid in self.names, f'dangling const name id `{nid}` in proof export')
-                out.add(self.names[nid])
-            elif tag == 'proj':
-                nid = node[1]
-                _require(nid in self.names, f'dangling proj typeName id `{nid}` in proof export')
-                out.add(self.names[nid])
-                stack.append(node[2])
-            elif tag == 'kids':
-                stack.extend(node[1:])
-        return out
-
 
 def _verify_kernel_exports(proof_out: Path, cov: dict[str, CoverageEntry]) -> None:
     """Verify every covered item directly against the `proof.ndjson` exports
     (`dev` and `release`) produced by `run.py --suite all`:
     1. `entry.lean_def` MUST be an exact structured-name `def` (`safety == "safe"`),
        never an `opaque`, `axiom`, missing constant, or single-component dotted name.
-    2. Every listed claim MUST exist as an exact structured-name `thm` in `kexp.thms`,
+    2. Every listed claim MUST exist as an exact structured-name `thm` in `thms`,
        and at least one claim's elaborated statement constants MUST reference the exact
-       `def` tuple (or, for delegated `Part::part`, `kexp.defs[deleg_tuple]` for
+       `def` tuple (or, for delegated `Part::part`, `defs[deleg_tuple]` for
        `Prepared.part.default` references `entry.lean_def` (`Part.part`) while the claim
-       statement references `Prepared.part.default`; and for `Prepared::as_part`, all five
+       statement references `Prepared.part.default`; and for `Prepared::as_part`, all four
        concrete impls exist as `def`s and the claim statement references one of them)."""
+    certificate = import_module('certificate')
     by_suite: dict[str, list[tuple[str, CoverageEntry]]] = {}
     for item, entry in sorted(cov.items()):
         by_suite.setdefault(entry.suite, []).append((item, entry))
@@ -2661,32 +1814,31 @@ def _verify_kernel_exports(proof_out: Path, cov: dict[str, CoverageEntry]) -> No
         for profile in ('dev', 'release'):
             ep = proof_out / suite / profile / 'proof.ndjson'
             _require(ep.is_file(), f'missing kernel proof export `{ep}` for suite `{suite}` ({profile})')
-            kexp = _KernelExport(ep)
+            defs, thms = certificate.load_kernel_exports(ep)
             for item, entry in suite_entries:
                 def_tuple = tuple(entry.lean_def.split('.'))
                 _require(
-                    def_tuple in kexp.defs,
+                    def_tuple in defs,
                     f'{item}: `{entry.lean_def}` is opaque/axiom/non-def or missing from `{suite}/{profile}/proof.ndjson`',
                 )
                 if item == 'trait_method:throughput::Prepared::as_batch':
                     for ct in sorted(_PREPARED_AS_PART_CONCRETE_TUPLES):
                         _require(
-                            ct in kexp.defs,
+                            ct in defs,
                             f'{item}: concrete Prepared impl `{ct}` missing as `def` in `{suite}/{profile}/proof.ndjson`',
                         )
                 stmt_ok = False
                 for claim in entry.claims:
                     claim_tuple = tuple(claim.split('.'))
                     _require(
-                        claim_tuple in kexp.thms,
+                        claim_tuple in thms,
                         f'{item}: claim `{claim}` missing as `thm` from `{suite}/{profile}/proof.ndjson`',
                     )
-                    stmt_consts = kexp.expr_consts(kexp.thms[claim_tuple])
+                    stmt_consts = thms[claim_tuple]
                     if item == 'method:throughput::Batch::part':
                         deleg_tuple = (pfx,) + tuple(entry.lean_symbol.split('.'))
-                        if deleg_tuple in kexp.defs:
-                            body_consts = kexp.expr_consts(kexp.defs[deleg_tuple])
-                            if def_tuple in body_consts and deleg_tuple in stmt_consts:
+                        if deleg_tuple in defs:
+                            if def_tuple in defs[deleg_tuple] and deleg_tuple in stmt_consts:
                                 stmt_ok = True
                     elif item == 'trait_method:throughput::Prepared::as_batch':
                         if bool(stmt_consts & _PREPARED_AS_PART_CONCRETE_TUPLES):
@@ -2700,13 +1852,13 @@ def _verify_kernel_exports(proof_out: Path, cov: dict[str, CoverageEntry]) -> No
                     f'reference exact kernel `def` `{entry.lean_def}` in their elaborated statement',
                 )
 
-
 def _expected_defining_path(item: str, entry: CoverageEntry) -> str:
     if item == 'trait_method:throughput::Prepared::as_batch':
         return 'crate::block::Prepared::as_batch'
     if entry.charon_root.startswith('crate::') or entry.charon_root.startswith('{impl '):
         return entry.charon_root
     return f'crate::{entry.charon_root}'
+
 
 
 def verify_suite_backing(
@@ -2718,9 +1870,10 @@ def verify_suite_backing(
     proof_out: Path | None = None,
 ) -> dict[str, int]:
     """Cross-verify every entry in `coverage` against the live active proof suites
-    in `tools/verify/api/run.py`, their exact compiled `MODULES` / `SIGNATURES`,
-    actual `--opaque` / `block.CUTS` filters (including relocated `impl` modules),
-    defining-path correspondence, and (when `proof_out` is given) kernel `proof.ndjson`."""
+    in `tools/verify/api/run.py`, their actual `--opaque` / `block.CUTS` filters
+    (including relocated `impl` modules), `START_FROM`/`ROOTS`, `DEFINITIONS`, `CLAIMS`,
+    defining-path correspondence, and (when `proof_out` is given, as in CI
+    `run.py --coverage`) the replayed Lean 4 kernel `proof.ndjson` exports."""
     cov = PUBLIC_API_COVERAGE if coverage is None else coverage
     if defining_paths is None:
         def_map = {item: _expected_defining_path(item, entry) for item, entry in cov.items()}
@@ -2734,8 +1887,6 @@ def verify_suite_backing(
     active_suites = set(api_run.resolve_suites('all'))
 
     mod_cache: dict[str, object] = {}
-    thms_cache: dict[str, dict[str, tuple[str, str]]] = {}
-    sigs_cache: dict[str, list[str]] = {}
     per_suite: dict[str, int] = {}
 
     for item, entry in sorted(cov.items()):
@@ -2751,22 +1902,10 @@ def verify_suite_backing(
 
     for item, entry in sorted(cov.items()):
         if entry.suite not in mod_cache:
-            driver = api_run.SUITES[entry.suite][0].removesuffix('.py')
-            mod = import_module(driver)
-            mod_cache[entry.suite] = mod
-            proof_texts, sig_texts = _suite_lean_sources(api_dir, entry.suite, mod)
-            merged_thms: dict[str, tuple[str, str]] = {}
-            for txt in proof_texts:
-                for tname, tpair in _extract_lean_theorems(txt).items():
-                    _require(
-                        tname not in merged_thms,
-                        f'duplicate Lean theorem/lemma `{tname}` across modules in suite {entry.suite!r}',
-                    )
-                    merged_thms[tname] = tpair
-            thms_cache[entry.suite] = merged_thms
-            sigs_cache[entry.suite] = sig_texts
-
+            driver_mod = api_run.SUITES[entry.suite][0].removesuffix('.py')
+            mod_cache[entry.suite] = import_module(driver_mod)
         mod = mod_cache[entry.suite]
+
         roots = set(getattr(mod, 'START_FROM', None) or getattr(mod, 'ROOTS', None) or ())
         opaque = set(getattr(mod, 'OPAQUE', None) or ())
         if entry.suite == 'aarch64':
@@ -2800,52 +1939,12 @@ def verify_suite_backing(
                 f'{item}: lean_def {entry.lean_def!r} not in {entry.suite} DEFINITIONS',
             )
         _require(bool(entry.claims), f'{item}: must declare at least one verified Lean claim')
-
-        suite_thms = thms_cache[entry.suite]
-        suite_sigs = sigs_cache[entry.suite]
-        symbol_matched = False
-        matched_proof_bodies: list[str] = []
-        pfx = _SUITE_LEAN_PREFIX[entry.suite]
-        allowed_syms = {entry.lean_def, entry.lean_symbol}
-        if entry.suite == 'aarch64' and entry.lean_def.startswith(f'{pfx}.throughput.'):
-            allowed_syms.add(f'throughput.{entry.lean_symbol}')
-
-        def stmt_mentions_symbol(stmt_txt: str) -> bool:
-            qnames = _extract_lean_qnames(stmt_txt)
-            if item == 'trait_method:throughput::Prepared::as_batch':
-                return any(
-                    q == entry.lean_symbol or q.endswith('.' + entry.lean_symbol)
-                    for q in qnames
-                )
-            return bool(qnames & allowed_syms)
-
         for claim in entry.claims:
             _require(claim in claims_set, f'{item}: claim {claim!r} not in {entry.suite} CLAIMS')
-            sig_stmt = _find_sig_check_statement(suite_sigs, claim)
-            thm_entry = suite_thms.get(claim)
-            _require(
-                thm_entry is not None,
-                f'{item}: unable to locate compiled Lean theorem/lemma `{claim}` in suite {entry.suite!r} MODULES',
-            )
-            thm_stmt, proof_body = thm_entry
-            if (sig_stmt is not None and stmt_mentions_symbol(sig_stmt)) or stmt_mentions_symbol(thm_stmt):
-                symbol_matched = True
-                matched_proof_bodies.append(proof_body)
-        _require(
-            symbol_matched,
-            f'{item}: none of claims {entry.claims!r} in suite {entry.suite!r} reference `{entry.lean_symbol}` in their Lean statement',
-        )
-        for uf in entry.unfolds:
-            allowed_ufs = {f'{pfx}.{uf}', uf}
-            _require(
-                any(bool(_extract_unfold_targets(pb) & allowed_ufs) for pb in matched_proof_bodies),
-                f'{item}: expected `unfold ... {uf}` inside proof body of matched claim(s) {entry.claims!r} in suite {entry.suite!r}',
-            )
         per_suite[entry.suite] = per_suite.get(entry.suite, 0) + 1
     if proof_out is not None:
         _verify_kernel_exports(proof_out, cov)
     return per_suite
-
 
 def check_all(
     repo_root: Path = ROOT,

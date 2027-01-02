@@ -962,7 +962,7 @@ fn merkle_batch_no_u32_wrap(node_base_ctrs: &[u64], indices: &[u32], height: usi
     }
     for (&base, &idx) in node_base_ctrs.iter().zip(indices.iter()) {
         let base_lo = base & u64::from(u32::MAX);
-        let max_idx_shift = u64::from(idx >> 1);
+        let max_idx_shift = u64::from(idx >> 1u32);
         if base_lo + max_level_off + max_idx_shift > u64::from(u32::MAX) {
             return false;
         }

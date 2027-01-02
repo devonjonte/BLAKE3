@@ -109,7 +109,7 @@ class PublicCoverageGateTests(unittest.TestCase):
             )
             self.assertNotEqual(bad_cli.returncode, 0)
 
-    def test_suite_backing_lean_evidence_namespaces_unfolds_and_opacity(self):
+    def test_suite_backing_manifest_and_opacity(self):
         base_item = 'method:OutputReader::position'
         base = cpc.PUBLIC_API_COVERAGE[base_item]
         bad_variants = [
@@ -118,22 +118,11 @@ class PublicCoverageGateTests(unittest.TestCase):
             ('missing lean_def', cpc.CoverageEntry(base.suite, base.charon_root, 'core_api.OutputReader.nonexistent', base.lean_symbol, base.claims), r'does not correspond'),
             ('missing claim', cpc.CoverageEntry(base.suite, base.charon_root, base.lean_def, base.lean_symbol, ('CoreVerify.nonexistent_claim',)), r'not in core_complete CLAIMS'),
             ('wrong lean_symbol', cpc.CoverageEntry(base.suite, base.charon_root, base.lean_def, 'OutputReader.fill', ('CoreVerify.output_reader_position_exact',)), r'lean_symbol.*does not correspond'),
-            ('missing unfold', cpc.CoverageEntry(base.suite, base.charon_root, base.lean_def, base.lean_symbol, base.claims, unfolds=('nonexistent.unfold_target',)), r'expected `unfold'),
         ]
         for label, entry, pat in bad_variants:
             with self.subTest(variant=label):
                 with self.assertRaisesRegex(RuntimeError, pat):
                     cpc.verify_suite_backing(ROOT, coverage={base_item: entry})
-
-        # Unrelated unfold (`BLOCK_LEN` outside matched claim proof body) fails closed.
-        part_item = 'method:throughput::Batch::part'
-        part_base = cpc.PUBLIC_API_COVERAGE[part_item]
-        bad_unfold = cpc.CoverageEntry(
-            part_base.suite, part_base.charon_root, part_base.lean_def, part_base.lean_symbol,
-            part_base.claims, unfolds=('block.Batch.part', 'BLOCK_LEN'),
-        )
-        with self.assertRaisesRegex(RuntimeError, r'expected `unfold \.\.\. BLOCK_LEN` inside proof body'):
-            cpc.verify_suite_backing(ROOT, coverage={part_item: bad_unfold})
 
         # Defining-path mismatch against `charon_root` fails closed.
         with self.assertRaisesRegex(RuntimeError, r'defining path .* does not match charon_root'):
@@ -142,14 +131,6 @@ class PublicCoverageGateTests(unittest.TestCase):
                 coverage={base_item: base},
                 defining_paths={base_item: 'crate::wrong::OutputReader::position'},
             )
-
-        # Exact namespace & qualified `#check` parsing.
-        lean_src = cpc._mask_lean_comments('namespace Other\ntheorem plain : True := by trivial\nend Other\n')
-        thms = cpc._extract_lean_theorems(lean_src)
-        self.assertIn('Other.plain', thms)
-        self.assertNotIn('Entry.plain', thms)
-        self.assertIsNone(cpc._find_sig_check_statement(['#check (@plain : madeUp)'], 'Entry.plain'))
-        self.assertIsNotNone(cpc._find_sig_check_statement(['#check (@Entry.plain : realSym)'], 'Entry.plain'))
 
         # AArch64 opacity check reads `block.CUTS`.
         import block as blk_mod
@@ -299,17 +280,100 @@ class PublicCoverageGateTests(unittest.TestCase):
             cpc.extract_rustdoc_public_api(r_doc)
 
     def test_expanded_ast_dyn_and_asm_includes_checks(self):
-        cpc._assert_expanded_no_dyn_impl('pub struct S; impl S { pub fn f() {} }', profile='release')
-        for snippet in [
-            'const _: () = { impl dyn crate::throughput::Prepared { pub fn x() {} } };',
-            'impl V where dyn core::fmt::Display: core::fmt::Display {}',
-            'type Obj where u8: Copy = dyn crate::throughput::Prepared;',
-            'pub(crate) type Alias<T = dyn crate::throughput::Prepared> = T;',
-            '// comment\rimpl dyn crate::throughput::Prepared { pub fn x() {} }',
-        ]:
-            with self.subTest(snippet=snippet):
+        # 1. Valid `rustc -Z unpretty=ast-tree,expanded` dump: TraitObject inside an Impl's
+        # `items: [...]` fn param is allowed, while TraitObject in an Impl header or TyAlias fails closed.
+        valid_tree = (
+            "Crate {\n"
+            "    items: [\n"
+            "        Item {\n"
+            "            kind: Impl(\n"
+            "                Impl {\n"
+            "                    self_ty: Ty { kind: Path },\n"
+            "                    items: [\n"
+            "                        AssocItem {\n"
+            "                            kind: Fn(\n"
+            "                                Ty {\n"
+            "                                    kind: TraitObject(\n"
+            "                                    ),\n"
+            "                                },\n"
+            "                            ),\n"
+            "                        },\n"
+            "                    ],\n"
+            "                },\n"
+            "            ),\n"
+            "        },\n"
+            "    ],\n"
+            "}\n"
+        )
+        cpc._assert_ast_tree_no_dyn_impl(valid_tree, profile='x86_64-unknown-linux-gnu/release')
+
+        bad_trees = [
+            ('impl_header_dyn', valid_tree.replace("self_ty: Ty { kind: Path },", "self_ty: Ty {\n                        kind: TraitObject(\n                        ),\n                    },", 1)),
+            ('top_ty_alias_dyn', (
+                "Crate {\n"
+                "    items: [\n"
+                "        Item { kind: Impl(\n            Impl {\n                items: [],\n            },\n        ) },\n"
+                "        Item {\n"
+                "            kind: TyAlias(\n"
+                "                TyAlias {\n"
+                "                    ty: Some(Ty {\n"
+                "                        kind: TraitObject(\n"
+                "                        ),\n"
+                "                    }),\n"
+                "                },\n"
+                "            ),\n"
+                "        },\n"
+                "    ],\n"
+                "}\n"
+            )),
+            ('assoc_ty_alias_dyn', valid_tree.replace(
+                "kind: Fn(",
+                "kind: Type(\n                            TyAlias {\n                                kind: TraitObject(",
+                1,
+            )),
+            ('nested_impl_in_items_dyn', valid_tree.replace(
+                "kind: Fn(",
+                "kind: Fn(\n                                Impl {\n                                    self_ty: Ty {\n                                        kind: TraitObject(\n                                        ),\n                                    },\n                                    items: [],\n                                },\n                                (",
+                1,
+            )),
+            ('nested_impl_inside_ty_alias_dyn', (
+                "Crate {\n"
+                "    items: [\n"
+                "        TyAlias {\n"
+                "            Impl {\n"
+                "                items: [\n"
+                "                    kind: TraitObject(\n"
+                "                ],\n"
+                "            },\n"
+                "        },\n"
+                "    ],\n"
+                "}\n"
+            )),
+        ]
+        for label, tree in bad_trees:
+            with self.subTest(ast_case=label):
                 with self.assertRaisesRegex(RuntimeError, r'unsupported trait-object'):
-                    cpc._assert_expanded_no_dyn_impl(snippet, profile='x86_64-unknown-linux-gnu/release')
+                    cpc._assert_ast_tree_no_dyn_impl(tree, profile='x86_64-unknown-linux-gnu/release')
+
+        # Non-Crate output, blank-line-protected scope, truncated AST, and missing canary MUST fail closed.
+        with self.assertRaisesRegex(RuntimeError, r'does not start with `Crate \{`'):
+            cpc._assert_ast_tree_no_dyn_impl('not an ast tree\n', profile='test/dev')
+        with self.assertRaisesRegex(RuntimeError, r'ast-tree canary failed'):
+            cpc._assert_ast_tree_no_dyn_impl('Crate {\n    items: [],\n}\n', profile='test/dev')
+        with self.assertRaisesRegex(RuntimeError, r'truncated or unclosed'):
+            cpc._assert_ast_tree_no_dyn_impl(valid_tree.rstrip().rsplit('\n', 1)[0] + '\n', profile='test/dev')
+        blank_inside_impl = valid_tree.replace(
+            "self_ty: Ty { kind: Path },",
+            "\n                    self_ty: Ty {\n                        kind: TraitObject(\n                        ),\n                    },",
+            1,
+        )
+        with self.assertRaisesRegex(RuntimeError, r'unsupported trait-object'):
+            cpc._assert_ast_tree_no_dyn_impl(blank_inside_impl, profile='test/dev')
+        # Helper edge cases (`_split_top_level_commas` empty/trailing-comma/arrows, `_strip_generics` whitespace).
+        self.assertEqual(cpc._split_top_level_commas(''), [])
+        self.assertEqual(cpc._split_top_level_commas('a, '), ['a'])
+        self.assertEqual(cpc._split_top_level_commas('fn(A) -> B, C'), ['fn(A) -> B', 'C'])
+        self.assertEqual(cpc._strip_generics("Foo <'a>"), 'Foo')
 
         with tempfile.TemporaryDirectory() as td:
             tdir = Path(td)
@@ -324,14 +388,7 @@ class PublicCoverageGateTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r'unexpected non-global_asm line'):
                 cpc._verify_generated_asm_includes(tdir, 'x86_64-unknown-linux-gnu')
 
-    def test_lean_comment_string_masking_and_kernel_export_verification(self):
-        for bad_lean in [
-            'theorem t : True := by\n  let _ := s!"{ unfold block.Batch.part }"\n  trivial\n',
-            'theorem t : True := by\n  have _ : Nat := dbg_trace "{ unfold block.Batch.part }"; 0\n  trivial\n',
-        ]:
-            with self.assertRaises(RuntimeError):
-                cpc._mask_lean_comments(bad_lean)
-
+    def test_kernel_export_verification(self):
         entry = cpc.PUBLIC_API_COVERAGE['fn:initialize']
         def_parts = entry.lean_def.split('.')
 
@@ -382,6 +439,56 @@ class PublicCoverageGateTests(unittest.TestCase):
                     _write_ndjson(pout / entry.suite / 'release' / 'proof.ndjson', make_ndjson(**kwargs))
                     with self.assertRaisesRegex(RuntimeError, pat):
                         cpc._verify_kernel_exports(pout, {'fn:initialize': entry})
+
+            # Strict `certificate.load_kernel_exports` adversarial NDJSON rejection:
+            import certificate as cert_mod
+            bad_streams = [
+                ('unknown_top_tag', [
+                    {'meta': {'exporter': {'name': 'lean4export'}, 'format': {'version': '3.1.0'}}},
+                    {'bogus': {}},
+                ], r'unknown top-level record tag'),
+                ('inductive_def_collision', [
+                    {'meta': {'exporter': {'name': 'lean4export'}, 'format': {'version': '3.1.0'}}},
+                    {'in': 1, 'str': {'pre': 0, 'str': 'Foo'}},
+                    {'ie': 0, 'sort': 0},
+                    {'inductive': {'types': [{'name': 1}], 'ctors': [], 'recs': []}},
+                    {'def': {'name': 1, 'safety': 'safe', 'value': 0}},
+                ], r'duplicate or empty declaration'),
+                ('multi_key_il_smuggle', [
+                    {'meta': {'exporter': {'name': 'lean4export'}, 'format': {'version': '3.1.0'}}},
+                    {'in': 1, 'str': {'pre': 0, 'str': 'Foo'}},
+                    {'il': 1, 'opaque': {'name': 1, 'type': 0}},
+                ], r'malformed `il` record keys'),
+                ('multi_key_decl_smuggle', [
+                    {'meta': {'exporter': {'name': 'lean4export'}, 'format': {'version': '3.1.0'}}},
+                    {'in': 1, 'str': {'pre': 0, 'str': 'Foo'}},
+                    {'ie': 0, 'sort': 0},
+                    {'def': {'name': 1, 'safety': 'safe', 'value': 0}, 'axiom': {'name': 1, 'type': 0}},
+                ], r'malformed multi-key declaration'),
+                ('bool_as_int_pre', [
+                    {'meta': {'exporter': {'name': 'lean4export'}, 'format': {'version': '3.1.0'}}},
+                    {'in': 1, 'str': {'pre': False, 'str': 'Foo'}},
+                ], r'malformed str name'),
+                ('bool_as_int_const', [
+                    {'meta': {'exporter': {'name': 'lean4export'}, 'format': {'version': '3.1.0'}}},
+                    {'in': 1, 'str': {'pre': 0, 'str': 'Foo'}},
+                    {'ie': 0, 'const': {'name': True}},
+                ], r'invalid const name id'),
+                ('duplicate_meta', [
+                    {'meta': {'exporter': {'name': 'lean4export'}, 'format': {'version': '3.1.0'}}},
+                    {'meta': {'exporter': {'name': 'lean4export'}, 'format': {'version': '3.1.0'}}},
+                ], r'unknown top-level record tag'),
+                ('malformed_payload_runtime_error', [
+                    {'meta': {'exporter': {'name': 'lean4export'}, 'format': {'version': '3.1.0'}}},
+                    {'in': 1, 'str': []},
+                ], r'malformed str name payload'),
+            ]
+            for blabel, brecs, bpat in bad_streams:
+                with self.subTest(bad_ndjson=blabel):
+                    bp = pout / f'bad_{blabel}.ndjson'
+                    _write_ndjson(bp, brecs)
+                    with self.assertRaisesRegex(RuntimeError, bpat):
+                        cert_mod.load_kernel_exports(bp)
 
         # Special kernel branches: delegated `method:throughput::Batch::part` and `trait_method:throughput::Prepared::as_batch`.
         part_entry = cpc.PUBLIC_API_COVERAGE['method:throughput::Batch::part']
@@ -449,90 +556,9 @@ class PublicCoverageGateTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r'concrete Prepared impl .* missing as `def`'):
                 cpc._verify_kernel_exports(pout, {'trait_method:throughput::Prepared::as_batch': as_part_entry})
 
-    def test_fail_closed_guillemets_private_shadowing_rustdoc_and_cli_guards(self):
-        # 1. Lean `«...»` guillemet identifiers containing `"`, `/-`, `-/`, `--`, or `:=` cannot desync masking.
-        src_quote = 'def «"» := 0\n/- " theorem fake_in_comment : True := by trivial -/\ntheorem real_one : True := by trivial\n'
-        thms_q = cpc._extract_lean_theorems(cpc._mask_lean_comments(src_quote))
-        self.assertEqual(sorted(thms_q), ['real_one'])
-
-        src_blk = 'def «/-» := 0\naxiom sneaky : False\ndef «-/» := 0\n'
-        masked_blk = cpc._mask_lean_comments(src_blk)
-        self.assertIn('axiom sneaky : False', masked_blk)
-
-        with self.assertRaisesRegex(RuntimeError, r'unterminated Lean «\.\.\.»'):
-            cpc._mask_lean_comments('def «unterminated := 0\n')
-        with self.assertRaisesRegex(RuntimeError, r'newline inside Lean «\.\.\.»'):
-            cpc._mask_lean_comments('def «line1\nline2» := 0\n')
-
-        src_assign = 'theorem «a := b» (x : Nat) : True := by\n  trivial\n'
-        thms_a = cpc._extract_lean_theorems(cpc._mask_lean_comments(src_assign))
-        self.assertIn('a := b', thms_a)
-        self.assertIn('trivial', thms_a['a := b'][1])
-
-        # 2. `private theorem` (same-line, split-line, nonrec, multi-line/nested attr, `in private`,
-        # trailing-line `private`) is never recorded as a public target, and duplicate public theorems fail closed.
-        src_priv = (
-            'namespace Demo\n'
-            'theorem target_ok : target_sym = 1 := by\n  unfold target_sym\n  rfl\n'
-            'private theorem target_ok : True := by\n  trivial\n'
-            'private\ntheorem split_priv : True := by\n  trivial\n'
-            '@[simp] private\n  theorem split_attr_priv : True := by\n  trivial\n'
-            'private nonrec\ntheorem split_nonrec_a : True := by\n  trivial\n'
-            'private\nnonrec\ntheorem split_nonrec_b : True := by\n  trivial\n'
-            '@[simp\n] private\ntheorem split_ml_attr : True := by\n  trivial\n'
-            'private @[aesop safe [constructors]]\ntheorem split_nested_attr : True := by\n  trivial\n'
-            'open Nat in private\ntheorem split_open_in : True := by\n  trivial\n'
-            'set_option maxHeartbeats 0 in private\ntheorem split_setopt_in : True := by\n  trivial\n'
-            'def x := 1 private\ntheorem split_trailing_def : True := by\n  trivial\n'
-            '@[simp]\ntheorem attr_split_pub : True := by\n  trivial\n'
-            'end Demo\n'
-        )
-        thms_p = cpc._extract_lean_theorems(cpc._mask_lean_comments(src_priv))
-        self.assertEqual(sorted(thms_p), ['Demo.attr_split_pub', 'Demo.target_ok'])
-        self.assertIn('target_sym', thms_p['Demo.target_ok'][0])
-
-        # Lean 4 `module` files default to private visibility unless marked `public` or inside `public section`.
-        for hdr_line in ('module\n', 'module   \n', 'module -- header comment\n', 'module /- c -/\n', 'module public import Init\n'):
-            src_mod = (
-                hdr_line +
-                'namespace M\n'
-                'theorem hidden_default : True := by\n  trivial\n'
-                'public theorem exported_direct : True := by\n  trivial\n'
-                '@[expose] public noncomputable section\n'
-                'theorem exported_in_pub_sec : True := by\n  trivial\n'
-                'private theorem priv_in_pub_sec : True := by\n  trivial\n'
-                'end\n'
-                'theorem hidden_after_end : True := by\n  trivial\n'
-                'end M\n'
-            )
-            thms_mod = cpc._extract_lean_theorems(cpc._mask_lean_comments(src_mod))
-            self.assertEqual(sorted(thms_mod), ['M.exported_direct', 'M.exported_in_pub_sec'], msg=hdr_line)
-        # Same-line `module theorem` is also default-private; `noncomputable section` / `mutual` don't pop `namespace`.
-        self.assertEqual(cpc._extract_lean_theorems(cpc._mask_lean_comments('module theorem hidden_same_line : True := by trivial\n')), {})
-        src_sec_mut = (
-            'namespace N\n'
-            'noncomputable section\n'
-            'end\n'
-            'mutual\n'
-            'theorem in_mut : True := by trivial\n'
-            'end\n'
-            'theorem after_mut : True := by trivial\n'
-            'end N\n'
-        )
-        self.assertEqual(sorted(cpc._extract_lean_theorems(cpc._mask_lean_comments(src_sec_mut))), ['N.after_mut', 'N.in_mut'])
-
-        # Cross-module duplicate theorem within one suite fails closed.
-        dup_mod_src = 'namespace CoreVerify\ntheorem dup_xmod : True := by trivial\nend CoreVerify\n'
-        with mock.patch.object(cpc, '_suite_lean_sources', return_value=([dup_mod_src, dup_mod_src], [])):
-            with self.assertRaisesRegex(RuntimeError, r'duplicate Lean theorem/lemma .* across modules'):
-                cpc.verify_suite_backing(ROOT, coverage={'method:OutputReader::position': cpc.PUBLIC_API_COVERAGE['method:OutputReader::position']})
-
-        src_dup = 'theorem dup_t : True := by trivial\ntheorem dup_t : True := by trivial\n'
-        with self.assertRaisesRegex(RuntimeError, r'duplicate Lean theorem/lemma'):
-            cpc._extract_lean_theorems(cpc._mask_lean_comments(src_dup))
-
-        # 3. Fail-closed rustdoc / expanded-source guards.
-        # 3a. Empty `paths` table fails closed by default (`require_paths=True`).
+    def test_fail_closed_rustdoc_and_cli_guards(self):
+        # 1. Fail-closed rustdoc guards.
+        # 1a. Empty `paths` table fails closed by default (`require_paths=True`).
         doc_empty_paths = _minimal_rustdoc_json()
         doc_empty_paths['paths'] = {}
         with self.assertRaisesRegex(RuntimeError, r'empty paths table'):
@@ -570,11 +596,7 @@ class PublicCoverageGateTests(unittest.TestCase):
         }
         self.assertIn('fn:hello', cpc.extract_rustdoc_public_api(doc_priv_for))
 
-        # 3e. `_assert_expanded_no_dyn_impl` fails closed on unparseable `type` item (no terminating `;`).
-        with self.assertRaisesRegex(RuntimeError, r'unparseable `type` item'):
-            cpc._assert_expanded_no_dyn_impl('pub type Broken = u32', profile='test/dev')
-
-        # 3f. `_is_doc_hidden` ignores `#[doc(hidden)]` inside string arguments of other attributes.
+        # 1e. `_is_doc_hidden` ignores `#[doc(hidden)]` inside string arguments of other attributes.
         self.assertFalse(cpc._is_doc_hidden(['#[deprecated(note = "#[doc(hidden)]")]']))
         self.assertFalse(cpc._is_doc_hidden([{'other': '#[cfg_attr(all(), doc = "#[doc(hidden)]")]'}]))
         self.assertTrue(cpc._is_doc_hidden(['#[doc(inline, hidden)]']))

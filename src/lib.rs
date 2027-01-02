@@ -1305,8 +1305,8 @@ impl Mode<'_> {
     /// The key words and flags this mode hashes with.
     #[inline]
     pub(crate) fn key_and_flags(self) -> (CVWords, u8) {
-        let domain = Domain::from_mode(self);
-        (*domain.key(), domain.flags())
+        let dom = Domain::from_mode(self);
+        (*dom.key(), dom.flags())
     }
 }
 
@@ -1523,8 +1523,8 @@ pub(crate) fn hash_many_serial(batch: throughput::Batch<'_>, key: &CVWords, flag
 /// [`hash_many_serial`] from `platform` (the self-test's way in, as
 /// [`hash_serial_from`]).
 #[inline]
-fn hash_many_serial_from(platform: Platform, batch: throughput::Batch<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
-    let turn = platform::Sme2Turn::take(platform, many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
+fn hash_many_serial_from(plat: Platform, batch: throughput::Batch<'_>, key: &CVWords, flags: u8, out: &mut [[u8; OUT_LEN]]) {
+    let turn = platform::Sme2Turn::take(plat, many::sme2_sized(batch.message_len(), batch.slot(), out.len()));
     many::hash_many_on(batch, key, flags, out, turn.platform());
 }
 
